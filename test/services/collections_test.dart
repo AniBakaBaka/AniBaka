@@ -44,16 +44,29 @@ class _OfflinePutApi extends BangumiApi {
   _OfflinePutApi(this.remote);
 
   final AnimeCollection remote;
+  final owners = <String>[];
+  var detailReads = 0;
+
+  @override
+  Future<BangumiAccount> getMe(
+    String token, {
+    Future<void>? abortTrigger,
+  }) async => BangumiAccount(username: token, nickname: token);
 
   @override
   Future<List<AnimeCollection>> getAnimeCollections(
     String token,
     String username,
-  ) async => [remote];
+  ) async {
+    owners.add(username);
+    return [remote];
+  }
 
   @override
-  Future<AnimeCollection?> getCollection(String token, int subjectId) async =>
-      remote;
+  Future<AnimeCollection?> getCollection(String token, int subjectId) async {
+    detailReads++;
+    return remote;
+  }
 
   @override
   Future<void> putCollection(
@@ -598,6 +611,7 @@ void main() {
     final local = await repo.getByBgmId(501);
     expect(local?.status, 3);
     expect(local?.epWatched, 8);
+    expect(api.detailReads, 0);
   });
 
   test('刷新在途时改的状态，不会被这次刷新的旧数据盖掉', () async {
@@ -636,6 +650,12 @@ void main() {
     final stats = await repo.getStats();
     expect(stats.wish, 1);
     expect(notified, greaterThan(0));
+    await repo.getList();
+    expect(api.owners, ['test']);
+    await repo.bangumi.connect('second');
+    await repo.getList();
+    await Future<void>.delayed(Duration.zero);
+    expect(api.owners, ['test', 'second']);
   });
 
   group('library navigation', () {
@@ -912,6 +932,26 @@ void main() {
           findsOneWidget,
         );
         expect(requests, expectedRequests);
+        if (entry == 'refresh') {
+          scroll.jumpTo(0);
+          final removed = items.sublist(20);
+          items.removeRange(20, items.length);
+          collections.notifyChanged();
+          await tester.pump(const Duration(milliseconds: 200));
+          await tester.pumpAndSettle();
+          expect(itemCount(), 20);
+
+          requests.clear();
+          items.addAll(removed);
+          collections.notifyChanged();
+          await tester.pump(const Duration(milliseconds: 200));
+          await tester.pumpAndSettle();
+          expect(requests, [(null, 1)]);
+          scroll.jumpTo(scroll.position.maxScrollExtent);
+          await tester.pumpAndSettle();
+          expect(requests.last, (null, 2));
+          expect(itemCount(), 40);
+        }
         expect(tester.takeException(), isNull);
       });
     }

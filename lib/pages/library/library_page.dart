@@ -73,65 +73,22 @@ class _LibraryPageState extends State<LibraryPage> {
     super.dispose();
   }
 
-  /// 收藏在别处被改动时重新取统计与列表。
   void _onCollectionChanged() {
-    if (!mounted) return;
     _collectionStale = true;
-    _scheduleCollectionRefresh();
-  }
-
-  /// 合并 200ms 内的连续改动，只刷新一次。
-  void _scheduleCollectionRefresh() {
+    if (_selectedIndex != 1) return;
     _collectionRefreshTimer?.cancel();
     _collectionRefreshTimer = Timer(const Duration(milliseconds: 200), () {
-      if (!mounted || _selectedIndex != 1) return;
-      _collectionStale = false;
-      _fetchStats();
-      _reloadCollectionInPlace();
+      if (_selectedIndex == 1) {
+        _refreshCollectionView(throughPage: _collectionPage);
+      }
     });
   }
 
-  /// 收藏在别处改了以后重取列表，保留已经翻到的页数和滚动位置。
-  Future<void> _reloadCollectionInPlace() async {
-    final generation = ++_collectionGeneration;
-    final status = _collectionStatusFilter;
-    final merged = <AnimeCollection>[];
-    var total = 0;
-    var failed = false;
-    for (var page = 1; page <= _collectionPage; page++) {
-      try {
-        final response = await collections.getList(
-          page: page,
-          pageSize: 20,
-          status: status,
-        );
-        total = response.total;
-        merged.addAll(response.list);
-        if (response.list.isEmpty || merged.length >= total) break;
-      } catch (e) {
-        Log.w('Library', '刷新收藏列表失败: $e');
-        failed = true;
-        break;
-      }
-    }
-    if (!mounted ||
-        generation != _collectionGeneration ||
-        status != _collectionStatusFilter) {
-      return;
-    }
-    if (failed) {
-      // 保留原来的列表，只收掉可能被这次刷新顶掉的加载状态。
-      setState(() => _isCollectionLoading = false);
-      return;
-    }
-    HistoryRepository.prefetchWatchedCounts(
-      merged.map((item) => item.bgmId).whereType<int>(),
-    );
-    setState(() {
-      _isCollectionLoading = false;
-      _collectionList = merged;
-      _hasMoreCollection = merged.length < total;
-    });
+  void _refreshCollectionView({int throughPage = 1}) {
+    _collectionRefreshTimer?.cancel();
+    _collectionStale = false;
+    _fetchStats();
+    _fetchCollectionData(throughPage: throughPage);
   }
 
   void _onScroll() {
@@ -140,7 +97,7 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     if (_scrollController.position.pixels >=
         _scrollController.position.maxScrollExtent - 200) {
-      _fetchCollectionData(reset: false);
+      _fetchCollectionData(firstPage: _collectionPage + 1);
     }
   }
 
@@ -167,37 +124,42 @@ class _LibraryPageState extends State<LibraryPage> {
     }
   }
 
-  Future<void> _fetchCollectionData({bool reset = true}) async {
-    if (!reset && _isCollectionLoading) return;
-    final generation = reset ? ++_collectionGeneration : _collectionGeneration;
+  Future<void> _fetchCollectionData({
+    int firstPage = 1,
+    int? throughPage,
+  }) async {
+    if (firstPage > 1 && _isCollectionLoading) return;
+    final generation = ++_collectionGeneration;
+    final items = firstPage == 1 ? <AnimeCollection>[] : [..._collectionList];
     final status = _collectionStatusFilter;
-    final page = reset ? 1 : _collectionPage + 1;
+    var page = firstPage;
     setState(() => _isCollectionLoading = true);
     try {
-      final response = await collections.getList(
-        page: page,
-        pageSize: 20,
-        status: status,
-      );
-      // 列表出来时一次算好已看集数，卡片只读结果。
-      HistoryRepository.prefetchWatchedCounts(
-        response.list.map((item) => item.bgmId).whereType<int>(),
-      );
-      if (!mounted ||
-          generation != _collectionGeneration ||
-          status != _collectionStatusFilter) {
-        return;
+      while (true) {
+        final response = await collections.getList(
+          page: page,
+          pageSize: 20,
+          status: status,
+        );
+        if (!mounted || generation != _collectionGeneration) return;
+        HistoryRepository.prefetchWatchedCounts(
+          response.list.map((item) => item.bgmId).whereType<int>(),
+        );
+        items.addAll(response.list);
+        final hasMore =
+            response.list.isNotEmpty && items.length < response.total;
+        if (!hasMore || page >= (throughPage ?? firstPage)) {
+          setState(() {
+            _collectionList = items;
+            _collectionPage = page;
+            _hasMoreCollection = hasMore;
+          });
+          break;
+        }
+        page++;
       }
-      setState(() {
-        // API pages can contain fixed-length lists, so merge into a new list.
-        _collectionList = reset
-            ? response.list
-            : [..._collectionList, ...response.list];
-        _collectionPage = page;
-        _hasMoreCollection = _collectionList.length < response.total;
-      });
-    } catch (e) {
-      Log.w('Library', '获取收藏列表失败: $e');
+    } catch (error) {
+      Log.w('Library', '获取收藏列表失败: $error');
     } finally {
       if (mounted && generation == _collectionGeneration) {
         setState(() => _isCollectionLoading = false);
@@ -209,6 +171,9 @@ class _LibraryPageState extends State<LibraryPage> {
     if (_collectionStatusFilter == status) return;
     HapticFeedback.selectionClick();
     _collectionStatusFilter = status;
+    _collectionPage = 1;
+    _collectionList = [];
+    _hasMoreCollection = false;
     _fetchCollectionData();
   }
 
@@ -273,15 +238,9 @@ class _LibraryPageState extends State<LibraryPage> {
               if (_selectedIndex == 1)
                 IconButton(
                   icon: const Icon(Icons.refresh_rounded),
-                  onPressed: () {
-                    // 手动刷新要跳过冷却，先向 Bangumi 拉一次再读本地。
-                    unawaited(
-                      collections.refreshFromBangumi().then((_) {
-                        if (!mounted) return;
-                        _fetchCollectionData();
-                        _fetchStats();
-                      }),
-                    );
+                  onPressed: () async {
+                    await collections.refreshFromBangumi();
+                    if (mounted) _refreshCollectionView();
                   },
                   tooltip: '刷新',
                 ),
@@ -401,11 +360,9 @@ class _LibraryPageState extends State<LibraryPage> {
                 if (_selectedIndex == 1) return;
                 HapticFeedback.selectionClick();
                 setState(() => _selectedIndex = 1);
-                if (_collectionList.isEmpty) {
-                  _fetchCollectionData();
-                  _fetchStats();
-                } else if (_collectionStale) {
-                  _scheduleCollectionRefresh();
+                if (_collectionStale ||
+                    (_collectionList.isEmpty && !_isCollectionLoading)) {
+                  _refreshCollectionView(throughPage: _collectionPage);
                 }
               },
             ),

@@ -168,18 +168,15 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner>
                       bottom: 28,
                       child: _buildControls(context),
                     ),
-                    if (widget.items.length > 1) ...[
-                      _buildOverlayArrow(
-                        height: height,
-                        count: widget.items.length,
-                        right: false,
+                    if (widget.items.length > 1)
+                      ValueListenableBuilder<bool>(
+                        valueListenable: _hovered,
+                        builder: (_, hovered, _) => _pageArrows(
+                          inset: 18,
+                          previous: hovered ? () => _goTo(_index - 1) : null,
+                          next: hovered ? () => _goTo(_index + 1) : null,
+                        ),
                       ),
-                      _buildOverlayArrow(
-                        height: height,
-                        count: widget.items.length,
-                        right: true,
-                      ),
-                    ],
                   ],
                 ),
               ),
@@ -187,38 +184,6 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner>
           ),
         );
       },
-    );
-  }
-
-  /// 压在横幅左右两侧、垂直居中的翻页按钮，鼠标移入才淡入。
-  Widget _buildOverlayArrow({
-    required double height,
-    required int count,
-    required bool right,
-  }) {
-    return Positioned(
-      top: (height - _WindowsShelfState._arrowSize) / 2,
-      left: right ? null : 18,
-      right: right ? 18 : null,
-      child: ValueListenableBuilder<bool>(
-        valueListenable: _hovered,
-        builder: (context, hovered, _) => IgnorePointer(
-          ignoring: !hovered,
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 150),
-            curve: Curves.easeOut,
-            opacity: hovered ? 1 : 0,
-            child: _OverlayPageButton(
-              icon: right
-                  ? Icons.chevron_right_rounded
-                  : Icons.chevron_left_rounded,
-              tooltip: right ? '下一个' : '上一个',
-              onTap: () =>
-                  _goTo(right ? _index + 1 : _index - 1 + count),
-            ),
-          ),
-        ),
-      ),
     );
   }
 
@@ -663,8 +628,6 @@ class WindowsShelf extends StatefulWidget {
 }
 
 class _WindowsShelfState extends State<WindowsShelf> {
-  static const double _arrowSize = 40;
-
   final ScrollController _controller = ScrollController();
   final ValueNotifier<(bool, bool)> _edges = ValueNotifier((false, false));
   final ValueNotifier<bool> _hover = ValueNotifier(false);
@@ -716,7 +679,6 @@ class _WindowsShelfState extends State<WindowsShelf> {
   @override
   Widget build(BuildContext context) {
     final placeholder = widget.placeholder;
-    final overlay = widget.itemCount > 0;
     Widget content = widget.itemCount == 0 && placeholder != null
         ? Padding(
             padding: EdgeInsets.symmetric(horizontal: widget.gutter),
@@ -737,15 +699,26 @@ class _WindowsShelfState extends State<WindowsShelf> {
               ),
             ),
           );
-    if (overlay) {
+    if (widget.itemCount > 0) {
       content = MouseRegion(
         onEnter: (_) => _hover.value = true,
         onExit: (_) => _hover.value = false,
         child: Stack(
           children: [
             Positioned.fill(child: content),
-            _buildOverlayArrow(right: false),
-            _buildOverlayArrow(right: true),
+            Positioned.fill(
+              child: ListenableBuilder(
+                listenable: Listenable.merge([_hover, _edges]),
+                builder: (_, _) {
+                  final (before, after) = _edges.value;
+                  return _pageArrows(
+                    inset: (widget.gutter - 20).clamp(6.0, 64.0),
+                    previous: _hover.value && before ? () => _page(-1) : null,
+                    next: _hover.value && after ? () => _page(1) : null,
+                  );
+                },
+              ),
+            ),
           ],
         ),
       );
@@ -772,103 +745,59 @@ class _WindowsShelfState extends State<WindowsShelf> {
       ],
     );
   }
-
-  /// 压在列表左右两侧的翻页按钮，鼠标在货架内且该方向还能翻页时才出现。
-  Widget _buildOverlayArrow({required bool right}) {
-    // 一半压在留白里、一半压在封面上。
-    final inset = (widget.gutter - _arrowSize / 2).clamp(6.0, 64.0);
-    return Positioned(
-      top: (widget.height - _arrowSize) / 2,
-      left: right ? null : inset,
-      right: right ? inset : null,
-      child: ValueListenableBuilder<bool>(
-        valueListenable: _hover,
-        builder: (context, hovered, _) => ValueListenableBuilder<(bool, bool)>(
-          valueListenable: _edges,
-          builder: (context, edges, _) {
-            final visible = hovered && (right ? edges.$2 : edges.$1);
-            return IgnorePointer(
-              ignoring: !visible,
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 150),
-                curve: Curves.easeOut,
-                opacity: visible ? 1 : 0,
-                child: _OverlayPageButton(
-                  icon: right
-                      ? Icons.chevron_right_rounded
-                      : Icons.chevron_left_rounded,
-                  tooltip: right ? '向后' : '向前',
-                  onTap: () => _page(right ? 1 : -1),
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
 }
 
-/// 压在封面上的圆形翻页按钮。
-class _OverlayPageButton extends StatefulWidget {
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  const _OverlayPageButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-  });
-
-  @override
-  State<_OverlayPageButton> createState() => _OverlayPageButtonState();
-}
-
-class _OverlayPageButtonState extends State<_OverlayPageButton> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return PlatformTooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            width: _WindowsShelfState._arrowSize,
-            height: _WindowsShelfState._arrowSize,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: _hovered
-                  ? colors.primary
-                  : Colors.black.withValues(alpha: 0.55),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: _hovered ? 0.9 : 0.28),
-              ),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x4D000000),
-                  blurRadius: 12,
-                  offset: Offset(0, 3),
+Widget _pageArrows({
+  required double inset,
+  required VoidCallback? previous,
+  required VoidCallback? next,
+}) {
+  Widget arrow(
+    Alignment alignment,
+    IconData icon,
+    String label,
+    VoidCallback? onPressed,
+  ) {
+    return Align(
+      alignment: alignment,
+      child: IgnorePointer(
+        ignoring: onPressed == null,
+        child: AnimatedOpacity(
+          opacity: onPressed == null ? 0 : 1,
+          duration: const Duration(milliseconds: 150),
+          child: PlatformTooltip(
+            message: label,
+            child: SizedBox.square(
+              dimension: 40,
+              child: IconButton.filled(
+                onPressed: onPressed,
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.black54,
+                  foregroundColor: Colors.white,
                 ),
-              ],
-            ),
-            child: Icon(
-              widget.icon,
-              size: 22,
-              color: Colors.white.withValues(alpha: _hovered ? 1 : 0.9),
+                icon: Icon(icon, size: 22),
+              ),
             ),
           ),
         ),
       ),
     );
   }
+
+  return Padding(
+    padding: EdgeInsets.symmetric(horizontal: inset),
+    child: Stack(
+      children: [
+        arrow(
+          Alignment.centerLeft,
+          Icons.chevron_left_rounded,
+          '上一页',
+          previous,
+        ),
+        arrow(Alignment.centerRight, Icons.chevron_right_rounded, '下一页', next),
+      ],
+    ),
+  );
 }
 
 // ---------------------------------------------------------------------------
