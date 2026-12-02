@@ -261,6 +261,7 @@ class _PlayerPageState extends State<PlayerPage>
         unawaited(_loadInitialData(allowSourceMatch: false));
       },
     );
+    search.targetEpisodeNumber = _content.targetEpisodeNumber;
     _autoMatch = search;
     _refresh();
     unawaited(
@@ -482,6 +483,7 @@ class _PlayerPageState extends State<PlayerPage>
               ? historyRepository.getResumePosition(
                   videoKey: content.videoKey,
                   request: content.request,
+                  episodeNumber: content.currentBgmEpisodeSort,
                   bgmId: bgmId,
                 )
               : Duration.zero);
@@ -514,6 +516,7 @@ class _PlayerPageState extends State<PlayerPage>
           bgmId: bgmId,
           episodeIndex: content.currPlayIndex,
           urlIndex: content.currUrl,
+          episodeNumber: content.currentBgmEpisodeSort,
         );
         if (_isStale(id)) return;
       }
@@ -613,6 +616,7 @@ class _PlayerPageState extends State<PlayerPage>
       final search = _sourceSearch ??= _newSourceSearch(content.detailData);
       if (search.results.isEmpty) await search.startSearch();
       while (mounted) {
+        search.targetEpisodeNumber = content.targetEpisodeNumber;
         final next = await search.findNextPlayableCandidate(
           excludedSources: _failedSources,
           episodeIndex: content.currPlayIndex,
@@ -748,24 +752,25 @@ class _PlayerPageState extends State<PlayerPage>
     final content = _content;
     if (content.isLocalSource) return;
     final seedData = content.detailData;
+    final search = _sourceSearch ??= _newSourceSearch(seedData);
+    search.targetEpisodeNumber = content.targetEpisodeNumber;
     final selection = await VideoSourceSearchSheet.show(
       context,
       seedData: seedData,
       currentEpisodeIndex: content.currPlayIndex,
       currentLineIndex: content.currUrl,
       currentSource: content.request.source,
-      searchController: _sourceSearch ??= _newSourceSearch(seedData),
+      searchController: search,
     );
     if (!mounted || selection == null) return;
     final line = selection.lineIndex ?? content.currUrl;
     if (content.request.source == selection.source &&
         content.data['seriesUrl'] == selection.metadata['seriesUrl'] &&
+        content.currPlayIndex == selection.episodeIndex &&
         content.currUrl == line) {
       return;
     }
-    await _adopt(
-      selection.copyWith(episodeIndex: content.currPlayIndex, lineIndex: line),
-    );
+    await _adopt(selection);
   }
 
   /// Episode picking and caching share one panel; only the mode differs.

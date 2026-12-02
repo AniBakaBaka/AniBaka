@@ -126,7 +126,11 @@ class CollectionRepository {
     final list = items.toList();
     if (list.isEmpty) return;
     if (isLocalMode) {
-      await storeAll(list);
+      await storeAll(
+        list.map(
+          (item) => item.copyWith(bgmSyncOwner: bangumi.account?.username),
+        ),
+      );
     } else {
       for (final item in list) {
         await AniBakaApi.saveCollection(item);
@@ -198,7 +202,8 @@ class CollectionRepository {
     jsonEncode({
       for (final entry in _pending.entries)
         entry.key.toString(): {
-          ...?entry.value.item?.toJson(includeLocalFields: true),
+          if (isLocalMode)
+            ...?entry.value.item?.toJson(includeLocalFields: true),
           'statusOnly': entry.value.statusOnly,
         },
     }),
@@ -222,7 +227,7 @@ class CollectionRepository {
       statusOnly: statusOnly && (_pending[id]?.statusOnly ?? true),
     );
     await _savePending();
-    if (key == _pendingKey) unawaited(_flushPending(id));
+    if (key == _pendingKey) unawaited(_flushPending(id, justSaved: item));
   }
 
   Future<void> syncPending() async {
@@ -234,17 +239,20 @@ class CollectionRepository {
     }
   }
 
-  Future<bool> _flushPending(int id) {
+  Future<bool> _flushPending(int id, {AnimeCollection? justSaved}) {
     final key = (_pendingKey, id);
     return _inFlight.putIfAbsent(
       key,
-      () => _sendPending(key).whenComplete(() {
+      () => _sendPending(key, justSaved).whenComplete(() {
         _inFlight.remove(key);
       }),
     );
   }
 
-  Future<bool> _sendPending((String, int) key) async {
+  Future<bool> _sendPending(
+    (String, int) key,
+    AnimeCollection? justSaved,
+  ) async {
     final (owner, id) = key;
     final generation = bangumi.generation;
     final account = session.generation;
@@ -256,12 +264,15 @@ class CollectionRepository {
       final pending = _pending[id];
       if (pending == null) break;
       try {
-        final item =
-            pending.item ??
-            (isLocalMode
-                ? _localEntry(id)
-                : await AniBakaApi.getCollectionByBgmId(id));
+        AnimeCollection? item = pending.item;
+        if (isLocalMode) {
+          final local = _localEntry(id);
+          item = local == null ? null : item ?? local;
+        } else if (item == null || !identical(item, justSaved)) {
+          item = await AniBakaApi.getCollectionByBgmId(id);
+        }
         if (!current()) return false;
+        if (_pending[id] != pending) continue;
         if (item != null) {
           await bangumi.updateCollection(item, statusOnly: pending.statusOnly);
           if (!current()) return false;
@@ -288,8 +299,9 @@ class CollectionRepository {
   Future<void> markSynced(int bgmId) async {
     if (!isLocalMode) return;
     final item = _localEntry(bgmId);
-    if (item != null && !item.bgmSynced) {
-      await storeAll([item.copyWith(bgmSynced: true)]);
+    final owner = bangumi.account?.username;
+    if (item != null && owner != null && item.bgmSyncOwner != owner) {
+      await storeAll([item.copyWith(bgmSyncOwner: owner)]);
     }
   }
 
@@ -482,13 +494,14 @@ class CollectionRepository {
       }
       if (remote == null) {
         if (local == null) return null;
-        if (!local.bgmSynced) {
+        if (local.bgmSyncOwner == null ||
+            local.bgmSyncOwner != bangumi.account?.username) {
           return local;
         }
         await _deleteLocal((item) => item.bgmId == bgmId);
         return null;
       }
-      final merged = local == null ? remote : _mergeRemote(remote, local);
+      final merged = _mergeRemote(remote, local);
       await storeAll([merged]);
       return merged;
     }
@@ -607,11 +620,12 @@ class CollectionRepository {
         result.add(local);
       } else if (remoteItem != null) {
         result.add(_mergeRemote(remoteItem, local));
-      } else if (!local.bgmSynced) {
+      } else if (local.bgmSyncOwner == null ||
+          local.bgmSyncOwner != bangumi.account?.username) {
         result.add(local);
       }
     }
-    result.addAll(byId.values);
+    result.addAll(byId.values.map((item) => _mergeRemote(item, null)));
     final before = session.preferences.getString(_localKey);
     await _writeLocal(result);
     if (session.preferences.getString(_localKey) != before) _markChanged();
@@ -646,7 +660,9 @@ class CollectionRepository {
     await _writeLocal(items);
   }
 
-  AnimeCollection _mergeRemote(AnimeCollection remote, AnimeCollection local) {
+  AnimeCollection _mergeRemote(AnimeCollection remote, AnimeCollection? local) {
+    final owner = bangumi.account?.username;
+    if (local == null) return remote.copyWith(bgmSyncOwner: owner);
     return AnimeCollection(
       postId: local.postId,
       bgmId: remote.bgmId,
@@ -665,7 +681,7 @@ class CollectionRepository {
       bgmTitle: remote.bgmTitle?.isNotEmpty == true
           ? remote.bgmTitle
           : local.bgmTitle,
-      bgmSynced: true,
+      bgmSyncOwner: owner,
     );
   }
 

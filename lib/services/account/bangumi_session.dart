@@ -53,10 +53,10 @@ class BangumiSession {
     await preferences.setBool(_quickMarkGridKey, value);
   }
 
-  /// 同步清单按 Bangumi 账号分开存。
   String _scopedKey(String base) {
     final owner = account?.username ?? '';
-    return owner.isEmpty ? base : '$base:$owner';
+    final key = '$base:$owner';
+    return isLocalMode ? key : '$key:site:${accountSession.user.value.id}';
   }
 
   String get snapshotKey =>
@@ -353,16 +353,8 @@ class BangumiSession {
     }
   }
 
-  Set<int> loadPendingPush() {
-    final scoped = _decodeIntList(preferences.getString(pendingPushKey));
-    if (scoped.isNotEmpty) return scoped;
-    // 旧版本的键做一次迁移。
-    final base = isLocalMode ? _localPendingPushKey : _pendingPushKey;
-    if (base == pendingPushKey) return scoped;
-    final legacy = _decodeIntList(preferences.getString(base));
-    if (legacy.isNotEmpty) unawaited(preferences.remove(base));
-    return legacy;
-  }
+  Set<int> loadPendingPush() =>
+      _decodeIntList(preferences.getString(pendingPushKey));
 
   static Set<int> _decodeIntList(String? value) {
     if (value == null || value.isEmpty) return {};

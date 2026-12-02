@@ -41,18 +41,20 @@ class HistoryRepository {
 
   String _localKey(Map record) {
     final bgm = toInt(record['bgmId']);
+    final number = toInt(record['episodeNumber']);
+    if (bgm != null && bgm > 0 && number != null) return 'bgm_$bgm::ep_$number';
     final ep = toInt(record['index']);
-    final video = (bgm != null && bgm > 0) ? 'bgm_$bgm' : 'id_${record['id']}';
-    return '$video::ep_$ep';
+    return '${_routeSource(record['source'])}::${record['id']}::idx_$ep';
   }
 
-  String _remoteKey(PlayHistory r) {
-    final bgm = r.bgmId;
-    final ep = r.episodeId;
-    final video = (bgm != null && bgm > 0) ? 'bgm_$bgm' : 'id_${r.videoId}';
-    final normalizedEp = ep == null ? null : (ep > 0 ? ep - 1 : 0);
-    return '$video::ep_$normalizedEp';
-  }
+  static String _routeSource(Object? source) => switch (source) {
+    null || '' || 'history' => 'internal',
+    _ => source.toString(),
+  };
+
+  static bool _sameRoute(Map record, PlaybackRequest request) =>
+      _routeSource(record['source']) == _routeSource(request.source) &&
+      record['id']?.toString() == request.metadata['id']?.toString();
 
   List<Map<String, dynamic>> _readList(String key) {
     final cached = _memory[key];
@@ -102,6 +104,8 @@ class HistoryRepository {
       'title': r.videoTitle,
       'content': r.videoCover ?? '',
       'index': ep == null ? null : (ep > 0 ? ep - 1 : 0),
+      if (bgmId != null && bgmId > 0 && ep != null && ep > 0)
+        'episodeNumber': ep,
       'position': r.playProgress * 1000,
       'duration': r.videoDuration * 1000,
       'isFinished':
@@ -121,7 +125,11 @@ class HistoryRepository {
     final videoId = validBgm ?? toInt(local['id']);
     if (videoId == null) return null;
 
-    final episodeIndex = toInt(local['index']);
+    final index = toInt(local['index']);
+    final episode = validBgm == null
+        ? (index == null ? null : index + 1)
+        : toInt(local['episodeNumber']);
+    if (validBgm != null && episode == null) return null;
     final cover = resolveCoverImage(local);
     final position = local['position'] as num? ?? 0;
     final duration = local['duration'] as num? ?? 0;
@@ -132,8 +140,8 @@ class HistoryRepository {
       videoCover: (cover == null || cover.isEmpty) ? null : cover,
       videoDuration: (duration / 1000).round(),
       playProgress: (position / 1000).round(),
-      episodeId: episodeIndex != null ? episodeIndex + 1 : null,
-      episodeTitle: episodeIndex != null ? '第${episodeIndex + 1}集' : null,
+      episodeId: episode,
+      episodeTitle: episode != null ? '第$episode集' : null,
       videoType: 2,
       platform: _platform,
       bgmId: validBgm,
@@ -148,7 +156,8 @@ class HistoryRepository {
 
   List<Map<String, dynamic>> getHistoryList() => _readList(_historyKey);
 
-  ({int episodeIndex, int lineIndex, int watchTime})? _findResumeSelection(
+  ({int episodeIndex, int? episodeNumber, int lineIndex, int watchTime})?
+  _findResumeSelection(
     PlaybackRequest request,
     Iterable<Map> records,
     int? bgmId,
@@ -157,15 +166,13 @@ class HistoryRepository {
       if (!_sameAnime(request.metadata, record, bgmId: bgmId)) continue;
       final episodeIndex = toInt(record['index']);
       if (episodeIndex == null || episodeIndex < 0) continue;
-      final source = request.source;
-      final rememberedSource = record['source']?.toString() ?? '';
-      final sameSource =
-          source.isEmpty ||
-          rememberedSource.isEmpty ||
-          source == rememberedSource;
+      final sameSource = _sameRoute(record, request);
+      final number = toInt(record['episodeNumber']);
+      if (!sameSource && number == null) continue;
       final lineIndex = sameSource ? (toInt(record['url']) ?? 1) : 1;
       return (
         episodeIndex: episodeIndex,
+        episodeNumber: number,
         lineIndex: lineIndex > 0 ? lineIndex : 1,
         watchTime: toInt(record['watchTime']) ?? 0,
       );
@@ -173,10 +180,8 @@ class HistoryRepository {
     return null;
   }
 
-  ({int episodeIndex, int lineIndex})? getResumeSelection(
-    PlaybackRequest request, {
-    int? bgmId,
-  }) {
+  ({int episodeIndex, int? episodeNumber, int lineIndex, int watchTime})?
+  getResumeSelection(PlaybackRequest request, {int? bgmId}) {
     final remembered = _findResumeSelection(
       request,
       _readList(_resumeKey),
@@ -187,20 +192,17 @@ class HistoryRepository {
       _readList(_historyKey),
       bgmId,
     );
-    final latest =
-        remembered == null ||
+    return remembered == null ||
             (watched != null && watched.watchTime > remembered.watchTime)
         ? watched
         : remembered;
-    return latest == null
-        ? null
-        : (episodeIndex: latest.episodeIndex, lineIndex: latest.lineIndex);
   }
 
   Future<void> rememberEpisode({
     required PlaybackRequest request,
     required int episodeIndex,
     required int urlIndex,
+    int? episodeNumber,
     int? bgmId,
   }) async {
     if (episodeIndex < 0 || !Hive.isBoxOpen(AppStorage.playHistoryBoxName)) {
@@ -212,6 +214,7 @@ class HistoryRepository {
       'bgmId': bgmId ?? request.metadata['bgmId'],
       'source': request.source,
       'index': episodeIndex,
+      'episodeNumber': ?episodeNumber,
       'url': urlIndex > 0 ? urlIndex : 1,
       'watchTime': DateTime.now().millisecondsSinceEpoch,
     };
@@ -242,16 +245,18 @@ class HistoryRepository {
       }
 
       for (final remote in response) {
-        final key = _remoteKey(remote);
+        final incoming = _fromRemote(remote);
+        final key = _localKey(incoming);
         final local = map[key];
         final remoteTime = remote.updatedAt?.millisecondsSinceEpoch ?? 0;
         final localTime = (local?['watchTime'] as int?) ?? 0;
         if (local == null || remoteTime >= localTime) {
-          final next = {...?local, ..._fromRemote(remote)};
+          final next = {...?local, ...incoming};
           if (local != null) {
             // Update progress without discarding this device's playback route.
             final request = PlaybackRequest.fromHistory(local);
             next['id'] = local['id'];
+            next['index'] = local['index'];
             next['source'] = request.source;
             next['url'] = local['url'] ?? 1;
           }
@@ -314,19 +319,24 @@ class HistoryRepository {
 
     final key = _localKey(record);
     final list = _readList(_historyKey);
-    if (positionMs <= _minPositionToSaveMs &&
-        !list.any((item) => _localKey(item) == key)) {
+    bool matches(Map item) =>
+        _localKey(item) == key ||
+        (item['episodeNumber'] == null &&
+            _sameRoute(item, request) &&
+            _sameAnime(record, item) &&
+            toInt(item['index']) == episodeIndex);
+    if (positionMs <= _minPositionToSaveMs && !list.any(matches)) {
       return;
     }
     final next = <Map<String, dynamic>>[record];
     for (var i = 0; i < list.length; i++) {
       final item = list[i];
-      if (_localKey(item) == key) continue;
+      if (matches(item)) continue;
       next.add(item);
       if (next.length >= _maxHistoryCount) break;
     }
     final wasFinished = list.any(
-      (item) => _localKey(item) == key && item['isFinished'] == true,
+      (item) => matches(item) && item['isFinished'] == true,
     );
     await _write(_historyKey, next);
     final finished = record['isFinished'] == true;
@@ -511,18 +521,31 @@ class HistoryRepository {
   Duration getResumePosition({
     required String videoKey,
     required PlaybackRequest request,
+    required int? episodeNumber,
     int? bgmId,
   }) {
-    final progress = _readProgress(videoKey);
+    var progress = _readProgress(videoKey);
+    if ((progress?['episodeNumber'] != null &&
+            progress?['episodeNumber'] != episodeNumber) ||
+        (bgmId != null &&
+            progress?['bgmId'] != null &&
+            progress?['bgmId'] != bgmId)) {
+      progress = null;
+    }
     var position = toInt(progress?['positionMs']) ?? 0;
     var duration = toInt(progress?['durationMs']) ?? 0;
     var updated = toInt(progress?['updateTime']) ?? 0;
     if (request.source != '_local') {
       for (final record in getHistoryList()) {
-        if (toInt(record['index']) != request.episodeIndex ||
-            !_sameAnime(request.metadata, record, bgmId: bgmId)) {
-          continue;
-        }
+        if (!_sameAnime(request.metadata, record, bgmId: bgmId)) continue;
+        final number = toInt(record['episodeNumber']);
+        final sameEpisode = number != null
+            ? number == episodeNumber &&
+                  (_sameRoute(record, request) ||
+                      (bgmId != null && bgmId == toInt(record['bgmId'])))
+            : _sameRoute(record, request) &&
+                  toInt(record['index']) == request.episodeIndex;
+        if (!sameEpisode) continue;
         final time = toInt(record['watchTime']) ?? 0;
         if (progress == null || time > updated) {
           position = toInt(record['position']) ?? 0;

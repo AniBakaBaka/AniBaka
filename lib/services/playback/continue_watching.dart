@@ -7,7 +7,6 @@ class ContinueWatchingEntry {
   const ContinueWatchingEntry({
     required this.key,
     required this.record,
-    required this.episodeIndex,
     required this.watchedAt,
     required this.progress,
     required this.isFinished,
@@ -18,9 +17,6 @@ class ContinueWatchingEntry {
 
   /// 这条记录本身，续播时交给 `PlaybackRequest.fromHistory`。
   final Map<String, dynamic> record;
-
-  /// 最近观看那一集的源下标（0 起）。
-  final int episodeIndex;
 
   /// 本机时间戳（毫秒）。
   final int watchedAt;
@@ -40,13 +36,11 @@ class ContinueWatchingEntry {
     return id != null && id > 0 ? id : null;
   }
 
-  /// 点进去应该从哪一集开始：看完的那一集直接跳到下一集。
-  int get targetEpisodeIndex => isFinished ? episodeIndex + 1 : episodeIndex;
-
-  /// 卡片上那一行「继续观看 02」。
   String get episodeLabel {
-    final number = (targetEpisodeIndex + 1).toString().padLeft(2, '0');
-    return '继续观看 $number';
+    final number = toInt(record['episodeNumber']);
+    if (number == null) return isFinished ? '上集已看完' : '继续观看';
+    final label = number.toString().padLeft(2, '0');
+    return isFinished ? '第$label集已看完' : '继续观看 $label';
   }
 }
 
@@ -68,7 +62,6 @@ List<ContinueWatchingEntry> buildContinueWatching(
     final entry = ContinueWatchingEntry(
       key: _animeKey(record),
       record: record,
-      episodeIndex: index,
       watchedAt: toInt(record['watchTime']) ?? 0,
       progress: (position / duration).clamp(0.0, 1.0),
       isFinished: record['isFinished'] == true,

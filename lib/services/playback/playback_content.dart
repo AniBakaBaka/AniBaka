@@ -43,14 +43,19 @@ class PlaybackContent {
     if (!isLocalSource) {
       bgmInfo = BgmInfo.fromData(data);
       bgmDetailData = data['bgmDetailData'] as Map<String, dynamic>?;
-      // Auto matching starts before loadDetail. Keep the desired episode even
-      // while its source catalog is still empty.
       final remembered = history.getResumeSelection(
         this.request,
         bgmId: bgmInfo.subjectId,
       );
+      if (posIndex == null) {
+        _resumeNumber =
+            toInt(data['episodeNumber']) ??
+            (request.episodeIndex == null ? remembered?.episodeNumber : null);
+        _advanceOnResume = data['resumeNextEpisode'] == true;
+      }
       _request.episodeIndex = _request.episodeIndex ?? remembered?.episodeIndex;
       _request.lineIndex = request.lineIndex ?? remembered?.lineIndex;
+      if (videoList.isNotEmpty) _selectFromCatalog(currPlayIndex, currUrl);
     }
   }
 
@@ -71,6 +76,11 @@ class PlaybackContent {
 
   EpisodeNumbering? _numbering;
   List<PlaybackEpisode>? _numberingSource;
+  int? _resumeNumber;
+  bool _advanceOnResume = false;
+
+  int? get targetEpisodeNumber =>
+      _resumeNumber ?? episodeNumbering.numberAt(currPlayIndex);
 
   /// 源分集标题里的集号。
   EpisodeNumbering get episodeNumbering {
@@ -391,16 +401,33 @@ class PlaybackContent {
     int? preferredEpisodeIndex,
     int? preferredLineIndex,
   }) {
+    if (preferredEpisodeIndex == null) {
+      _resumeNumber ??= episodeNumbering.numberAt(currPlayIndex);
+    }
     _request = request.copyWith(
       episodes: nextVideoList,
       sourceNames: sourceNames,
     );
-    applySelection(
-      normalizeSelection(
-        preferredEpisodeIndex ?? currPlayIndex,
-        preferredLineIndex ?? currUrl,
-      ),
+    _selectFromCatalog(
+      preferredEpisodeIndex ?? currPlayIndex,
+      preferredLineIndex ?? currUrl,
     );
+  }
+
+  void _selectFromCatalog(int index, int line) {
+    if (videoList.isNotEmpty) {
+      final number = _resumeNumber;
+      final mapped = number == null
+          ? null
+          : episodeNumbering.indexOfNumber(number);
+      index = mapped ?? index;
+      if (_advanceOnResume && (number == null || mapped != null)) {
+        index = episodeNumbering.nextIndex(index) ?? index;
+      }
+      _resumeNumber = null;
+      _advanceOnResume = false;
+    }
+    applySelection(normalizeSelection(index, line));
   }
 
   /// A source name alone is not ready to play. Reload its catalog on this
@@ -429,9 +456,6 @@ class PlaybackContent {
       return;
     }
 
-    final explicitEpisodeIndex = request.episodeIndex;
-    final explicitLineIndex = request.lineIndex;
-
     // Bangumi 条目的 `id` 是 BGM 条目 id，拿去查贴文只会拿到 null 或别人的贴文。
     if (!isAdapter &&
         !needsSourceMatch &&
@@ -450,11 +474,9 @@ class PlaybackContent {
           lifetime.token.throwIfCancelled();
           if (response.isNotEmpty) {
             final detail = PlaybackRequest.fromMap(response);
-            _request = request.copyWith(
-              episodes: detail.episodes,
-              sourceNames: detail.sourceNames,
-              metadataUpdates: detail.metadata,
-            );
+            _request = request.copyWith(metadataUpdates: detail.metadata);
+            syncVideoData(detail.episodes, sourceNames: detail.sourceNames);
+            return;
           }
         } catch (e) {
           if (lifetime.isCancelled || videoList.isEmpty) rethrow;
@@ -465,17 +487,7 @@ class PlaybackContent {
       }
     }
 
-    final remembered = history.getResumeSelection(
-      request,
-      bgmId: bgmInfo.subjectId,
-    );
-    syncVideoData(
-      videoList,
-      sourceNames: sourceNames,
-      preferredEpisodeIndex:
-          explicitEpisodeIndex ?? remembered?.episodeIndex ?? currPlayIndex,
-      preferredLineIndex: explicitLineIndex ?? remembered?.lineIndex ?? currUrl,
-    );
+    syncVideoData(videoList, sourceNames: sourceNames);
   }
 
   Future<SourceAdapter> prepareAdapterSource() async {
@@ -611,7 +623,7 @@ class PlaybackContent {
     stopAdapterPlaybackKeepAlive();
     sources.releasePlayback(this);
     _request = next.copyWith();
-    applySelection(normalizeSelection(currPlayIndex, currUrl));
+    _selectFromCatalog(currPlayIndex, currUrl);
   }
 
   PlaybackMedia? _readPrefetchedPlaybackMedia(

@@ -535,9 +535,9 @@ void main() {
     await prefs.setString(
       'local_anime_collections_v1',
       jsonEncode([
-        {'bgm_id': 501, 'status': 3, 'bgm_synced': true},
-        // 本机草稿：从没传上去过，远端没有也要留着。
-        {'bgm_id': 502, 'status': 3},
+        {'bgm_id': 501, 'status': 3, 'bgm_sync_owner': 'test'},
+        {'bgm_id': 503, 'status': 3, 'bgm_sync_owner': 'other'},
+        {'bgm_id': 502, 'status': 3, 'bgm_synced': true},
       ]),
     );
     final session = AccountSession(prefs, refreshTokens: (_) async => null);
@@ -552,8 +552,8 @@ void main() {
     );
     await local.refreshFromBangumi();
     final list = await local.getList();
-    expect(list.total, 1);
-    expect(list.list.single.bgmId, 502);
+    expect(list.list.map((item) => item.bgmId), unorderedEquals([502, 503]));
+    expect((await local.getByBgmId(503))?.status, 3);
     expect(await local.getByBgmId(501), isNull);
     expect((await local.getByBgmId(502))?.status, 3);
   });
@@ -630,6 +630,46 @@ void main() {
     expect(api.pushed, [502]);
     expect(local.hasPendingSync(501), isFalse, reason: '拒收的划掉');
     expect(local.hasPendingSync(502), isFalse);
+  });
+
+  test('云端补传跳过已从 AniBaka 删除的收藏', () async {
+    Instances.sp = prefs;
+    await prefs.setString('usertoken', 'site-token');
+    await prefs.setString('bangumi_access_token', 'bgm-token');
+    await prefs.setString(
+      'bangumi_account',
+      '{"username":"test","nickname":"Test"}',
+    );
+    final session = AccountSession(prefs, refreshTokens: (_) async => null);
+    final api = _FlakyApi();
+    addTearDown(api.close);
+    final cloud = CollectionRepository(
+      session,
+      BangumiSession(prefs, session, api, const BangumiOAuthBroker()),
+    );
+    apiTransport = ApiTransport(
+      session: session,
+      version: 'test',
+      credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
+      client: MockClient((request) async {
+        if (request.method == 'POST') {
+          return http.Response(
+            '{"code":200,"data":{"bgm_id":501,"status":3}}',
+            200,
+          );
+        }
+        if (api.offline) throw TimeoutException('offline');
+        return http.Response('{"code":404}', 404);
+      }),
+    );
+    addTearDown(apiTransport.close);
+    await cloud.addOrUpdate(const AnimeCollection(bgmId: 501, status: 3));
+    await cloud.syncPending();
+    expect(cloud.hasPendingSync(501), isTrue);
+    api.offline = false;
+    await cloud.syncPending();
+    expect(api.pushed, isEmpty);
+    expect(cloud.hasPendingSync(501), isFalse);
   });
 
   test('换 Bangumi 账号不覆盖上一个账号的待补传', () async {
@@ -714,7 +754,7 @@ void main() {
     await prefs.setString(
       'local_anime_collections_v1',
       jsonEncode([
-        {'bgm_id': 501, 'status': 1, 'bgm_synced': true},
+        {'bgm_id': 501, 'status': 1, 'bgm_sync_owner': 'test'},
       ]),
     );
     final api = _SlowCollectionsApi();

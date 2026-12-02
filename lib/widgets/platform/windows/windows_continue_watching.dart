@@ -28,9 +28,9 @@ class WindowsContinueWatching extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<int>(
-      valueListenable: historyRepository.revision,
-      builder: (context, _, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([historyRepository.revision, contentFilter]),
+      builder: (context, _) {
         final entries = _entries();
         if (entries.isEmpty) {
           return const SliverToBoxAdapter(child: SizedBox.shrink());
@@ -62,14 +62,9 @@ class WindowsContinueWatching extends StatelessWidget {
   }
 
   List<ContinueWatchingEntry> _entries() {
-    final all = buildContinueWatching(historyRepository.getHistoryList());
-    final visible = contentFilter.value
-        ? all
-              .where((entry) => entry.record['nsfw'] != true)
-              .toList(growable: false)
-        : all;
-    // 今天有新一集排在前面，其余按最近观看时间。
-    final sorted = [...visible];
+    final sorted = buildContinueWatching(
+      historyRepository.getHistoryList().where(contentFilter.allows),
+    );
     sorted.sort((a, b) {
       final aUpdated = _isUpdatedToday(a);
       final bUpdated = _isUpdatedToday(b);
@@ -99,9 +94,9 @@ class _ContinueCardState extends State<_ContinueCard> {
   bool _hovered = false;
 
   Future<void> _open() async {
-    final request = PlaybackRequest.fromHistory(widget.entry.record);
-    // 上一集已经看完时直接落到下一集；越界由播放器夹回最后一集。
-    request.episodeIndex = widget.entry.targetEpisodeIndex;
+    final request = PlaybackRequest.fromHistory(
+      widget.entry.record,
+    ).copyWith(metadataUpdates: {'resumeNextEpisode': widget.entry.isFinished});
     await NavigationService.toPlayback(context, request, autoMatch: false);
   }
 

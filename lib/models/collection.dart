@@ -49,9 +49,7 @@ class AnimeCollection {
   final String? bgmImage;
   final String? bgmTitle;
 
-  /// 这一条确实写入过 Bangumi（来自远端读取或镜像成功）。
-  /// 用来区分「本机草稿」和「在 Bangumi 上被删掉的旧收藏」。
-  final bool bgmSynced;
+  final String? bgmSyncOwner;
 
   const AnimeCollection({
     required this.status,
@@ -69,12 +67,12 @@ class AnimeCollection {
     this.bgmRating,
     this.bgmImage,
     this.bgmTitle,
-    this.bgmSynced = false,
+    this.bgmSyncOwner,
   });
 
   AnimeCollection copyWith({
     int? status,
-    bool? bgmSynced,
+    String? bgmSyncOwner,
     int? bgmId,
     int? postId,
   }) => AnimeCollection(
@@ -93,7 +91,7 @@ class AnimeCollection {
     bgmRating: bgmRating,
     bgmImage: bgmImage,
     bgmTitle: bgmTitle,
-    bgmSynced: bgmSynced ?? this.bgmSynced,
+    bgmSyncOwner: bgmSyncOwner ?? this.bgmSyncOwner,
   );
 
   String get displayTitle => (postTitle != null && postTitle!.isNotEmpty)
@@ -130,7 +128,7 @@ class AnimeCollection {
     bgmRating: (json['bgm_rating'] as num?)?.toDouble(),
     bgmImage: json['bgm_image'] as String?,
     bgmTitle: json['bgm_title'] as String?,
-    bgmSynced: json['bgm_synced'] == true,
+    bgmSyncOwner: trimmed(json['bgm_sync_owner']),
   );
 
   factory AnimeCollection.fromBangumi(Map<String, dynamic> json) {
@@ -149,7 +147,6 @@ class AnimeCollection {
       comment: trimmed(json['comment']),
       epTotal: subject?['eps'] as int?,
       bgmRating: (subject?['score'] as num?)?.toDouble(),
-      bgmSynced: true,
     );
   }
 
@@ -171,7 +168,7 @@ class AnimeCollection {
     if (bgmImage != null && bgmImage!.isNotEmpty) 'bgm_image': bgmImage,
     if (bgmTitle != null && bgmTitle!.isNotEmpty) 'bgm_title': bgmTitle,
     if (includeLocalFields && bgmRating != null) 'bgm_rating': bgmRating,
-    if (includeLocalFields && bgmSynced) 'bgm_synced': true,
+    if (includeLocalFields) 'bgm_sync_owner': ?bgmSyncOwner,
   };
 }
 
