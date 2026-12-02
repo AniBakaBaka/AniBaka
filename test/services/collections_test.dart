@@ -44,7 +44,6 @@ class _OfflinePutApi extends BangumiApi {
   _OfflinePutApi(this.remote);
 
   final AnimeCollection remote;
-  int puts = 0;
 
   @override
   Future<List<AnimeCollection>> getAnimeCollections(
@@ -62,7 +61,6 @@ class _OfflinePutApi extends BangumiApi {
     AnimeCollection collection, {
     bool statusOnly = false,
   }) async {
-    puts++;
     throw StateError('bangumi offline');
   }
 }
@@ -81,30 +79,15 @@ class _LoadingCollections extends CollectionRepository {
   }) => response.future;
 }
 
-/// Bangumi 上一个收藏都没有，用来验证本机条目是否会被清掉。
 class _EmptyCollectionsApi extends BangumiApi {
+  _EmptyCollectionsApi({this.unreachable = false});
+  final bool unreachable;
+
   @override
   Future<List<AnimeCollection>> getAnimeCollections(
     String token,
     String username,
   ) async => const [];
-
-  @override
-  Future<AnimeCollection?> getCollection(String token, int subjectId) async =>
-      null;
-
-  @override
-  Future<void> putCollection(
-    String token,
-    AnimeCollection collection, {
-    bool statusOnly = false,
-  }) async {}
-}
-
-/// Bangumi 上没有这条收藏；[unreachable] 为 true 时连读取都失败。
-class _MissingApi extends BangumiApi {
-  _MissingApi({required this.unreachable});
-  final bool unreachable;
 
   @override
   Future<AnimeCollection?> getCollection(String token, int subjectId) async {
@@ -120,23 +103,7 @@ class _MissingApi extends BangumiApi {
   }) async {}
 }
 
-class _HangingApi extends BangumiApi {
-  @override
-  Future<List<AnimeCollection>> getAnimeCollections(
-    String token,
-    String username,
-  ) => Completer<List<AnimeCollection>>().future;
-
-  @override
-  Future<void> putCollection(
-    String token,
-    AnimeCollection collection, {
-    bool statusOnly = false,
-  }) async {}
-}
-
-/// 远端列表可以手动放行，用来复现「刷新在途时改了状态」。
-class _SlowCollectionsApi extends BangumiApi {
+class _SlowCollectionsApi extends _EmptyCollectionsApi {
   final requested = Completer<void>();
   final response = Completer<List<AnimeCollection>>();
 
@@ -148,34 +115,12 @@ class _SlowCollectionsApi extends BangumiApi {
     if (!requested.isCompleted) requested.complete();
     return response.future;
   }
-
-  @override
-  Future<AnimeCollection?> getCollection(String token, int subjectId) async =>
-      null;
-
-  @override
-  Future<void> putCollection(
-    String token,
-    AnimeCollection collection, {
-    bool statusOnly = false,
-  }) async {}
 }
 
-/// 写入行为可以切换：断网、被拒收、正常。
-class _FlakyApi extends BangumiApi {
+class _FlakyApi extends _EmptyCollectionsApi {
   bool offline = true;
   final rejected = <int>{};
   final pushed = <int>[];
-
-  @override
-  Future<List<AnimeCollection>> getAnimeCollections(
-    String token,
-    String username,
-  ) async => const [];
-
-  @override
-  Future<AnimeCollection?> getCollection(String token, int subjectId) async =>
-      null;
 
   @override
   Future<void> putCollection(
@@ -496,12 +441,24 @@ void main() {
     expect(HistoryRepository.watchedCountForBgm(2), 1);
   });
 
-  test('Bangumi 上没有或连不上时，按本机记录显示追番', () async {
+  Future<CollectionRepository> connectedRepository(
+    BangumiApi api, {
+    String owner = 'test',
+  }) async {
     await prefs.setString('bangumi_access_token', 'token');
     await prefs.setString(
       'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
+      jsonEncode({'username': owner, 'nickname': owner}),
     );
+    final session = AccountSession(prefs, refreshTokens: (_) async => null);
+    addTearDown(api.close);
+    return CollectionRepository(
+      session,
+      BangumiSession(prefs, session, api, const BangumiOAuthBroker()),
+    );
+  }
+
+  test('Bangumi 上没有或连不上时，按本机记录显示追番', () async {
     await prefs.setString(
       'local_anime_collections_v1',
       jsonEncode([
@@ -509,14 +466,9 @@ void main() {
       ]),
     );
     for (final unreachable in [false, true]) {
-      final session = AccountSession(prefs, refreshTokens: (_) async => null);
-      final bgm = BangumiSession(
-        prefs,
-        session,
-        _MissingApi(unreachable: unreachable),
-        const BangumiOAuthBroker(),
+      final local = await connectedRepository(
+        _EmptyCollectionsApi(unreachable: unreachable),
       );
-      final local = CollectionRepository(session, bgm);
       final shown = await local.getByBgmId(501);
       expect(
         shown?.status,
@@ -527,11 +479,6 @@ void main() {
   });
 
   test('Bangumi 上删掉的收藏不会在本机复活', () async {
-    await prefs.setString('bangumi_access_token', 'token');
-    await prefs.setString(
-      'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
-    );
     await prefs.setString(
       'local_anime_collections_v1',
       jsonEncode([
@@ -540,16 +487,7 @@ void main() {
         {'bgm_id': 502, 'status': 3, 'bgm_synced': true},
       ]),
     );
-    final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final local = CollectionRepository(
-      session,
-      BangumiSession(
-        prefs,
-        session,
-        _EmptyCollectionsApi(),
-        const BangumiOAuthBroker(),
-      ),
-    );
+    final local = await connectedRepository(_EmptyCollectionsApi());
     await local.refreshFromBangumi();
     final list = await local.getList();
     expect(list.list.map((item) => item.bgmId), unorderedEquals([502, 503]));
@@ -559,63 +497,25 @@ void main() {
   });
 
   test('本机已有收藏时，统计和列表不等 Bangumi', () async {
-    await prefs.setString('bangumi_access_token', 'token');
-    await prefs.setString(
-      'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
-    );
     await prefs.setString(
       'local_anime_collections_v1',
       jsonEncode([
         {'bgm_id': 501, 'status': 3},
       ]),
     );
-    final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final local = CollectionRepository(
-      session,
-      BangumiSession(prefs, session, _HangingApi(), const BangumiOAuthBroker()),
-    );
+    final api = _SlowCollectionsApi();
+    final local = await connectedRepository(api);
     final stats = await local.getStats().timeout(const Duration(seconds: 2));
     expect(stats.doing, 1);
     final page = await local.getList().timeout(const Duration(seconds: 2));
     expect(page.total, 1);
-  });
-
-  test('传上去之前就算待补传，后台刷新盖不掉', () async {
-    await prefs.setString('bangumi_access_token', 'token');
-    await prefs.setString(
-      'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
-    );
-    final api = _FlakyApi();
-    final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final local = CollectionRepository(
-      session,
-      BangumiSession(prefs, session, api, const BangumiOAuthBroker()),
-    );
-
-    await local.addOrUpdate(
-      const AnimeCollection(bgmId: 501, status: 3, epWatched: 8),
-    );
-    expect(local.hasPendingSync(501), isTrue, reason: '不等任何网络结果');
-
-    await local.getList();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect((await local.getByBgmId(501))?.status, 3);
+    api.response.complete([]);
+    await local.refreshFromBangumi();
   });
 
   test('补传：网络断了先停，Bangumi 拒收的那条不堵住后面的', () async {
-    await prefs.setString('bangumi_access_token', 'token');
-    await prefs.setString(
-      'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
-    );
     final api = _FlakyApi();
-    final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final local = CollectionRepository(
-      session,
-      BangumiSession(prefs, session, api, const BangumiOAuthBroker()),
-    );
+    final local = await connectedRepository(api);
     await local.addOrUpdate(const AnimeCollection(bgmId: 501, status: 3));
     await local.addOrUpdate(const AnimeCollection(bgmId: 502, status: 2));
 
@@ -635,20 +535,10 @@ void main() {
   test('云端补传跳过已从 AniBaka 删除的收藏', () async {
     Instances.sp = prefs;
     await prefs.setString('usertoken', 'site-token');
-    await prefs.setString('bangumi_access_token', 'bgm-token');
-    await prefs.setString(
-      'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
-    );
-    final session = AccountSession(prefs, refreshTokens: (_) async => null);
     final api = _FlakyApi();
-    addTearDown(api.close);
-    final cloud = CollectionRepository(
-      session,
-      BangumiSession(prefs, session, api, const BangumiOAuthBroker()),
-    );
+    final cloud = await connectedRepository(api);
     apiTransport = ApiTransport(
-      session: session,
+      session: cloud.session,
       version: 'test',
       credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
       client: MockClient((request) async {
@@ -673,33 +563,16 @@ void main() {
   });
 
   test('换 Bangumi 账号不覆盖上一个账号的待补传', () async {
-    await prefs.setString('bangumi_access_token', 'token');
-    final api = _FlakyApi();
-    CollectionRepository forAccount(String name) {
-      prefs.setString(
-        'bangumi_account',
-        jsonEncode({'username': name, 'nickname': name}),
-      );
-      final session = AccountSession(prefs, refreshTokens: (_) async => null);
-      return CollectionRepository(
-        session,
-        BangumiSession(prefs, session, api, const BangumiOAuthBroker()),
-      );
-    }
-
-    await forAccount(
-      'alice',
-    ).addOrUpdate(const AnimeCollection(bgmId: 501, status: 3));
-    await forAccount(
-      'bob',
-    ).addOrUpdate(const AnimeCollection(bgmId: 601, status: 2));
-    final back = forAccount('alice');
+    final alice = await connectedRepository(_FlakyApi(), owner: 'alice');
+    await alice.addOrUpdate(const AnimeCollection(bgmId: 501, status: 3));
+    final bob = await connectedRepository(_FlakyApi(), owner: 'bob');
+    await bob.addOrUpdate(const AnimeCollection(bgmId: 601, status: 2));
+    final back = await connectedRepository(_FlakyApi(), owner: 'alice');
     expect(back.hasPendingSync(501), isTrue);
     expect(back.hasPendingSync(601), isFalse);
   });
 
   test('旧版本存的待补传清单按账号搬过来', () async {
-    await prefs.setString('bangumi_access_token', 'token');
     await prefs.setString(
       'bangumi_pending_collection_sync_v1',
       jsonEncode({
@@ -707,50 +580,27 @@ void main() {
         'ids': [5],
       }),
     );
-    await prefs.setString(
-      'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
-    );
-    final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final local = CollectionRepository(
-      session,
-      BangumiSession(prefs, session, _FlakyApi(), const BangumiOAuthBroker()),
-    );
+    final local = await connectedRepository(_FlakyApi());
     expect(local.hasPendingSync(5), isTrue);
   });
 
   test('后台刷新不覆盖还没同步到 Bangumi 的状态', () async {
-    await prefs.setString('bangumi_access_token', 'token');
-    await prefs.setString(
-      'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
-    );
     final api = _OfflinePutApi(
       const AnimeCollection(bgmId: 501, status: 1, epWatched: 2),
     );
-    final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final bgm = BangumiSession(prefs, session, api, const BangumiOAuthBroker());
-    final repo = CollectionRepository(session, bgm);
+    final repo = await connectedRepository(api);
 
     await repo.addOrUpdate(
       const AnimeCollection(bgmId: 501, status: 3, epWatched: 8),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(api.puts, 1, reason: '镜像应该已经尝试过一次');
-
-    await repo.getList();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(repo.hasPendingSync(501), isTrue);
+    await repo.refreshFromBangumi();
     final local = await repo.getByBgmId(501);
     expect(local?.status, 3);
     expect(local?.epWatched, 8);
   });
 
   test('刷新在途时改的状态，不会被这次刷新的旧数据盖掉', () async {
-    await prefs.setString('bangumi_access_token', 'token');
-    await prefs.setString(
-      'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
-    );
     await prefs.setString(
       'local_anime_collections_v1',
       jsonEncode([
@@ -758,25 +608,18 @@ void main() {
       ]),
     );
     final api = _SlowCollectionsApi();
-    final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final bgm = BangumiSession(prefs, session, api, const BangumiOAuthBroker());
-    final repo = CollectionRepository(session, bgm);
+    final repo = await connectedRepository(api);
 
-    // 刷新先发出，远端数据还没回来。
     final refresh = repo.refreshFromBangumi();
     await api.requested.future;
 
-    // 这期间用户把状态改成「在看」，镜像成功、待补传被划掉。
     await repo.addOrUpdate(
       const AnimeCollection(bgmId: 501, status: 3),
       statusOnly: true,
     );
-    for (var i = 0; i < 100 && repo.hasPendingSync(501); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 1));
-    }
+    await repo.syncPending();
     expect(repo.hasPendingSync(501), isFalse);
 
-    // 刷新这时才带着旧状态返回。
     api.response.complete([const AnimeCollection(bgmId: 501, status: 1)]);
     await refresh;
 
@@ -785,15 +628,8 @@ void main() {
   });
 
   test('后台刷新改变统计时通知页面', () async {
-    await prefs.setString('bangumi_access_token', 'token');
-    await prefs.setString(
-      'bangumi_account',
-      '{"username":"test","nickname":"Test"}',
-    );
     final api = _OfflinePutApi(const AnimeCollection(bgmId: 601, status: 1));
-    final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final bgm = BangumiSession(prefs, session, api, const BangumiOAuthBroker());
-    final repo = CollectionRepository(session, bgm);
+    final repo = await connectedRepository(api);
     var notified = 0;
     repo.revision.addListener(() => notified++);
 

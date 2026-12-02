@@ -164,14 +164,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
             ),
           );
         }
-        return _buildEpisodeRow(
-          context,
-          i,
-          item,
-          isPlaying,
-          watched,
-          primaryColor,
-        );
+        return _buildEpisodeRow(i, item, isPlaying, watched, primaryColor);
       },
       childCount: itemCount,
       addAutomaticKeepAlives: false,
@@ -546,67 +539,21 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     BuildContext context,
     String title,
     String overview,
-  ) {
-    return showDialog<void>(
-      context: context,
-      barrierColor: Colors.black38,
-      builder: (dialogContext) => Dialog(
-        backgroundColor: const Color(0xFF26262C),
-        surfaceTintColor: Colors.transparent,
-        elevation: 14,
-        shadowColor: Colors.black87,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: Colors.white12, width: 0.8),
+  ) => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title),
+      content: SingleChildScrollView(child: SelectableText(overview)),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
         ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460, maxHeight: 420),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 10),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      overview,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        height: 1.6,
-                        color: Colors.white70,
-                      ),
-                    ),
-                  ),
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(dialogContext),
-                    child: const Text('关闭'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+      ],
+    ),
+  );
 
   Widget _buildEpisodeRow(
-    BuildContext context,
     int index,
     PlaybackEpisode item,
     bool isPlaying,
@@ -614,27 +561,42 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     Color primaryColor,
   ) {
     final bgmId = widget.content.bgmInfo.subjectId;
-    return _EpisodeRowTile(
-      key: ValueKey((bgmId, index)),
-      stillFuture: bgmId != null && bgmId > 0
-          ? AniBakaApi.getEpisodeStills(
-              bgmId: bgmId,
-              season: 1,
-              episode:
-                  widget.content.episodeNumbering.numberAt(index) ?? index + 1,
-            )
-          : null,
-      isPlaying: isPlaying,
-      primaryColor: primaryColor,
-      onTap: () => widget.onEpisodeSelected(index),
-      onLongPress: _markHandler(index, watched),
-      builder: (still) => _buildEpisodeRowContent(
-        index,
-        item,
-        isPlaying,
-        watched,
-        primaryColor,
-        still,
+    final number = widget.content.episodeNumbering.numberAt(index);
+    final still = bgmId != null && bgmId > 0 && number != null
+        ? AniBakaApi.getEpisodeStills(bgmId: bgmId, episode: number)
+        : null;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(8),
+      side: BorderSide(
+        color: isPlaying ? primaryColor.withValues(alpha: 0.6) : Colors.white10,
+        width: 0.8,
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: isPlaying ? const Color(0xFF222226) : const Color(0xFF18181B),
+        shape: shape,
+        child: InkWell(
+          customBorder: shape,
+          onTap: () => widget.onEpisodeSelected(index),
+          onLongPress: _markHandler(index, watched),
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: FutureBuilder<Map<String, dynamic>?>(
+              key: ValueKey((bgmId, number)),
+              future: still,
+              builder: (_, snapshot) => _buildEpisodeRowContent(
+                index,
+                item,
+                isPlaying,
+                watched,
+                primaryColor,
+                snapshot.data,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -856,100 +818,6 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
           ),
         ],
       ],
-    );
-  }
-}
-
-/// 剧集行：悬停状态与剧照都留在行内。
-class _EpisodeRowTile extends StatefulWidget {
-  const _EpisodeRowTile({
-    required this.stillFuture,
-    required this.isPlaying,
-    required this.primaryColor,
-    required this.onTap,
-    required this.onLongPress,
-    required this.builder,
-    super.key,
-  });
-
-  final Future<Map<String, dynamic>?>? stillFuture;
-  final bool isPlaying;
-  final Color primaryColor;
-  final VoidCallback onTap;
-  final VoidCallback? onLongPress;
-  final Widget Function(Map<String, dynamic>? still) builder;
-
-  @override
-  State<_EpisodeRowTile> createState() => _EpisodeRowTileState();
-}
-
-class _EpisodeRowTileState extends State<_EpisodeRowTile> {
-  bool _hovered = false;
-  Map<String, dynamic>? _still;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadStill();
-  }
-
-  @override
-  void didUpdateWidget(_EpisodeRowTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!identical(widget.stillFuture, oldWidget.stillFuture)) _loadStill();
-  }
-
-  void _loadStill() {
-    _still = null;
-    final future = widget.stillFuture;
-    if (future == null) return;
-    future.then((data) {
-      if (!mounted || !identical(future, widget.stillFuture)) return;
-      setState(() => _still = data);
-    }, onError: (Object _) {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final hovered = _hovered;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        curve: Curves.easeOut,
-        margin: const EdgeInsets.only(bottom: 8),
-        transform: Matrix4.translationValues(hovered ? 2 : 0, 0, 0),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          color: widget.isPlaying
-              ? const Color(0xFF222226)
-              : hovered
-              ? const Color(0xFF212127)
-              : const Color(0xFF18181B),
-          border: Border.all(
-            color: widget.isPlaying
-                ? widget.primaryColor.withValues(alpha: 0.6)
-                : hovered
-                ? Colors.white24
-                : Colors.white10,
-            width: 0.8,
-          ),
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: widget.onTap,
-            onLongPress: widget.onLongPress,
-            borderRadius: BorderRadius.circular(8),
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: widget.builder(_still),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

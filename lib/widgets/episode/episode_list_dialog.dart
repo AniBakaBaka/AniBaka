@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/models/download_task.dart';
 import 'package:baka/models/bgm.dart';
+import 'package:baka/utils/json_values.dart';
 import 'package:baka/api/bgm.dart';
 import 'package:baka/services/download/download_manager.dart';
 import 'package:baka/services/playback/episode_numbering.dart';
@@ -564,22 +565,21 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
     );
   }
 
-  /// 宽屏选集卡片：剧照打底，标题叠在图上。
   Widget _buildCardItem(int index, Color? textColor) {
     final theme = Theme.of(context);
     final bgmId = widget.bgmSubjectId;
+    final number = _numbering.numberAt(index);
+    final detail = findBgmEpisode(widget.bgmEpisodes, number);
+    final name = trimmed(detail?['name_cn']) ?? trimmed(detail?['name']);
     return _EpisodeCard(
-      number: _episodeNumber(index).toString().padLeft(2, '0'),
-      label: _episodeLabel(index, widget.videoList[index].title),
+      title: number != null && name != null
+          ? '${number.toString().padLeft(2, '0')}  $name'
+          : trimmed(widget.videoList[index].title) ?? '未命名分集',
       selected: index == widget.currentIndex,
       watched: widget.isWatched(index),
-      still: bgmId == null || bgmId <= 0
-          ? null
-          : AniBakaApi.getEpisodeStills(
-              bgmId: bgmId,
-              season: 1,
-              episode: _episodeNumber(index),
-            ),
+      still: bgmId != null && bgmId > 0 && number != null
+          ? AniBakaApi.getEpisodeStills(bgmId: bgmId, episode: number)
+          : null,
       cover: widget.coverUrl,
       base: textColor ?? theme.colorScheme.onSurface,
       accent: theme.colorScheme.primary,
@@ -588,17 +588,6 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
           ? null
           : () => _toggleWatched(index),
     );
-  }
-
-  /// 卡片标题优先用 Bangumi 的集名。
-  String _episodeLabel(int index, String rawTitle) {
-    final episodes = widget.bgmEpisodes;
-    if (episodes.isNotEmpty) {
-      final entry = findBgmEpisode(episodes, _episodeNumber(index));
-      final name = entry == null ? null : (entry['name_cn'] ?? entry['name']);
-      if (name is String && name.trim().isNotEmpty) return name.trim();
-    }
-    return rawTitle.replaceAll(RegExp(r'[\d第集话回章]'), '').trim();
   }
 
   Widget _buildItem(int index, Color? textColor) {
@@ -645,8 +634,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
 
 class _EpisodeCard extends StatelessWidget {
   const _EpisodeCard({
-    required this.number,
-    required this.label,
+    required this.title,
     required this.selected,
     required this.watched,
     required this.still,
@@ -657,8 +645,7 @@ class _EpisodeCard extends StatelessWidget {
     required this.onLongPress,
   });
 
-  final String number;
-  final String label;
+  final String title;
   final bool selected;
   final bool watched;
   final Future<Map<String, dynamic>?>? still;
@@ -678,38 +665,28 @@ class _EpisodeCard extends StatelessWidget {
         color: base.withValues(alpha: 0.28),
       ),
     );
-    final fallback = _buildCover(placeholder);
-    final future = still;
-    if (future == null) return fallback;
-    return FutureBuilder<Map<String, dynamic>?>(
-      future: future,
-      builder: (context, snapshot) {
-        final data = snapshot.data;
-        final url = (data?['still_thumb'] ?? data?['still_url']) as String?;
-        if (url == null || url.isEmpty) return fallback;
-        return CachedNetworkImage(
-          imageUrl: url,
-          fit: BoxFit.cover,
-          memCacheWidth: 320,
-          fadeInDuration: const Duration(milliseconds: 150),
-          placeholder: (_, _) => fallback,
-          errorWidget: (_, _, _) => fallback,
-        );
-      },
-    );
-  }
+    Widget image(String? url, Widget fallback) {
+      if (url == null || url.isEmpty) return fallback;
+      return CachedNetworkImage(
+        imageUrl: url,
+        fit: BoxFit.cover,
+        memCacheWidth: 320,
+        fadeInDuration: const Duration(milliseconds: 150),
+        placeholder: (_, _) => fallback,
+        errorWidget: (_, _, _) => fallback,
+      );
+    }
 
-  /// 没有剧照时用番剧封面代替。
-  Widget _buildCover(Widget placeholder) {
-    final cover = this.cover;
-    if (cover == null || cover.isEmpty) return placeholder;
-    return CachedNetworkImage(
-      imageUrl: cover,
-      fit: BoxFit.cover,
-      memCacheWidth: 320,
-      fadeInDuration: const Duration(milliseconds: 150),
-      placeholder: (_, _) => placeholder,
-      errorWidget: (_, _, _) => placeholder,
+    final fallback = image(cover, placeholder);
+    if (still == null) return fallback;
+    return FutureBuilder<Map<String, dynamic>?>(
+      key: ObjectKey(still),
+      future: still,
+      builder: (_, snapshot) => image(
+        trimmed(snapshot.data?['still_thumb']) ??
+            trimmed(snapshot.data?['still_url']),
+        fallback,
+      ),
     );
   }
 
@@ -745,36 +722,16 @@ class _EpisodeCard extends StatelessWidget {
               left: 7,
               right: 7,
               bottom: 6,
-              child: Row(
-                children: [
-                  Text(
-                    number,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      height: 1.2,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white.withValues(
-                        alpha: dimmed ? 0.55 : 0.75,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      label.isEmpty ? '第 $number 集' : label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.2,
-                        fontWeight: FontWeight.w500,
-                        color: Colors.white.withValues(
-                          alpha: dimmed ? 0.55 : 1,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.2,
+                  fontWeight: FontWeight.w500,
+                  color: dimmed ? Colors.white60 : Colors.white,
+                ),
               ),
             ),
             if (watched)

@@ -691,79 +691,23 @@ class PanelOptionTile extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final bottom = isBottomPlayerPanel(context);
-    final compact = isCompactPlayerPanel(context);
-    final sub = subtitle;
-    return Semantics(
-      button: true,
+  Widget build(BuildContext context) => Semantics(
+    selected: selected,
+    inMutuallyExclusiveGroup: true,
+    child: ListTile(
       selected: selected,
-      inMutuallyExclusiveGroup: true,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 44),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              vertical: compact ? 4 : 8,
-              horizontal: bottom ? 4 : 2,
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        title,
-                        style: TextStyle(
-                          color: selected ? colors.primary : Colors.white,
-                          fontSize: bottom
-                              ? 16
-                              : compact
-                              ? 14
-                              : 15,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                        ),
-                      ),
-                      if (sub != null) ...[
-                        SizedBox(height: compact ? 2 : 3),
-                        Text(
-                          sub,
-                          style: const TextStyle(
-                            color: Color(0xFFD4DCE5),
-                            fontSize: 12,
-                            height: 1.25,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                selected
-                    ? Icon(
-                        Icons.check_circle_rounded,
-                        size: bottom ? 24 : 21,
-                        color: colors.primary,
-                      )
-                    : Icon(
-                        Icons.circle_outlined,
-                        size: bottom ? 24 : 21,
-                        color: Colors.white.withValues(alpha: 0.22),
-                      ),
-              ],
-            ),
-          ),
-        ),
+      dense: isCompactPlayerPanel(context),
+      minTileHeight: 44,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Text(title),
+      subtitle: subtitle == null ? null : Text(subtitle!),
+      trailing: Icon(
+        selected ? Icons.check_circle_rounded : Icons.circle_outlined,
       ),
-    );
-  }
+      onTap: onTap,
+    ),
+  );
 }
 
 class PanelSwitchTile extends StatelessWidget {

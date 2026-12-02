@@ -1,35 +1,13 @@
-import 'package:baka/models/bgm.dart';
 import 'package:baka/utils/json_values.dart';
 
-/// 首页「继续观看」的一条：一部番，加上它最近看的那一集。
-/// 历史是每集一条记录，这里按番聚合，只留最近一条。
 class ContinueWatchingEntry {
-  const ContinueWatchingEntry({
-    required this.key,
-    required this.record,
-    required this.watchedAt,
-    required this.progress,
-    required this.isFinished,
-  });
-
-  /// 聚合用的番剧标识，同 key 只会保留最近的一条记录。
-  final String key;
-
-  /// 这条记录本身，续播时交给 `PlaybackRequest.fromHistory`。
+  const ContinueWatchingEntry(this.record, this.progress);
   final Map<String, dynamic> record;
-
-  /// 本机时间戳（毫秒）。
-  final int watchedAt;
-
-  /// 该集观看进度 0..1。
   final double progress;
 
-  /// 这一集是否已经看完（进度过了完成阈值）。
-  final bool isFinished;
-
-  String get title => record['title']?.toString() ?? '';
-
-  String? get cover => resolveCoverImage(record);
+  String get key => _animeKey(record);
+  int get watchedAt => toInt(record['watchTime']) ?? 0;
+  bool get isFinished => record['isFinished'] == true;
 
   int? get bgmId {
     final id = toInt(record['bgmId']);
@@ -44,7 +22,6 @@ class ContinueWatchingEntry {
   }
 }
 
-/// 把观看历史聚合成「继续观看」列表，按最近观看倒序。
 List<ContinueWatchingEntry> buildContinueWatching(
   Iterable<Map<String, dynamic>> history, {
   int limit = 12,
@@ -56,19 +33,16 @@ List<ContinueWatchingEntry> buildContinueWatching(
     final duration = toInt(record['duration']) ?? 0;
     final position = toInt(record['position']) ?? 0;
     if (index == null || index < 0 || duration <= 0) continue;
-    // 不足 [minPositionMs] 的记录不展示。
     if (position < minPositionMs) continue;
 
     final entry = ContinueWatchingEntry(
-      key: _animeKey(record),
-      record: record,
-      watchedAt: toInt(record['watchTime']) ?? 0,
-      progress: (position / duration).clamp(0.0, 1.0),
-      isFinished: record['isFinished'] == true,
+      record,
+      (position / duration).clamp(0.0, 1.0),
     );
-    final existing = latest[entry.key];
+    final key = entry.key;
+    final existing = latest[key];
     if (existing == null || entry.watchedAt > existing.watchedAt) {
-      latest[entry.key] = entry;
+      latest[key] = entry;
     }
   }
 
@@ -77,7 +51,6 @@ List<ContinueWatchingEntry> buildContinueWatching(
   return entries.take(limit).toList(growable: false);
 }
 
-/// 「继续观看」的聚合标识，优先用 Bangumi 条目。
 String _animeKey(Map record) {
   final bgmId = toInt(record['bgmId']);
   if (bgmId != null && bgmId > 0) return 'bgm_$bgmId';
