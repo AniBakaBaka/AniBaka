@@ -170,13 +170,6 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
         postId: _validPostId ?? previous?.postId,
         bgmId: _subjectId,
         status: status.value,
-        // 只改状态，打分、标签、私密、评语、进度沿用原来的。
-        rating: previous?.rating ?? 0,
-        comment: previous?.comment,
-        epTotal: previous?.epTotal,
-        epWatched: previous?.epWatched,
-        tags: previous?.tags ?? const [],
-        isPrivate: previous?.isPrivate ?? false,
         nsfw: _detail.nsfw || (previous?.nsfw ?? false),
         postTitle: _detail.title,
         postCover: _detail.coverUrl,

@@ -35,7 +35,6 @@ class BangumiSession {
   static const _localLastSyncKey = 'bangumi_local_last_sync_at';
   static const _autoMarkEpisodeKey = 'bangumi_auto_mark_episode';
   static const _quickMarkGridKey = 'bangumi_quick_mark_grid';
-  static const _syncedEpisodesKey = 'bangumi_synced_episodes';
 
   final BangumiApi api;
   final BangumiOAuthBroker oauth;
@@ -130,7 +129,6 @@ class BangumiSession {
       }
       await _saveOAuthToken(token);
       await preferences.setString(accountKey, jsonEncode(user.toJson()));
-      await _resetSyncedEpisodes();
       // Binding is already saved. A lost acknowledgement (or an older server
       // without this endpoint) must not undo it; the server also expires state.
       unawaited(oauth.acknowledge(state).catchError((Object _) {}));
@@ -164,7 +162,6 @@ class BangumiSession {
     await preferences.remove(_refreshTokenKey);
     await preferences.remove(_tokenExpiresAtKey);
     await preferences.setString(accountKey, jsonEncode(user.toJson()));
-    await _resetSyncedEpisodes();
     return user;
   }
 
@@ -173,7 +170,6 @@ class BangumiSession {
     generation++;
     _account = null;
     _refresh = null;
-    await _resetSyncedEpisodes();
     await Future.wait([
       preferences.remove(_tokenKey),
       preferences.remove(_refreshTokenKey),
@@ -227,113 +223,67 @@ class BangumiSession {
     ensureCurrent(revision);
   }
 
-  /// 手动标记单集。返回 false 表示 Bangumi 上没有这一集。
+  final _episodeWrites = <(int, int, num), Future<bool>>{};
+  final _confirmedEpisodes = <(int, int, num)>{};
+
   Future<bool> setEpisodeWatched({
     required int subjectId,
     required num episodeNumber,
     required bool watched,
-  }) async {
-    final revision = generation;
-    final token = await accessToken();
-    ensureCurrent(revision);
-    final ok = await api.setEpisodeWatched(
-      token,
-      subjectId,
-      episodeNumber,
-      watched: watched,
-    );
-    ensureCurrent(revision);
-    if (!watched) _forgetSynced(subjectId, episodeNumber);
-    return ok;
-  }
-
-  /// 已上报过的单集，落盘保存。
-  Set<String>? _syncedEpisodes;
-
-  Set<String> _loadSyncedEpisodes() {
-    final cached = _syncedEpisodes;
-    if (cached != null) return cached;
-    final raw = preferences.getString(_syncedEpisodesKey);
-    final set = <String>{};
-    if (raw != null && raw.isNotEmpty) {
-      try {
-        final list = jsonDecode(raw);
-        if (list is List) set.addAll(list.whereType<String>());
-      } catch (_) {
-        // 旧数据坏了就当作没记录。
+    bool automatic = false,
+  }) {
+    final key = (generation, subjectId, episodeNumber);
+    final previous = _episodeWrites[key];
+    Future<bool> send() async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {
+          /* A later choice can still succeed. */
+        }
       }
-    }
-    return _syncedEpisodes = set;
-  }
-
-  void _saveSyncedEpisodes() {
-    final set = _syncedEpisodes;
-    if (set == null) return;
-    // 只保留最近 600 条。
-    final list = set.length > 600
-        ? set.toList(growable: false).sublist(set.length - 600)
-        : set.toList(growable: false);
-    unawaited(preferences.setString(_syncedEpisodesKey, jsonEncode(list)));
-  }
-
-  Future<void> _resetSyncedEpisodes() async {
-    _syncedEpisodes = null;
-    await preferences.remove(_syncedEpisodesKey);
-  }
-
-  bool _markSynced(int subjectId, num episodeNumber) {
-    final added = _loadSyncedEpisodes().add('$subjectId#$episodeNumber');
-    if (added) _saveSyncedEpisodes();
-    return added;
-  }
-
-  /// 清掉这一集的已上报记录，下次播放完成时重新上报。
-  void _forgetSynced(int subjectId, num episodeNumber) {
-    if (_loadSyncedEpisodes().remove('$subjectId#$episodeNumber')) {
-      _saveSyncedEpisodes();
-    }
-  }
-
-  /// 播放完成后把这一集标记为看过。
-  Future<void> markEpisodeWatched({
-    required int subjectId,
-    required num episodeNumber,
-    AnimeCollection? metadata,
-  }) async {
-    if (episodeNumber <= 0) return;
-    if (!_markSynced(subjectId, episodeNumber)) return;
-    try {
-      final revision = generation;
+      ensureCurrent(key.$1);
+      if (automatic && _confirmedEpisodes.contains(key)) return true;
       final token = await accessToken();
-      ensureCurrent(revision);
-      final current = await api.getCollection(token, subjectId);
-      ensureCurrent(revision);
-      if (current == null || current.status == CollectionStatus.wish.value) {
-        await api.putCollection(
-          token,
-          AnimeCollection(
-            bgmId: subjectId,
-            status: CollectionStatus.doing.value,
-            postTitle: metadata?.postTitle,
-            postCover: metadata?.postCover,
-            bgmImage: metadata?.bgmImage,
-            bgmTitle: metadata?.bgmTitle,
-          ),
-        );
-        ensureCurrent(revision);
+      ensureCurrent(key.$1);
+      if (automatic) {
+        final current = await api.getCollection(token, subjectId);
+        ensureCurrent(key.$1);
+        if (current == null || current.status == CollectionStatus.wish.value) {
+          await api.putCollection(
+            token,
+            AnimeCollection(
+              bgmId: subjectId,
+              status: CollectionStatus.doing.value,
+            ),
+            statusOnly: true,
+          );
+          ensureCurrent(key.$1);
+        }
       }
-      final marked = await api.setEpisodeWatched(
+      final saved = await api.setEpisodeWatched(
         token,
         subjectId,
         episodeNumber,
-        watched: true,
+        watched: watched,
       );
-      ensureCurrent(revision);
-      if (!marked) _forgetSynced(subjectId, episodeNumber);
-    } catch (error) {
-      _forgetSynced(subjectId, episodeNumber);
-      rethrow;
+      ensureCurrent(key.$1);
+      if (saved && watched) {
+        _confirmedEpisodes.add(key);
+        if (_confirmedEpisodes.length > 600) {
+          _confirmedEpisodes.remove(_confirmedEpisodes.first);
+        }
+      } else {
+        _confirmedEpisodes.remove(key);
+      }
+      return saved;
     }
+
+    late final Future<bool> result;
+    result = send().whenComplete(() {
+      if (identical(_episodeWrites[key], result)) _episodeWrites.remove(key);
+    });
+    return _episodeWrites[key] = result;
   }
 
   Future<String> accessToken() {

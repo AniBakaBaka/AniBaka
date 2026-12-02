@@ -3,7 +3,6 @@ import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/skip_segment.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'dart:async';
-import 'dart:math' as math;
 import 'package:baka/utils/title_matcher.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/utils/json_values.dart';
@@ -40,7 +39,7 @@ class PlaybackContent {
     required this.history,
     int? posIndex,
   }) : _request = request.copyWith() {
-    _posIndex = posIndex;
+    if (posIndex != null) _request.episodeIndex = posIndex;
     if (!isLocalSource) {
       bgmInfo = BgmInfo.fromData(data);
       bgmDetailData = data['bgmDetailData'] as Map<String, dynamic>?;
@@ -50,8 +49,7 @@ class PlaybackContent {
         this.request,
         bgmId: bgmInfo.subjectId,
       );
-      _request.episodeIndex =
-          _takePosIndex() ?? request.episodeIndex ?? remembered?.episodeIndex;
+      _request.episodeIndex = _request.episodeIndex ?? remembered?.episodeIndex;
       _request.lineIndex = request.lineIndex ?? remembered?.lineIndex;
     }
   }
@@ -65,15 +63,6 @@ class PlaybackContent {
   final CollectionRepository collections;
   final HistoryRepository history;
   Map<String, dynamic> get data => request.metadata;
-
-  /// 打开播放页时指定的集下标，只用一次。
-  int? _posIndex;
-
-  int? _takePosIndex() {
-    final value = _posIndex;
-    _posIndex = null;
-    return value;
-  }
 
   List<PlaybackEpisode> get videoList => request.episodes;
   int get currPlayIndex => request.episodeIndex ?? 0;
@@ -92,53 +81,10 @@ class PlaybackContent {
     return _numbering!;
   }
 
-  /// 播放顺序上的下一集，按集号而不是数组下标。
-  int? nextEpisodeIndex() {
-    if (videoList.isEmpty) return null;
-    final numbering = episodeNumbering;
-    final current = numbering.isUsable
-        ? numbering.numberAt(currPlayIndex)
-        : null;
-    if (current != null) {
-      final byNumber = numbering.nextIndex(currPlayIndex);
-      if (byNumber != null) return byNumber;
-    }
-    final following = currPlayIndex + 1;
-    if (following >= videoList.length) return null;
-    // 下一项没编号（特别篇）或集号更大时才顺序前进。
-    final next = numbering.numberAt(following);
-    if (current == null || next == null || next > current) return following;
-    return null;
-  }
-
-  int? previousEpisodeIndex() {
-    if (videoList.isEmpty) return null;
-    final numbering = episodeNumbering;
-    final current = numbering.isUsable
-        ? numbering.numberAt(currPlayIndex)
-        : null;
-    if (current != null) {
-      final byNumber = numbering.previousIndex(currPlayIndex);
-      if (byNumber != null) return byNumber;
-    }
-    final preceding = currPlayIndex - 1;
-    if (preceding < 0) return null;
-    final previous = numbering.numberAt(preceding);
-    if (current == null || previous == null || previous < current) {
-      return preceding;
-    }
-    return null;
-  }
+  int? nextEpisodeIndex() => episodeNumbering.nextIndex(currPlayIndex);
+  int? previousEpisodeIndex() => episodeNumbering.previousIndex(currPlayIndex);
 
   bool get hasNextEpisode => nextEpisodeIndex() != null;
-
-  /// 当前集在 Bangumi 上的集序（1 起算），用于收藏进度；解析不出集号时为 null。
-  int? get currentBgmOrdinal {
-    final number = episodeNumbering.numberAt(currPlayIndex);
-    if (number == null) return null;
-    if (bgmEpisodes.isEmpty) return number;
-    return BgmEpisodeOrder.ordinalOf(bgmEpisodes, number);
-  }
 
   /// 当前集在 Bangumi 分集列表里的 `sort`，用于单集标记；对不上时为 null。
   int? get currentBgmEpisodeSort => bgmEpisodeSortAt(currPlayIndex);
@@ -148,17 +94,15 @@ class PlaybackContent {
     final number = episodeNumbering.numberAt(index);
     if (number == null) return null;
     if (bgmEpisodes.isEmpty) return number;
-    final episode = BgmEpisodeOrder.byNumber(bgmEpisodes, number);
-    final sort = episode?['sort'];
-    return sort is num ? sort.toInt() : null;
+    return bgmEpisodeForSource(index) == null ? null : number;
   }
 
-  /// 本地已看状态用的稳定标识：优先 Bangumi 条目，换源后仍指向同一部番。
-  String get watchedVideoId {
-    final bgmId = bgmInfo.subjectId;
-    if (bgmId != null && bgmId > 0) return 'bgm_$bgmId';
-    return '${data['id']}';
-  }
+  bool isEpisodeWatched(int index) => HistoryRepository.isEpisodeWatched(
+    data['id'].toString(),
+    index,
+    bgmId: bgmInfo.subjectId,
+    episodeNumber: bgmEpisodeSortAt(index),
+  );
 
   /// Bangumi 条目的本篇总集数；未知时为 null。
   int? get bgmEpisodeCount {
@@ -170,12 +114,11 @@ class PlaybackContent {
   }
 
   /// 源下标 → Bangumi 分集条目；集号对不上时返回 null。
-  Map<String, dynamic>? _bgmEpisodeForSource(int index) {
+  Map<String, dynamic>? bgmEpisodeForSource(int index) {
     final number = episodeNumbering.numberAt(index);
     if (number != null && bgmEpisodes.isNotEmpty) {
-      return BgmEpisodeOrder.byNumber(bgmEpisodes, number);
+      return findBgmEpisode(bgmEpisodes, number);
     }
-    if (index >= 0 && index < bgmEpisodes.length) return bgmEpisodes[index];
     return null;
   }
 
@@ -213,6 +156,7 @@ class PlaybackContent {
   Future<BgmInfo>? _bgmInfoFuture;
   Future<void>? _bgmDetailFuture;
   AnimeCollection? collection;
+
   /// 收藏读取的版本号；写入时自增，用来丢弃过期的读取结果。
   int _collectionRevision = 0;
 
@@ -246,7 +190,7 @@ class PlaybackContent {
   }
 
   String? get bgmEpisodeTitle {
-    final ep = _bgmEpisodeForSource(currPlayIndex);
+    final ep = bgmEpisodeForSource(currPlayIndex);
     if (ep == null) return null;
     return (ep['name_cn']?.toString().isNotEmpty == true
             ? ep['name_cn']
@@ -480,12 +424,12 @@ class PlaybackContent {
           ],
         );
       }
-      final preferred = _takePosIndex() ?? currPlayIndex;
+      final preferred = currPlayIndex;
       applySelection(normalizeSelection(preferred, currUrl));
       return;
     }
 
-    final explicitEpisodeIndex = _takePosIndex() ?? request.episodeIndex;
+    final explicitEpisodeIndex = request.episodeIndex;
     final explicitLineIndex = request.lineIndex;
 
     // Bangumi 条目的 `id` 是 BGM 条目 id，拿去查贴文只会拿到 null 或别人的贴文。
@@ -829,9 +773,6 @@ class PlaybackContent {
   int? get validPostId =>
       AnimeCollection.postIdFrom(data, source: request.source);
 
-  bool isFollow() =>
-      CollectionStatus.fromValue(collection?.status) == CollectionStatus.doing;
-
   Future<void> refreshCollection() async {
     if (isLocalSource || _disposed) return;
     final revision = ++_collectionRevision;
@@ -846,17 +787,9 @@ class PlaybackContent {
     if (!_disposed && revision == _collectionRevision) collection = current;
   }
 
-  /// 追番开关：已追番则取消，否则标记为「在看」。
-  Future<void> toggleFollow() async {
-    if (isFollow()) return removeFromCollection();
-    return setCollectionStatus(CollectionStatus.doing);
-  }
-
-  /// 取消收藏。[collection] 先清空，请求失败再放回。
   Future<void> removeFromCollection() async {
     final previous = collection;
     if (previous == null) return;
-    // 进页面时的收藏读取如果还没返回，忽略它的结果。
     ++_collectionRevision;
     final postId = previous.postId ?? validPostId;
     final bgmId = previous.bgmId ?? (postId == null ? bgmInfo.subjectId : null);
@@ -874,57 +807,32 @@ class PlaybackContent {
     }
   }
 
-  /// 切换收藏状态，[status] 为空表示取消收藏。
-  ///
-  /// 本地模式先写本地、Bangumi 同步放后台；云端模式等本站保存返回后再更新。
-  /// Bangumi 只做镜像，失败不影响收藏结果。
   Future<void> setCollectionStatus(CollectionStatus? status) async {
     if (status == null) return removeFromCollection();
     final previous = collection;
     if (CollectionStatus.fromValue(previous?.status) == status) return;
-    // 进页面时的收藏读取如果还没返回，忽略它的结果。
     ++_collectionRevision;
 
     final detail = bgmDetailData;
-    // 总集数与已看集数都以 Bangumi 为准。
-    final epCount =
-        bgmEpisodeCount ?? (videoList.isEmpty ? null : videoList.length);
-    final bgmId = previous?.bgmId ?? bgmInfo.subjectId;
-    final localWatched = bgmId == null
-        ? 0
-        : HistoryRepository.watchedCountForBgm(bgmId);
-    final watched = currentBgmOrdinal ?? 0;
-    // 取已有进度、本地已看与当前集号三者中的最大值。
-    final epWatched = [
-      previous?.epWatched ?? 0,
-      localWatched,
-      watched,
-    ].reduce(math.max);
-    final optimistic = AnimeCollection(
-      postId: previous?.postId ?? validPostId,
-      bgmId: bgmId,
-      status: status.value,
-      rating: previous?.rating ?? 0,
-      comment: previous?.comment,
-      epTotal: previous?.epTotal ?? epCount,
-      epWatched: epWatched,
-      tags: previous?.tags ?? const [],
-      isPrivate: previous?.isPrivate ?? false,
-      nsfw: previous?.nsfw ?? isNsfw,
-      postTitle: previous?.postTitle ?? title,
-      postCover: previous?.postCover ?? coverImageUrl,
-      bgmRating: previous?.bgmRating,
-      bgmImage: previous?.bgmImage ?? bgmInfo.imageUrl,
-      bgmTitle:
-          previous?.bgmTitle ??
-          detail?['name_cn']?.toString() ??
-          detail?['name']?.toString() ??
-          title,
-    );
+    final optimistic =
+        previous?.copyWith(status: status.value) ??
+        AnimeCollection(
+          postId: validPostId,
+          bgmId: bgmInfo.subjectId,
+          status: status.value,
+          epTotal:
+              bgmEpisodeCount ?? (videoList.isEmpty ? null : videoList.length),
+          nsfw: isNsfw,
+          postTitle: title,
+          postCover: coverImageUrl,
+          bgmImage: bgmInfo.imageUrl,
+          bgmTitle:
+              detail?['name_cn']?.toString() ??
+              detail?['name']?.toString() ??
+              title,
+        );
     collection = optimistic;
     try {
-      // 本地模式只写本地，Bangumi 由收藏仓库后台同步；云端模式等本站保存返回。
-      // 只改状态，Bangumi 那边也只提交 type。
       collection = await collections.addOrUpdate(optimistic, statusOnly: true);
     } catch (error) {
       collection = previous;

@@ -494,7 +494,7 @@ class _PlayerPageState extends State<PlayerPage>
         start: start,
         bgmId: bgmId,
         cover: content.coverImageUrl,
-        bgmEpisodeSortOf: () => content.currentBgmEpisodeSort,
+        bgmEpisodeSort: content.currentBgmEpisodeSort,
       );
       await ctr.open(
         url,
@@ -775,8 +775,7 @@ class _PlayerPageState extends State<PlayerPage>
       context: context,
       videoList: content.videoList,
       currentIndex: content.currPlayIndex,
-      videoId: content.watchedVideoId,
-      legacyVideoId: '${content.data['id']}',
+      isWatched: content.isEpisodeWatched,
       isFullScreen:
           _fullscreen && (downloadMode || !Instances.isDesktopPlatform),
       postDetail: content.detailData,
@@ -798,29 +797,29 @@ class _PlayerPageState extends State<PlayerPage>
   /// 手动点格子：先记本地，连着 Bangumi 时再后台同步。
   Future<bool> _setEpisodeWatched(int episodeIndex, bool watched) async {
     final subjectId = _content.bgmInfo.subjectId;
+    final number = _content.bgmEpisodeSortAt(episodeIndex);
     await historyRepository.setEpisodeWatched(
-      _content.watchedVideoId,
+      _content.data['id'].toString(),
       episodeIndex,
       watched,
       bgmId: subjectId,
+      episodeNumber: number,
     );
+    if (!mounted) return true;
+    setState(() {});
     showSnackBar(watched ? '已标记为看过' : '已取消看过标记');
 
     if (subjectId != null && bangumiSession.isConnected) {
-      unawaited(
-        _syncEpisodeWatchedToBangumi(subjectId, episodeIndex, watched),
-      );
+      unawaited(_syncEpisodeWatchedToBangumi(subjectId, number, watched));
     }
     return true;
   }
 
   Future<void> _syncEpisodeWatchedToBangumi(
     int subjectId,
-    int episodeIndex,
+    int? number,
     bool watched,
   ) async {
-    // 用 Bangumi 分集列表里的 sort，和自动标记保持一致；对不上就不上报。
-    final number = _content.bgmEpisodeSortAt(episodeIndex);
     if (number == null) {
       showSnackBar('认不出这一集在 Bangumi 上的集号，只记在本地', isError: true);
       return;
@@ -865,7 +864,6 @@ class _PlayerPageState extends State<PlayerPage>
   CollectionStatus? get _collectionStatus =>
       CollectionStatus.fromValue(_content.collection?.status);
 
-  /// 追番按钮：弹出收藏状态，选完立刻写本地，网络请求放后台。
   Future<void> _showCollectionSheet() async {
     if (_collectionSheetOpen) return;
     _collectionSheetOpen = true;
@@ -880,12 +878,10 @@ class _PlayerPageState extends State<PlayerPage>
           final sheet = CollectionStatusSheet(
             currentStatus: current,
             onSelect: (status) => Navigator.pop(ctx, status),
-            // 只有本地收藏 + Bangumi 才删不掉；云端收藏可以取消。
             onRemove: current == null || collections.isBangumiMode
                 ? null
                 : () => Navigator.pop(ctx, _CollectionAction.remove),
           );
-          // 桌面端别把状态卡铺满整屏。
           return wide
               ? Row(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -897,25 +893,18 @@ class _PlayerPageState extends State<PlayerPage>
       if (!mounted || picked == null) return;
       final status = picked is CollectionStatus ? picked : null;
       if (status == current) {
-        // 点已选中的状态时给出提示。
-        showSnackBar(
-          current == null ? '还没有收藏' : '已经是「${current.label}」了',
-        );
+        showSnackBar(current == null ? '还没有收藏' : '已经是「${current.label}」了');
         return;
       }
 
       final before = _followed.value;
       final task = _content.setCollectionStatus(status);
-      // setCollectionStatus 会先写乐观值，这里立即刷新胶囊。
       if (mounted) _followed.value = _collectionStatus;
       try {
         await task;
         if (mounted) {
-          // 请求返回后再同步一次胶囊状态。
           _followed.value = _collectionStatus;
-          showSnackBar(
-            status == null ? '已取消收藏' : '已标记为「${status.label}」',
-          );
+          showSnackBar(status == null ? '已取消收藏' : '已标记为「${status.label}」');
         }
       } catch (e) {
         if (mounted) {
@@ -1283,8 +1272,6 @@ class _PlayerPageState extends State<PlayerPage>
 
   Widget _buildEpisodeTab(BuildContext context) {
     final content = _content;
-    final videoId = content.watchedVideoId;
-    final legacyVideoId = '${content.data['id']}';
     final wide =
         Instances.isDesktopPlatform || MediaQuery.sizeOf(context).width > 600;
     return ValueListenableBuilder<bool>(
@@ -1347,9 +1334,14 @@ class _PlayerPageState extends State<PlayerPage>
                     videoList: content.videoList,
                     ascending: ascending,
                     currPlayIndex: content.currPlayIndex,
-                    videoId: videoId,
-                    legacyVideoId: legacyVideoId,
-                    bgmId: content.bgmInfo.subjectId,
+                    isWatched: content.isEpisodeWatched,
+                    numberAt: content.episodeNumbering.numberAt,
+                    onMark: bangumiSession.quickMarkGrid
+                        ? (i) => _setEpisodeWatched(
+                            i,
+                            !content.isEpisodeWatched(i),
+                          )
+                        : null,
                     onEpisodeChanged: _switchEpisode,
                   )
                 : SliverToBoxAdapter(
@@ -1358,9 +1350,14 @@ class _PlayerPageState extends State<PlayerPage>
                       videoList: content.videoList,
                       ascending: ascending,
                       currPlayIndex: content.currPlayIndex,
-                      videoId: videoId,
-                      legacyVideoId: legacyVideoId,
-                      bgmId: content.bgmInfo.subjectId,
+                      isWatched: content.isEpisodeWatched,
+                      numberAt: content.episodeNumbering.numberAt,
+                      onMark: bangumiSession.quickMarkGrid
+                          ? (i) => _setEpisodeWatched(
+                              i,
+                              !content.isEpisodeWatched(i),
+                            )
+                          : null,
                       onEpisodeChanged: _switchEpisode,
                     ),
                   ),

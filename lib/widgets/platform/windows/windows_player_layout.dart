@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,7 +15,6 @@ import 'package:baka/widgets/baka_player/controller.dart';
 import 'package:baka/widgets/baka_player/view.dart';
 import 'package:baka/widgets/comment/comment_widget.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
-import 'package:baka/widgets/anime_detail/anime_detail_sheet.dart';
 import 'package:baka/widgets/platform/windows/windows_episode_list.dart';
 import 'package:baka/widgets/platform/windows/windows_title_bar.dart';
 
@@ -76,47 +74,38 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
   bool _showSidebar = true;
   int _tabIndex = 0;
   bool _isFullScreen = false;
-  bool _detailOpen = false;
 
-  /// 标题旁的 ⓘ：从底部升起完整详情页，画面留在后面继续播。
-  void _showDetail() {
-    if (_detailOpen) return;
-    _detailOpen = true;
-    final content = widget.content;
-    unawaited(
-      showAnimeDetailSheet(
-        context,
-        page: (context, close) => AnimeDetailPlaceholder(
-          data: content.detailData,
-          headerSliver: PlayerDetailEpisodes(
-            content: content,
-            onSelected: (index) {
-              // 先收面板再切集，切过去直接看到画面。
-              close();
-              widget.onEpisodeChanged(index);
-            },
+  Future<void> _showDetail() async {
+    final size = MediaQuery.sizeOf(context);
+    final action = await showModalBottomSheet<VoidCallback>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      clipBehavior: Clip.antiAlias,
+      constraints: BoxConstraints(maxWidth: size.width * 0.8),
+      builder: (sheetContext) {
+        final navigator = Navigator.of(sheetContext);
+        return SizedBox(
+          height: size.height * 0.75,
+          child: AnimeDetailPlaceholder(
+            data: widget.content.detailData,
+            onPickEpisode: () => navigator.pop(widget.onPickEpisode),
+            onSearchTap: () => navigator.pop(widget.onSourceTap),
+            searchLabel: '切换播放源',
+            onRelatedTap: (data) => navigator.pop<VoidCallback>(() {
+              NavigationService.toPlayback(
+                context,
+                PlaybackRequest.fromMap(data),
+                popFirst: true,
+              );
+            }),
           ),
-          onSearchTap: () {
-            // 已经在播这部番，这个按钮就是给当前这一集找线路。
-            close();
-            widget.onSourceTap();
-          },
-          searchLabel: '切换播放源',
-          onRelatedTap: (data) {
-            // 换一部番：关掉当前播放页再开新的，任何时候只有一个播放器。
-            close();
-            NavigationService.toPlayback(
-              context,
-              PlaybackRequest.fromMap(data),
-              popFirst: true,
-            );
-          },
-        ),
-      ).whenComplete(() {
-        _detailOpen = false;
-        widget.onDetailClosed?.call();
-      }),
+        );
+      },
     );
+    if (!mounted) return;
+    widget.onDetailClosed?.call();
+    action?.call();
   }
 
   @override

@@ -4,13 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:baka/api/anibaka_api.dart';
-import 'package:baka/instance.dart';
 import 'package:baka/models/download_task.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/api/bgm.dart';
 import 'package:baka/services/download/download_manager.dart';
 import 'package:baka/services/playback/episode_numbering.dart';
-import 'package:baka/services/playback/history_repository.dart';
 import 'package:baka/models/playback_episode.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 
@@ -22,8 +20,7 @@ Future<int?> showEpisodeListDialog({
   required BuildContext context,
   required List<PlaybackEpisode> videoList,
   required int currentIndex,
-  required String videoId,
-  String? legacyVideoId,
+  required bool Function(int) isWatched,
   bool isFullScreen = false,
   Map<String, dynamic>? postDetail,
   Future<String?> Function(int episodeIndex)? urlResolver,
@@ -39,8 +36,7 @@ Future<int?> showEpisodeListDialog({
   final panel = EpisodeListDialog(
     videoList: videoList,
     currentIndex: currentIndex,
-    videoId: videoId,
-    legacyVideoId: legacyVideoId,
+    isWatched: isWatched,
     isFullScreen: isFullScreen,
     postDetail: postDetail,
     urlResolver: urlResolver,
@@ -87,8 +83,7 @@ Future<int?> showEpisodeListDialog({
 class EpisodeListDialog extends StatefulWidget {
   final List<PlaybackEpisode> videoList;
   final int currentIndex;
-  final String videoId;
-  final String? legacyVideoId;
+  final bool Function(int) isWatched;
   final bool isFullScreen;
   final Map<String, dynamic>? postDetail;
   final Future<String?> Function(int episodeIndex)? urlResolver;
@@ -102,7 +97,6 @@ class EpisodeListDialog extends StatefulWidget {
   final List<String>? sourceNames;
   final ValueChanged<int>? onLineChanged;
 
-  /// 手动点格子。为 null 表示当前不可用（未登录 Bangumi 或不是 Bangumi 条目）。
   final Future<bool> Function(int episodeIndex, bool watched)?
   onSetEpisodeWatched;
 
@@ -111,10 +105,9 @@ class EpisodeListDialog extends StatefulWidget {
   const EpisodeListDialog({
     required this.videoList,
     required this.currentIndex,
-    required this.videoId,
+    required this.isWatched,
     required this.isFullScreen,
     super.key,
-    this.legacyVideoId,
     this.postDetail,
     this.urlResolver,
     this.startInDownloadMode = false,
@@ -143,9 +136,6 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
     widget.videoList.map((episode) => episode.title),
   );
 
-  /// 本次会话里手动点过的格子，用于列表即时反馈。
-  /// 长按后的即时状态，用于本地写入完成前更新已看样式。
-  final Map<int, bool> _watchedOverride = {};
   final Set<int> _marking = {};
   late final String _taskIdPrefix;
   List<int>? _visibleIndexes;
@@ -351,37 +341,15 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
   /// 集号：Bangumi 与弹幕都按它记账，而不是源数组的下标。
   int _episodeNumber(int index) => _numbering.numberAt(index) ?? index + 1;
 
-  bool _isWatched(int index) {
-    final override = _watchedOverride[_episodeNumber(index)];
-    if (override != null) return override;
-    return HistoryRepository.isEpisodeWatched(
-      widget.videoId,
-      index,
-      legacyVideoId: widget.legacyVideoId,
-      bgmId: widget.bgmSubjectId,
-    );
-  }
-
-  /// 长按直接切换：没标过的标为看过，标过的取消。
   Future<void> _toggleWatched(int index) async {
     final setter = widget.onSetEpisodeWatched;
-    if (setter == null || _marking.contains(index)) return;
-    final number = _episodeNumber(index);
-    final watched = !_isWatched(index);
+    if (setter == null || !_marking.add(index)) return;
     HapticFeedback.selectionClick();
-    setState(() {
-      _marking.add(index);
-      _watchedOverride[number] = watched;
-    });
     try {
-      final ok = await setter(index, watched);
-      if (!mounted) return;
-      // 写失败就退回长按前的状态。
-      if (!ok) setState(() => _watchedOverride.remove(number));
-    } catch (_) {
-      if (mounted) setState(() => _watchedOverride.remove(number));
+      await setter(index, !widget.isWatched(index));
     } finally {
-      if (mounted) setState(() => _marking.remove(index));
+      _marking.remove(index);
+      if (mounted) setState(() {});
     }
   }
 
@@ -604,7 +572,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
       number: _episodeNumber(index).toString().padLeft(2, '0'),
       label: _episodeLabel(index, widget.videoList[index].title),
       selected: index == widget.currentIndex,
-      watched: _isWatched(index),
+      watched: widget.isWatched(index),
       still: bgmId == null || bgmId <= 0
           ? null
           : AniBakaApi.getEpisodeStills(
@@ -626,7 +594,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
   String _episodeLabel(int index, String rawTitle) {
     final episodes = widget.bgmEpisodes;
     if (episodes.isNotEmpty) {
-      final entry = BgmEpisodeOrder.byNumber(episodes, _episodeNumber(index));
+      final entry = findBgmEpisode(episodes, _episodeNumber(index));
       final name = entry == null ? null : (entry['name_cn'] ?? entry['name']);
       if (name is String && name.trim().isNotEmpty) return name.trim();
     }
@@ -664,7 +632,8 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
       index: index,
       rawTitle: rawTitle,
       isSelected: index == widget.currentIndex,
-      isWatched: _isWatched(index),
+      number: _numbering.numberAt(index),
+      isWatched: widget.isWatched(index),
       textColor: textColor,
       onTap: () => Navigator.pop(context, index),
       onLongPress: widget.onSetEpisodeWatched == null
@@ -673,9 +642,8 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
     );
   }
 }
-/// 选集卡片：剧照铺满，标题压在底部渐变上。
-/// 悬停轻微放大；长按标记时从上往下扫过一道光，作为按下的反馈。
-class _EpisodeCard extends StatefulWidget {
+
+class _EpisodeCard extends StatelessWidget {
   const _EpisodeCard({
     required this.number,
     required this.label,
@@ -700,41 +668,18 @@ class _EpisodeCard extends StatefulWidget {
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
-  @override
-  State<_EpisodeCard> createState() => _EpisodeCardState();
-}
-
-class _EpisodeCardState extends State<_EpisodeCard>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _scan = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 380),
-  );
-  bool _hovered = false;
-
-  @override
-  void dispose() {
-    _scan.dispose();
-    super.dispose();
-  }
-
-  void _longPress() {
-    if (!context.reduceMotion) _scan.forward(from: 0);
-    widget.onLongPress?.call();
-  }
-
   Widget _buildStill() {
     final placeholder = Container(
-      color: widget.base.withValues(alpha: 0.08),
+      color: base.withValues(alpha: 0.08),
       alignment: Alignment.center,
       child: Icon(
         Icons.movie_outlined,
         size: 20,
-        color: widget.base.withValues(alpha: 0.28),
+        color: base.withValues(alpha: 0.28),
       ),
     );
     final fallback = _buildCover(placeholder);
-    final future = widget.still;
+    final future = still;
     if (future == null) return fallback;
     return FutureBuilder<Map<String, dynamic>?>(
       future: future,
@@ -756,7 +701,7 @@ class _EpisodeCardState extends State<_EpisodeCard>
 
   /// 没有剧照时用番剧封面代替。
   Widget _buildCover(Widget placeholder) {
-    final cover = widget.cover;
+    final cover = this.cover;
     if (cover == null || cover.isEmpty) return placeholder;
     return CachedNetworkImage(
       imageUrl: cover,
@@ -770,155 +715,94 @@ class _EpisodeCardState extends State<_EpisodeCard>
 
   @override
   Widget build(BuildContext context) {
-    final motion = !context.reduceMotion;
-    final dimmed = widget.watched && !widget.selected;
+    final dimmed = watched && !selected;
     final radius = BorderRadius.circular(10);
-    final animated = Duration(milliseconds: motion ? 200 : 0);
-
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedScale(
-        scale: _hovered && motion ? 1.05 : 1,
-        duration: animated,
-        curve: Curves.easeOutCubic,
-        child: AnimatedContainer(
-          duration: animated,
-          curve: Curves.easeOutCubic,
-          decoration: BoxDecoration(
-            borderRadius: radius,
-            boxShadow: [
-              if (_hovered)
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.45),
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
+    return Material(
+      color: base.withValues(alpha: 0.07),
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Opacity(opacity: dimmed ? 0.5 : 1, child: _buildStill()),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0.4, 1],
+                  colors: [
+                    Colors.transparent,
+                    Colors.black.withValues(alpha: 0.78),
+                  ],
                 ),
-            ],
-          ),
-          child: Material(
-            color: widget.base.withValues(alpha: 0.07),
-            borderRadius: radius,
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: widget.onTap,
-              onLongPress: widget.onLongPress == null ? null : _longPress,
-              child: Stack(
-                fit: StackFit.expand,
+              ),
+            ),
+            Positioned(
+              left: 7,
+              right: 7,
+              bottom: 6,
+              child: Row(
                 children: [
-                  Opacity(opacity: dimmed ? 0.5 : 1, child: _buildStill()),
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: const [0.4, 1],
-                        colors: [
-                          Colors.transparent,
-                          Colors.black.withValues(alpha: 0.78),
-                        ],
+                  Text(
+                    number,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      height: 1.2,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white.withValues(
+                        alpha: dimmed ? 0.55 : 0.75,
                       ),
                     ),
                   ),
-                  Positioned(
-                    left: 7,
-                    right: 7,
-                    bottom: 6,
-                    child: Row(
-                      children: [
-                        Text(
-                          widget.number,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            height: 1.2,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white.withValues(
-                              alpha: dimmed ? 0.55 : 0.75,
-                            ),
-                          ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      label.isEmpty ? '第 $number 集' : label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.2,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.white.withValues(
+                          alpha: dimmed ? 0.55 : 1,
                         ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: Text(
-                            widget.label.isEmpty
-                                ? '第 ${widget.number} 集'
-                                : widget.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              height: 1.2,
-                              fontWeight: FontWeight.w500,
-                              color: Colors.white.withValues(
-                                alpha: dimmed ? 0.55 : 1,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                  if (widget.watched)
-                    Positioned(
-                      top: 6,
-                      right: 6,
-                      child: Container(
-                        width: 18,
-                        height: 18,
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.55),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.check_rounded,
-                          size: 12,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  if (widget.selected)
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: radius,
-                        border: Border.all(color: widget.accent, width: 2),
-                      ),
-                    ),
-                  if (motion)
-                    AnimatedBuilder(
-                      animation: _scan,
-                      builder: (context, _) {
-                        if (!_scan.isAnimating) {
-                          return const SizedBox.shrink();
-                        }
-                        return IgnorePointer(
-                          child: Align(
-                            alignment: Alignment(
-                              0,
-                              Curves.easeInOut.transform(_scan.value) * 2 - 1,
-                            ),
-                            child: Container(
-                              height: 30,
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    Colors.transparent,
-                                    Colors.white.withValues(alpha: 0.28),
-                                    Colors.transparent,
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
                 ],
               ),
             ),
-          ),
+            if (watched)
+              Positioned(
+                top: 6,
+                right: 6,
+                child: Container(
+                  width: 18,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.check_rounded,
+                    size: 12,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            if (selected)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: radius,
+                  border: Border.all(color: accent, width: 2),
+                ),
+              ),
+          ],
         ),
       ),
     );

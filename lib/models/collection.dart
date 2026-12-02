@@ -72,11 +72,15 @@ class AnimeCollection {
     this.bgmSynced = false,
   });
 
-  /// 标记为已同步到 Bangumi，其余字段原样保留。
-  AnimeCollection asBgmSynced() => AnimeCollection(
-    postId: postId,
-    bgmId: bgmId,
-    status: status,
+  AnimeCollection copyWith({
+    int? status,
+    bool? bgmSynced,
+    int? bgmId,
+    int? postId,
+  }) => AnimeCollection(
+    postId: postId ?? this.postId,
+    bgmId: bgmId ?? this.bgmId,
+    status: status ?? this.status,
     rating: rating,
     comment: comment,
     epTotal: epTotal,
@@ -89,7 +93,7 @@ class AnimeCollection {
     bgmRating: bgmRating,
     bgmImage: bgmImage,
     bgmTitle: bgmTitle,
-    bgmSynced: true,
+    bgmSynced: bgmSynced ?? this.bgmSynced,
   );
 
   String get displayTitle => (postTitle != null && postTitle!.isNotEmpty)

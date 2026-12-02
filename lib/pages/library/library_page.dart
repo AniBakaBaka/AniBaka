@@ -52,6 +52,13 @@ class _LibraryPageState extends State<LibraryPage> {
   void initState() {
     super.initState();
     _historyList = historyRepository.getHistoryList();
+    final cached = collections.cachedCloudCollections;
+    if (cached.isNotEmpty) {
+      _collectionList = cached.take(20).toList();
+      HistoryRepository.prefetchWatchedCounts(
+        _collectionList.map((item) => item.bgmId).whereType<int>(),
+      );
+    }
     _scrollController.addListener(_onScroll);
     collections.revision.addListener(_onCollectionChanged);
     _loadInitialData();
@@ -734,11 +741,10 @@ class _CollectionCard extends StatelessWidget {
   };
 
   @override
-  Widget build(BuildContext context) =>
-      ValueListenableBuilder<int>(
-        valueListenable: historyRepository.revision,
-        builder: (context, _, _) => _buildCard(context),
-      );
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: historyRepository.revision,
+    builder: (context, _, _) => _buildCard(context),
+  );
 
   Widget _buildCard(BuildContext context) {
     final statusColor = _statusColors[collection.status] ?? Colors.grey;
@@ -749,10 +755,7 @@ class _CollectionCard extends StatelessWidget {
     final localWatched = bgmId == null
         ? 0
         : HistoryRepository.watchedCountForBgm(bgmId);
-    // 本地取消过单集时以本地记录为准，其余取远端进度。
-    final epWatched = bgmId != null && HistoryRepository.hasLocalOverride(bgmId)
-        ? localWatched
-        : math.max(collection.epWatched ?? 0, localWatched);
+    final epWatched = math.max(collection.epWatched ?? 0, localWatched);
     final hasEp = epWatched > 0;
     final hasTotal = collection.epTotal != null && collection.epTotal! > 0;
 

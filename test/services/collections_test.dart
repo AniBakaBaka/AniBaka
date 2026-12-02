@@ -120,27 +120,6 @@ class _MissingApi extends BangumiApi {
   }) async {}
 }
 
-/// 远端永远不返回，用来确认页面不会等它。
-/// 云端挂掉时，Bangumi 直连仍然能返回收藏。
-class _StaticCollectionsApi extends BangumiApi {
-  _StaticCollectionsApi(this.items);
-
-  final List<AnimeCollection> items;
-
-  @override
-  Future<List<AnimeCollection>> getAnimeCollections(
-    String token,
-    String username,
-  ) async => items;
-
-  @override
-  Future<void> putCollection(
-    String token,
-    AnimeCollection collection, {
-    bool statusOnly = false,
-  }) async {}
-}
-
 class _HangingApi extends BangumiApi {
   @override
   Future<List<AnimeCollection>> getAnimeCollections(
@@ -408,49 +387,33 @@ void main() {
     expect((await repo.getStats()).total, 1);
   });
 
-  test('改追番状态保留已看集数', () async {
-    await prefs.setString(
-      'local_anime_collections_v1',
-      jsonEncode([
-        {
-          'post_id': 11,
-          'bgm_id': 101,
-          'status': 3,
-          'ep_watched': 8,
-          'ep_total': 12,
-        },
-      ]),
+  test('只改状态保留原有进度和评分，完整编辑可以清空', () async {
+    await repo.addOrUpdate(
+      const AnimeCollection(
+        bgmId: 101,
+        status: 3,
+        epWatched: 8,
+        rating: 9,
+        tags: ['TV'],
+        isPrivate: true,
+      ),
     );
     final saved = await repo.addOrUpdate(
-      const AnimeCollection(postId: 11, bgmId: 101, status: 2, epWatched: 1),
+      const AnimeCollection(bgmId: 101, status: 2, epWatched: 12),
+      statusOnly: true,
     );
     expect(saved.status, 2);
     expect(saved.epWatched, 8);
-    expect(saved.epTotal, 12);
-  });
-
-  test('只改状态时保留打分、标签和私密', () async {
-    await prefs.setString(
-      'local_anime_collections_v1',
-      jsonEncode([
-        {
-          'bgm_id': 101,
-          'status': 3,
-          'rating': 9,
-          'tags': '原创,TV',
-          'is_private': true,
-          'comment': '好看',
-        },
-      ]),
-    );
-    final saved = await repo.addOrUpdate(
-      const AnimeCollection(bgmId: 101, status: 2),
-    );
     expect(saved.rating, 9);
-    expect(saved.tags, ['原创', 'TV']);
+    expect(saved.tags, ['TV']);
     expect(saved.isPrivate, isTrue);
-    expect(saved.comment, '好看');
-    expect(saved.status, 2);
+    final cleared = await repo.addOrUpdate(
+      const AnimeCollection(bgmId: 101, status: 2, epWatched: 0),
+    );
+    expect(cleared.epWatched, 0);
+    expect(cleared.rating, 0);
+    expect(cleared.tags, isEmpty);
+    expect(cleared.isPrivate, isFalse);
   });
 
   test('进列表一次算好已看集数，标记后只重算那一部', () async {
@@ -485,10 +448,51 @@ void main() {
     expect(HistoryRepository.watchedCountForBgm(1), 2);
     expect(HistoryRepository.watchedCountForBgm(2), 1);
 
-    // 标记第 2 集为看过：只有番剧 1 重算。
-    await progress.put('a_1_watched', {'watched': true});
+    final history = HistoryRepository(repo.session, bangumi);
+    await history.setEpisodeWatched(
+      'descending',
+      0,
+      true,
+      bgmId: 1,
+      episodeNumber: 6,
+    );
+    expect(
+      HistoryRepository.isEpisodeWatched(
+        'ascending',
+        5,
+        bgmId: 1,
+        episodeNumber: 6,
+      ),
+      isTrue,
+    );
+    expect(
+      HistoryRepository.isEpisodeWatched(
+        'ascending',
+        0,
+        bgmId: 1,
+        episodeNumber: 1,
+      ),
+      isFalse,
+    );
     HistoryRepository.invalidateWatchedCount(1);
     expect(HistoryRepository.watchedCountForBgm(1), 3);
+    await history.setEpisodeWatched(
+      'ascending',
+      5,
+      false,
+      bgmId: 1,
+      episodeNumber: 6,
+    );
+    expect(
+      HistoryRepository.isEpisodeWatched(
+        'descending',
+        0,
+        bgmId: 1,
+        episodeNumber: 6,
+      ),
+      isFalse,
+    );
+    expect(HistoryRepository.watchedCountForBgm(1), 2);
     expect(HistoryRepository.watchedCountForBgm(2), 1);
   });
 
@@ -643,12 +647,12 @@ void main() {
       );
     }
 
-    await forAccount('alice').addOrUpdate(
-      const AnimeCollection(bgmId: 501, status: 3),
-    );
-    await forAccount('bob').addOrUpdate(
-      const AnimeCollection(bgmId: 601, status: 2),
-    );
+    await forAccount(
+      'alice',
+    ).addOrUpdate(const AnimeCollection(bgmId: 501, status: 3));
+    await forAccount(
+      'bob',
+    ).addOrUpdate(const AnimeCollection(bgmId: 601, status: 2));
     final back = forAccount('alice');
     expect(back.hasPendingSync(501), isTrue);
     expect(back.hasPendingSync(601), isFalse);
@@ -658,7 +662,10 @@ void main() {
     await prefs.setString('bangumi_access_token', 'token');
     await prefs.setString(
       'bangumi_pending_collection_sync_v1',
-      jsonEncode({'owner': 'test', 'ids': [5]}),
+      jsonEncode({
+        'owner': 'test',
+        'ids': [5],
+      }),
     );
     await prefs.setString(
       'bangumi_account',
@@ -682,12 +689,7 @@ void main() {
       const AnimeCollection(bgmId: 501, status: 1, epWatched: 2),
     );
     final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final bgm = BangumiSession(
-      prefs,
-      session,
-      api,
-      const BangumiOAuthBroker(),
-    );
+    final bgm = BangumiSession(prefs, session, api, const BangumiOAuthBroker());
     final repo = CollectionRepository(session, bgm);
 
     await repo.addOrUpdate(
@@ -717,12 +719,7 @@ void main() {
     );
     final api = _SlowCollectionsApi();
     final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final bgm = BangumiSession(
-      prefs,
-      session,
-      api,
-      const BangumiOAuthBroker(),
-    );
+    final bgm = BangumiSession(prefs, session, api, const BangumiOAuthBroker());
     final repo = CollectionRepository(session, bgm);
 
     // 刷新先发出，远端数据还没回来。
@@ -755,12 +752,7 @@ void main() {
     );
     final api = _OfflinePutApi(const AnimeCollection(bgmId: 601, status: 1));
     final session = AccountSession(prefs, refreshTokens: (_) async => null);
-    final bgm = BangumiSession(
-      prefs,
-      session,
-      api,
-      const BangumiOAuthBroker(),
-    );
+    final bgm = BangumiSession(prefs, session, api, const BangumiOAuthBroker());
     final repo = CollectionRepository(session, bgm);
     var notified = 0;
     repo.revision.addListener(() => notified++);
@@ -780,9 +772,14 @@ void main() {
     testWidgets('云端读不到时用本地快照并提示离线', (tester) async {
       addTearDown(() async {
         await prefs.remove('usertoken');
-        await prefs.remove('anibaka_collections_cache_v1');
+        await prefs.remove('anibaka_collections_cache_v1:42');
+        await prefs.remove('userinfo');
       });
       await prefs.setString('usertoken', 'test-token');
+      await prefs.setString(
+        'userinfo',
+        jsonEncode({'id': 42, 'name': 'Test', 'level': 1}),
+      );
       final session = AccountSession(prefs, refreshTokens: (_) async => null);
       collections = CollectionRepository(session, bangumi);
       historyRepository = HistoryRepository(session, bangumi);
@@ -840,82 +837,27 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('服务器挂了且没有快照时，改用 Bangumi 直连', (tester) async {
-      addTearDown(() async {
-        await prefs.remove('usertoken');
-        await prefs.remove('bangumi_access_token');
-        await prefs.remove('bangumi_account');
-        await prefs.remove('anibaka_collections_cache_v1');
-      });
+    test('全量同步在服务器离线时不会使用分页快照', () async {
       await prefs.setString('usertoken', 'test-token');
-      await prefs.setString('bangumi_access_token', 'bgm-token');
-      await prefs.setString(
-        'bangumi_account',
-        '{"username":"test","nickname":"Test"}',
-      );
       final session = AccountSession(prefs, refreshTokens: (_) async => null);
-      final bgm = BangumiSession(
-        prefs,
-        session,
-        _StaticCollectionsApi([
-          const AnimeCollection(
-            bgmId: 99,
-            status: 3,
-            bgmTitle: 'Bangumi show',
-            postTitle: 'Bangumi show',
-          ),
-        ]),
-        const BangumiOAuthBroker(),
-      );
-      collections = CollectionRepository(session, bgm);
-      historyRepository = HistoryRepository(session, bgm);
+      final cloud = CollectionRepository(session, bangumi);
+      var online = true;
       apiTransport = ApiTransport(
         session: session,
         version: 'test',
         credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
-        client: MockClient(
-          (request) async => throw TimeoutException('GET ${request.url}'),
-        ),
-      );
-      addTearDown(apiTransport.close);
-
-      await tester.pumpWidget(
-        const MaterialApp(home: LibraryPage(initialIndex: 1)),
-      );
-      await tester.pumpAndSettle();
-
-      // 第二级兜底生效：有内容，且不标「本地缓存」（数据是实时的）。
-      expect(find.text('Bangumi show'), findsOneWidget);
-      expect(find.textContaining('本地缓存'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
-
-    test('服务器失败后冷却期内不再重复请求', () async {
-      addTearDown(() async {
-        await prefs.remove('usertoken');
-        await prefs.remove('anibaka_collections_cache_v1');
-      });
-      await prefs.setString('usertoken', 'test-token');
-      final session = AccountSession(prefs, refreshTokens: (_) async => null);
-      var fail = false;
-      var calls = 0;
-      apiTransport = ApiTransport(
-        session: session,
-        version: 'test',
-        credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
-        client: MockClient((request) async {
-          calls++;
-          if (fail) throw TimeoutException('GET ${request.url}');
+        client: MockClient((_) async {
+          if (!online) throw TimeoutException('offline');
           return http.Response(
             jsonEncode({
               'code': 200,
               'data': {
                 'list': [
-                  {'bgm_id': 42, 'bgm_title': 'Cached show', 'status': 3},
+                  {'bgm_id': 42, 'status': 3},
                 ],
-                'total': 1,
+                'total': 2,
                 'page': 1,
-                'page_size': 50,
+                'page_size': 1,
               },
             }),
             200,
@@ -923,62 +865,10 @@ void main() {
         }),
       );
       addTearDown(apiTransport.close);
-
-      final cloud = CollectionRepository(session, bangumi);
-      await cloud.getAll();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(calls, 1);
-
-      fail = true;
-      final first = await cloud.getAll();
-      expect(first.single.bgmId, 42);
-      final afterFirst = calls;
-
-      final second = await cloud.getAll();
-      expect(calls, afterFirst, reason: '冷却期内不该再请求服务器');
-      expect(second.single.bgmId, 42);
-    });
-
-    test('云端单条读不到时用快照里的追番状态', () async {
-      addTearDown(() async {
-        await prefs.remove('usertoken');
-        await prefs.remove('anibaka_collections_cache_v1');
-      });
-      await prefs.setString('usertoken', 'test-token');
-      final session = AccountSession(prefs, refreshTokens: (_) async => null);
-      var fail = false;
-      apiTransport = ApiTransport(
-        session: session,
-        version: 'test',
-        credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
-        client: MockClient((request) async {
-          if (fail) throw TimeoutException('GET ${request.url}');
-          return http.Response(
-            jsonEncode({
-              'code': 200,
-              'data': {
-                'list': [
-                  {'bgm_id': 42, 'bgm_title': 'Cached show', 'status': 3},
-                ],
-                'total': 1,
-                'page': 1,
-                'page_size': 50,
-              },
-            }),
-            200,
-          );
-        }),
-      );
-      addTearDown(apiTransport.close);
-
-      final cloud = CollectionRepository(session, bangumi);
-      await cloud.getAll();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-
-      fail = true;
-      final item = await cloud.getByBgmId(42);
-      expect(item?.bgmId, 42);
-      expect(item?.status, 3);
+      await cloud.getList(pageSize: 1);
+      online = false;
+      expect((await cloud.getList(pageSize: 1)).list.single.bgmId, 42);
+      await expectLater(cloud.getAll(refreshBangumi: false), throwsA(anything));
     });
 
     for (final failedResource in ['stats', 'list']) {

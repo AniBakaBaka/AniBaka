@@ -91,8 +91,6 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     final content = widget.content;
     final videoList = content.videoList;
     final currentIndex = content.currPlayIndex;
-    final videoId = content.watchedVideoId;
-    final legacyVideoId = '${content.data['id']}';
     final primaryColor = Theme.of(context).colorScheme.primary;
     final source = trimmed(content.sourceName) ?? '切换播放源';
     final line = trimmed(content.lineName);
@@ -104,12 +102,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
         final i = _filteredList?[position] ?? position;
         final item = videoList[i];
         final isPlaying = i == currentIndex;
-        final watched = HistoryRepository.isEpisodeWatched(
-          videoId,
-          i,
-          legacyVideoId: legacyVideoId,
-          bgmId: content.bgmInfo.subjectId,
-        );
+        final watched = content.isEpisodeWatched(i);
         if (_isGridView) {
           return Material(
             color: Colors.transparent,
@@ -627,7 +620,8 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
           ? AniBakaApi.getEpisodeStills(
               bgmId: bgmId,
               season: 1,
-              episode: index + 1,
+              episode:
+                  widget.content.episodeNumbering.numberAt(index) ?? index + 1,
             )
           : null,
       isPlaying: isPlaying,
@@ -654,9 +648,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     Map<String, dynamic>? still,
   ) {
     final content = widget.content;
-    final episode = index < content.bgmEpisodes.length
-        ? content.bgmEpisodes[index]
-        : null;
+    final episode = content.bgmEpisodeForSource(index);
     final stillName = trimmed(still?['name']);
     final name = episode != null
         ? trimmed(episode['name_cn']) ?? trimmed(episode['name']) ?? item.title
@@ -667,7 +659,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
             name.startsWith('第') ||
             (rawTitle && (name.contains('话') || name.contains('集')))
         ? name
-        : 'S1E${index + 1}: $name';
+        : 'S1E${content.episodeNumbering.numberAt(index) ?? index + 1}: $name';
     final airDate =
         trimmed(episode?['airdate']) ?? trimmed(still?['air_date']) ?? '';
     final overview =
@@ -702,12 +694,8 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                         memCacheWidth: 260,
                         imageUrl: stillUrl,
                         fit: BoxFit.cover,
-                        fadeInDuration: const Duration(
-                          milliseconds: 150,
-                        ),
-                        fadeOutDuration: const Duration(
-                          milliseconds: 150,
-                        ),
+                        fadeInDuration: const Duration(milliseconds: 150),
+                        fadeOutDuration: const Duration(milliseconds: 150),
                         placeholder: (_, _) => placeholder,
                         errorWidget: (_, _, _) => placeholder,
                       )
@@ -732,9 +720,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                           width: 16,
                           height: 16,
                           decoration: BoxDecoration(
-                            color: Colors.black.withValues(
-                              alpha: 0.55,
-                            ),
+                            color: Colors.black.withValues(alpha: 0.55),
                             shape: BoxShape.circle,
                           ),
                           child: const Icon(
@@ -782,14 +768,10 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: primaryColor.withValues(
-                              alpha: 0.15,
-                            ),
+                            color: primaryColor.withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(4),
                             border: Border.all(
-                              color: primaryColor.withValues(
-                                alpha: 0.4,
-                              ),
+                              color: primaryColor.withValues(alpha: 0.4),
                               width: 0.8,
                             ),
                           ),
@@ -834,11 +816,8 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                         if (overview.length > 30) ...[
                           const SizedBox(width: 4),
                           InkWell(
-                            onTap: () => _showOverview(
-                              context,
-                              title,
-                              overview,
-                            ),
+                            onTap: () =>
+                                _showOverview(context, title, overview),
                             borderRadius: BorderRadius.circular(4),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -867,11 +846,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
         if (isPlaying && lineCount > 1) ...[
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
-            child: Divider(
-              height: 1,
-              thickness: 0.6,
-              color: Colors.white12,
-            ),
+            child: Divider(height: 1, thickness: 0.6, color: Colors.white12),
           ),
           WindowsLineSelector(
             availableLineIndexes: item.availableLineIndexes,
@@ -884,6 +859,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     );
   }
 }
+
 /// 剧集行：悬停状态与剧照都留在行内。
 class _EpisodeRowTile extends StatefulWidget {
   const _EpisodeRowTile({

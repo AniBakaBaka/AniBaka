@@ -50,6 +50,12 @@ void main() {
   });
 
   group('EpisodeNumbering', () {
+    test('倒序列表的末集接特别篇，来回切集可逆', () {
+      final numbering = EpisodeNumbering(['第3集', '第1集', '特别篇']);
+      expect(numbering.nextIndex(0), 2);
+      expect(numbering.previousIndex(2), 0);
+    });
+
     test('顺序排版的下一集就是下标 + 1', () {
       final numbering = EpisodeNumbering(['第1集', '第2集', '第3集']);
       expect(numbering.nextIndex(0), 1);
@@ -78,36 +84,26 @@ void main() {
     test('读不出集号时按顺序播放', () {
       final numbering = EpisodeNumbering(['第一话', '第二话', '第三话']);
       expect(numbering.isUsable, isFalse);
-      expect(numbering.nextIndex(0), isNull);
+      expect(numbering.nextIndex(0), 1);
     });
 
     test('集号重复时判定不可用', () {
       final numbering = EpisodeNumbering(['第1集', '第1集', '第1集']);
+      expect(numbering.numberAt(0), isNull);
+      expect(numbering.nextIndex(0), 1);
       expect(numbering.isUsable, isFalse);
     });
   });
 
-  group('BgmEpisodeOrder', () {
+  group('findBgmEpisode', () {
     List<Map<String, dynamic>> episodes(List<num> sorts) => [
       for (final sort in sorts) {'id': sort.toInt() * 10, 'sort': sort},
     ];
 
-    test('按集号取条目与集序', () {
-      final list = episodes([1, 2, 3]);
-      expect(BgmEpisodeOrder.byNumber(list, 2)?['id'], 20);
-      expect(BgmEpisodeOrder.ordinalOf(list, 3), 3);
-      expect(BgmEpisodeOrder.byNumber(list, 9), isNull);
-    });
-
-    test('集号有缺口时集序不等于集号', () {
-      final list = episodes([1, 3, 5]);
-      expect(BgmEpisodeOrder.ordinalOf(list, 5), 3, reason: '第 5 集是第三集');
-      expect(BgmEpisodeOrder.ordinalOf(list, 4), isNull);
-    });
-
-    test('支持半集', () {
-      final list = episodes([1, 1.5, 2]);
-      expect(BgmEpisodeOrder.ordinalOf(list, 1.5), 2);
+    test('按实际集号读取有缺集和特别篇的分集列表', () {
+      final list = episodes([1, 1.5, 3]);
+      expect(findBgmEpisode(list, 3)?['id'], 30);
+      expect(findBgmEpisode(list, 2), isNull);
     });
   });
 }

@@ -317,18 +317,16 @@ class BangumiApi {
       '/v0/users/-/collections/$subjectId/episodes?episode_type=0&limit=1000',
       token: token,
     );
-    final target = episodeNumber.toDouble();
-    int? episodeId;
-    for (final item in _sortedEpisodes(page)) {
-      final sort = (item['episode'] as Map)['sort'];
-      if (sort is num && (sort.toDouble() - target).abs() < 0.001) {
-        episodeId = (item['episode'] as Map)['id'] as int;
-        break;
+    for (final item in (page['data'] as List).cast<Map<String, dynamic>>()) {
+      final episode = item['episode'] as Map;
+      if (episode['sort'] != episodeNumber) continue;
+      final type = watched ? 2 : 0;
+      if (item['type'] != type) {
+        await _putEpisodes(token, subjectId, [episode['id'] as int], type);
       }
+      return true;
     }
-    if (episodeId == null) return false;
-    await _putEpisodes(token, subjectId, [episodeId], watched ? 2 : 0);
-    return true;
+    return false;
   }
 
   static List<Map<String, dynamic>> _sortedEpisodes(

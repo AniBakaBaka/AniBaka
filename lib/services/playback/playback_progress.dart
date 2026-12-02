@@ -11,7 +11,7 @@ class PlaybackProgress {
     required Duration start,
     this.bgmId,
     this.cover,
-    this.bgmEpisodeSortOf,
+    this.bgmEpisodeSort,
   }) : request = request.copyWith(),
        _pendingStart = start;
 
@@ -21,8 +21,7 @@ class PlaybackProgress {
   final int? bgmId;
   final String? cover;
 
-  /// 这一集在 Bangumi 分集列表里的 `sort`；为 null 时不上报。由回调提供。
-  final int? Function()? bgmEpisodeSortOf;
+  final int? bgmEpisodeSort;
   Duration _pendingStart;
   ({Duration position, Duration duration, bool rememberPosition})? _lastSave;
   Future<void>? _saving;
@@ -56,7 +55,13 @@ class PlaybackProgress {
     }
     final saving = Future.wait([
       if (rememberPosition && videoKey.isNotEmpty)
-        history.saveProgress(videoKey, position, duration: timeline.duration),
+        history.saveProgress(
+          videoKey,
+          position,
+          duration: timeline.duration,
+          bgmId: bgmId,
+          episodeNumber: bgmEpisodeSort,
+        ),
       if (request.source != '_local')
         history.saveHistory(
           request: request,
@@ -66,7 +71,7 @@ class PlaybackProgress {
           durationMs: timeline.duration.inMilliseconds,
           bgmId: bgmId,
           cover: cover,
-          bgmEpisodeSort: bgmEpisodeSortOf?.call(),
+          bgmEpisodeSort: bgmEpisodeSort,
         ),
     ]).then<void>((_) {});
     _lastSave = snapshot;

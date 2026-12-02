@@ -37,8 +37,7 @@ class AnimeDetailPlaceholder extends StatefulWidget {
   /// The episode playback starts from, when the card remembers one.
   final int? episodeIndex;
 
-  /// 放在标题信息下方、分页标签上方的一块内容；播放页的详情面板用它放选集。
-  final Widget? headerSliver;
+  final VoidCallback? onPickEpisode;
 
   /// 播放页的详情面板用：播放与相关推荐由播放页处理。
   final VoidCallback? onSearchTap;
@@ -51,7 +50,7 @@ class AnimeDetailPlaceholder extends StatefulWidget {
     required this.data,
     this.heroTag,
     this.episodeIndex,
-    this.headerSliver,
+    this.onPickEpisode,
     this.onSearchTap,
     this.onRelatedTap,
     this.searchLabel = '开始观看',
@@ -228,20 +227,12 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
             postId: _validPostId ?? collection?.postId,
             bgmId: _subjectId,
             status: status.value,
-            // 只改状态，打分、标签、私密、评语、进度沿用原来的。
-            rating: collection?.rating ?? 0,
-            comment: collection?.comment,
-            epTotal: collection?.epTotal,
-            epWatched: collection?.epWatched,
-            tags: collection?.tags ?? const [],
-            isPrivate: collection?.isPrivate ?? false,
             nsfw: _detail.nsfw || (collection?.nsfw ?? false),
             postTitle: widget.data['title'] as String? ?? '',
             postCover: _detail.coverUrl,
             bgmImage: _bgmInfo.imageUrl,
             bgmTitle: _detail.bgmTitle,
           ),
-          // Bangumi 只提交 type。
           statusOnly: true,
         );
         if (!mounted || generation != _loadGeneration) return;
@@ -418,10 +409,16 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
                               elevation: 0,
                               pinned: false,
                               foregroundColor: Colors.white,
-                              // 面板右上角有它自己的关闭按钮，标题别伸到那底下。
-                              actions: widget.headerSliver == null
-                                  ? null
-                                  : const [SizedBox(width: 44)],
+                              actions: [
+                                if (widget.onPickEpisode != null)
+                                  IconButton(
+                                    tooltip: '选集',
+                                    icon: const Icon(
+                                      Icons.video_library_outlined,
+                                    ),
+                                    onPressed: widget.onPickEpisode,
+                                  ),
+                              ],
                               title: Text(
                                 _detail.title,
                                 style: const TextStyle(
@@ -439,13 +436,12 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
                                   detail: _detail,
                                   collection: _collection,
                                   onCollectionTap: _handleCollectionTap,
-                                  onSearchTap: widget.onSearchTap ?? _startWatching,
+                                  onSearchTap:
+                                      widget.onSearchTap ?? _startWatching,
                                   searchLabel: widget.searchLabel,
                                 ),
                               ),
                             ),
-                            // 面板里有选集区时插在标题信息下方。
-                            ?widget.headerSliver,
                             SliverPersistentHeader(
                               pinned: true,
                               delegate: _TabBarDelegate(
@@ -588,11 +584,12 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
         (_) => _wrapTabContent(
           AnimeDetailRelatedSection(
             subjectId: subjectId,
-            onAnimeTap: widget.onRelatedTap ??
+            onAnimeTap:
+                widget.onRelatedTap ??
                 (data) => NavigationService.toPlayback(
-                    context,
-                    PlaybackRequest.fromMap(data),
-                  ),
+                  context,
+                  PlaybackRequest.fromMap(data),
+                ),
           ),
         ),
       ));

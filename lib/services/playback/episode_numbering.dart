@@ -29,101 +29,57 @@ int? parseEpisodeNumber(String title) {
   return null;
 }
 
-/// 解析好的分集集号，构造时一次算完。
 class EpisodeNumbering {
   EpisodeNumbering(Iterable<String> titles)
-    : _numbers = [for (final title in titles) parseEpisodeNumber(title)];
+    : _numbers = titles.map(parseEpisodeNumber).toList() {
+    final numbered = <int, int>{};
+    final extras = <int>[];
+    for (var i = 0; i < _numbers.length; i++) {
+      final number = _numbers[i];
+      if (number == null) {
+        extras.add(i);
+      } else if (numbered.containsKey(number)) {
+        return;
+      } else {
+        numbered[number] = i;
+      }
+    }
+    if (numbered.isEmpty) return;
+    _byNumber = numbered;
+    _order = [
+      ...(numbered.keys.toList()..sort()).map((n) => numbered[n]!),
+      ...extras,
+    ];
+    _positions = {for (var i = 0; i < _order.length; i++) _order[i]: i};
+  }
 
   final List<int?> _numbers;
+  Map<int, int> _byNumber = const {};
+  List<int> _order = const [];
+  Map<int, int> _positions = const {};
 
-  int? numberAt(int index) =>
-      index >= 0 && index < _numbers.length ? _numbers[index] : null;
+  bool get isUsable => _order.isNotEmpty;
+  int? numberAt(int index) => isUsable && index >= 0 && index < _numbers.length
+      ? _numbers[index]
+      : null;
+  int? indexOfNumber(int number) => _byNumber[number];
+  int? nextIndex(int index) => _adjacent(index, 1);
+  int? previousIndex(int index) => _adjacent(index, -1);
 
-  /// 集号能否用来决定播放顺序；集号有重复或全部缺失时返回 false。
-  bool get isUsable {
-    final seen = <int>{};
-    for (final number in _numbers) {
-      if (number == null) continue;
-      if (!seen.add(number)) return false;
-    }
-    return seen.isNotEmpty;
-  }
-
-  /// 播放顺序上的下一集：集号比当前大的最近一个。
-  int? nextIndex(int index) {
-    final current = numberAt(index);
-    if (current == null) return null;
-    int? best;
-    int? bestNumber;
-    for (var i = 0; i < _numbers.length; i++) {
-      final number = _numbers[i];
-      if (number == null || number <= current) continue;
-      if (bestNumber == null || number < bestNumber) {
-        best = i;
-        bestNumber = number;
-      }
-    }
-    return best;
-  }
-
-  /// 播放顺序上的上一集：集号比当前小的最近一个。
-  int? previousIndex(int index) {
-    final current = numberAt(index);
-    if (current == null) return null;
-    int? best;
-    int? bestNumber;
-    for (var i = 0; i < _numbers.length; i++) {
-      final number = _numbers[i];
-      if (number == null || number >= current) continue;
-      if (bestNumber == null || number > bestNumber) {
-        best = i;
-        bestNumber = number;
-      }
-    }
-    return best;
-  }
-
-  /// 按集号反查源下标。
-  int? indexOfNumber(int number) {
-    for (var i = 0; i < _numbers.length; i++) {
-      if (_numbers[i] == number) return i;
-    }
-    return null;
+  int? _adjacent(int index, int step) {
+    if (index < 0 || index >= _numbers.length) return null;
+    final position = (_positions[index] ?? index) + step;
+    if (position < 0 || position >= _numbers.length) return null;
+    return isUsable ? _order[position] : position;
   }
 }
 
-/// 已按 `sort` 升序的 Bangumi 分集列表。
-class BgmEpisodeOrder {
-  const BgmEpisodeOrder._();
-
-  static double? _sortOf(Map<String, dynamic> episode) {
-    final sort = episode['sort'];
-    return sort is num ? sort.toDouble() : null;
-  }
-
-  /// 按集号取分集条目，允许小数（`9.5`）。
-  static Map<String, dynamic>? byNumber(
-    List<Map<String, dynamic>> episodes,
-    num number,
-  ) {
-    final target = number.toDouble();
-    for (final episode in episodes) {
-      final sort = _sortOf(episode);
-      if (sort != null && (sort - target).abs() < 0.001) return episode;
-    }
-    return null;
-  }
-
-  /// 集号对应的「第几集」（1 起算），用于收藏进度。
-  static int? ordinalOf(List<Map<String, dynamic>> episodes, num number) {
-    final target = number.toDouble();
-    for (var i = 0; i < episodes.length; i++) {
-      final sort = _sortOf(episodes[i]);
-      if (sort != null && (sort - target).abs() < 0.001) return i + 1;
-    }
-    return null;
-  }
-}
+Map<String, dynamic>? findBgmEpisode(
+  List<Map<String, dynamic>> episodes,
+  int? number,
+) => number == null
+    ? null
+    : episodes.where((episode) => episode['sort'] == number).firstOrNull;
 
 const _implausibleNumbers = <int>{360, 480, 540, 576, 720, 1080, 1440, 2160};
 
@@ -134,8 +90,6 @@ bool _isAsciiDigit(String char) {
 
 bool _isPlausibleEpisode(int value, {required bool explicit}) {
   if (value < 1 || value > 999) return false;
-  // 年份不是集号。
-  if (value >= 1900 && value <= 2100) return false;
   // 分辨率数值不按集号处理。
   if (!explicit && _implausibleNumbers.contains(value)) return false;
   return true;

@@ -43,29 +43,6 @@ class BangumiSyncService {
   final BangumiSession session;
   final CollectionRepository collections;
 
-  /// 本机记录缺的字段用远端补齐；本机有的以本机为准。
-  AnimeCollection _withRemoteFallback(
-    AnimeCollection local,
-    AnimeCollection remote,
-  ) => AnimeCollection(
-    postId: local.postId,
-    bgmId: local.bgmId,
-    status: local.status,
-    rating: local.rating > 0 ? local.rating : remote.rating,
-    comment: local.comment ?? remote.comment,
-    epTotal: local.epTotal ?? remote.epTotal,
-    epWatched: local.epWatched ?? remote.epWatched,
-    tags: local.tags.isNotEmpty ? local.tags : remote.tags,
-    isPrivate: local.isPrivate || remote.isPrivate,
-    nsfw: local.nsfw,
-    postTitle: local.postTitle,
-    postCover: local.postCover,
-    bgmRating: local.bgmRating ?? remote.bgmRating,
-    bgmImage: local.bgmImage ?? remote.bgmImage,
-    bgmTitle: local.bgmTitle ?? remote.bgmTitle,
-    bgmSynced: local.bgmSynced,
-  );
-
   Future<BangumiSyncReport>? _running;
   Future<BangumiSyncReport> sync({void Function(String)? onProgress}) =>
       _running ??= _sync(onProgress: onProgress).whenComplete(() {
@@ -94,6 +71,8 @@ class BangumiSyncService {
         jsonEncode(user.toJson()),
       );
     }
+    await collections.syncPending();
+    checkAccount();
     final remote = await session.api.getAnimeCollections(token, user.username);
     onProgress?.call(
       collections.isLocalMode ? '正在读取本机追番记录…' : '正在读取 AniBaka 追番记录…',
@@ -113,14 +92,7 @@ class BangumiSyncService {
     final imports = <AnimeCollection>[];
     var importedToServer = false;
     final snapshots = session.loadSnapshots();
-    // 旧的第二张待补传清单做一次迁移。
-    final legacyPending = session.loadPendingPush();
-    if (legacyPending.isNotEmpty) {
-      for (final id in legacyPending) {
-        collections.markPendingSync(id);
-      }
-      await session.preferences.remove(session.pendingPushKey);
-    }
+    final pendingPush = session.loadPendingPush();
     var imported = 0;
     var exported = 0;
     var unchanged = 0;
@@ -132,6 +104,10 @@ class BangumiSyncService {
     for (var index = 0; index < ids.length; index++) {
       checkAccount();
       final id = ids[index];
+      if (collections.hasPendingSync(id)) {
+        failed++;
+        continue;
+      }
       final pair = items[id]!;
       final remoteItem = pair.remote;
       final localItem = pair.local;
@@ -148,22 +124,20 @@ class BangumiSyncService {
       if (previous != null &&
           ((remoteItem == null && localFingerprint == previous) ||
               (localItem == null && remoteFingerprint == previous))) {
-        collections.clearPendingSync(id);
+        pendingPush.remove(id);
         skippedDeletions++;
         continue;
       }
 
-      // 两边已经一致，待补传标记可以划掉。
       if (remoteFingerprint == localFingerprint && remoteFingerprint != null) {
         snapshots['$id'] = remoteFingerprint;
-        collections.clearPendingSync(id);
+        pendingPush.remove(id);
         unchanged++;
         continue;
       }
 
-      // 改状态留下的待补传同样算本地更新。
       final preferLocal =
-          collections.hasPendingSync(id) ||
+          pendingPush.contains(id) ||
           (previous != null &&
               localFingerprint != null &&
               localFingerprint != previous &&
@@ -172,11 +146,7 @@ class BangumiSyncService {
       try {
         if (remoteItem == null || (localItem != null && preferLocal)) {
           if (localItem == null) continue;
-          // 本机没带的字段沿用远端。
-          final exportItem = remoteItem == null
-              ? localItem
-              : _withRemoteFallback(localItem, remoteItem);
-          await session.api.putCollection(token, exportItem);
+          await session.api.putCollection(token, localItem);
           if (localItem.epWatched != null) {
             await session.api.putEpisodeProgress(
               token,
@@ -186,7 +156,7 @@ class BangumiSyncService {
           }
           snapshots['$id'] = localFingerprint!;
           await collections.markSynced(id);
-          collections.clearPendingSync(id);
+          pendingPush.remove(id);
           exported++;
         } else {
           final localChanged = previous != null && localFingerprint != previous;
@@ -201,12 +171,12 @@ class BangumiSyncService {
             importedToServer = true;
           }
           snapshots['$id'] = remoteFingerprint!;
-          collections.clearPendingSync(id);
+          pendingPush.remove(id);
           imported++;
         }
       } catch (error) {
         firstError ??= error;
-        if (preferLocal || remoteItem == null) collections.markPendingSync(id);
+        if (preferLocal || remoteItem == null) pendingPush.add(id);
         failed++;
       }
     }
@@ -217,6 +187,10 @@ class BangumiSyncService {
     await session.preferences.setString(
       session.snapshotKey,
       jsonEncode(snapshots),
+    );
+    await session.preferences.setString(
+      session.pendingPushKey,
+      jsonEncode(pendingPush.toList()),
     );
     if (failed > 0 &&
         imported == 0 &&
