@@ -49,6 +49,8 @@ class AnimeCollection {
   final String? bgmImage;
   final String? bgmTitle;
 
+  final String? bgmSyncOwner;
+
   const AnimeCollection({
     required this.status,
     this.postId,
@@ -65,7 +67,32 @@ class AnimeCollection {
     this.bgmRating,
     this.bgmImage,
     this.bgmTitle,
+    this.bgmSyncOwner,
   });
+
+  AnimeCollection copyWith({
+    int? status,
+    String? bgmSyncOwner,
+    int? bgmId,
+    int? postId,
+  }) => AnimeCollection(
+    postId: postId ?? this.postId,
+    bgmId: bgmId ?? this.bgmId,
+    status: status ?? this.status,
+    rating: rating,
+    comment: comment,
+    epTotal: epTotal,
+    epWatched: epWatched,
+    tags: tags,
+    isPrivate: isPrivate,
+    nsfw: nsfw,
+    postTitle: postTitle,
+    postCover: postCover,
+    bgmRating: bgmRating,
+    bgmImage: bgmImage,
+    bgmTitle: bgmTitle,
+    bgmSyncOwner: bgmSyncOwner ?? this.bgmSyncOwner,
+  );
 
   String get displayTitle => (postTitle != null && postTitle!.isNotEmpty)
       ? postTitle!
@@ -101,6 +128,7 @@ class AnimeCollection {
     bgmRating: (json['bgm_rating'] as num?)?.toDouble(),
     bgmImage: json['bgm_image'] as String?,
     bgmTitle: json['bgm_title'] as String?,
+    bgmSyncOwner: trimmed(json['bgm_sync_owner']),
   );
 
   factory AnimeCollection.fromBangumi(Map<String, dynamic> json) {
@@ -140,6 +168,7 @@ class AnimeCollection {
     if (bgmImage != null && bgmImage!.isNotEmpty) 'bgm_image': bgmImage,
     if (bgmTitle != null && bgmTitle!.isNotEmpty) 'bgm_title': bgmTitle,
     if (includeLocalFields && bgmRating != null) 'bgm_rating': bgmRating,
+    if (includeLocalFields) 'bgm_sync_owner': ?bgmSyncOwner,
   };
 }
 

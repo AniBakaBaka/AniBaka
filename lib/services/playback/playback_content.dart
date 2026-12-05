@@ -18,6 +18,7 @@ import 'package:baka/models/playback_request.dart';
 import 'package:baka/models/playback_state.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
+import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/services/playback/history_repository.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/services/torrent/torrent_service.dart';
@@ -36,20 +37,25 @@ class PlaybackContent {
     required this.sources,
     required this.collections,
     required this.history,
-    this.posIndex,
+    int? posIndex,
   }) : _request = request.copyWith() {
+    if (posIndex != null) _request.episodeIndex = posIndex;
     if (!isLocalSource) {
       bgmInfo = BgmInfo.fromData(data);
       bgmDetailData = data['bgmDetailData'] as Map<String, dynamic>?;
-      // Auto matching starts before loadDetail. Keep the desired episode even
-      // while its source catalog is still empty.
       final remembered = history.getResumeSelection(
         this.request,
         bgmId: bgmInfo.subjectId,
       );
-      _request.episodeIndex =
-          posIndex ?? request.episodeIndex ?? remembered?.episodeIndex;
+      if (posIndex == null) {
+        _resumeNumber =
+            toInt(data['episodeNumber']) ??
+            (request.episodeIndex == null ? remembered?.episodeNumber : null);
+        _advanceOnResume = data['resumeNextEpisode'] == true;
+      }
+      _request.episodeIndex = _request.episodeIndex ?? remembered?.episodeIndex;
       _request.lineIndex = request.lineIndex ?? remembered?.lineIndex;
+      if (videoList.isNotEmpty) _selectFromCatalog(currPlayIndex, currUrl);
     }
   }
 
@@ -62,12 +68,69 @@ class PlaybackContent {
   final CollectionRepository collections;
   final HistoryRepository history;
   Map<String, dynamic> get data => request.metadata;
-  final int? posIndex;
 
   List<PlaybackEpisode> get videoList => request.episodes;
   int get currPlayIndex => request.episodeIndex ?? 0;
   int get currUrl => request.lineIndex ?? 1;
   List<String>? get sourceNames => request.sourceNames;
+
+  EpisodeNumbering? _numbering;
+  List<PlaybackEpisode>? _numberingSource;
+  int? _resumeNumber;
+  bool _advanceOnResume = false;
+
+  int? get targetEpisodeNumber =>
+      _resumeNumber ?? episodeNumbering.numberAt(currPlayIndex);
+
+  /// 源分集标题里的集号。
+  EpisodeNumbering get episodeNumbering {
+    if (!identical(_numberingSource, videoList)) {
+      _numberingSource = videoList;
+      _numbering = EpisodeNumbering(videoList.map((episode) => episode.title));
+    }
+    return _numbering!;
+  }
+
+  int? nextEpisodeIndex() => episodeNumbering.nextIndex(currPlayIndex);
+  int? previousEpisodeIndex() => episodeNumbering.previousIndex(currPlayIndex);
+
+  bool get hasNextEpisode => nextEpisodeIndex() != null;
+
+  /// 当前集在 Bangumi 分集列表里的 `sort`，用于单集标记；对不上时为 null。
+  int? get currentBgmEpisodeSort => bgmEpisodeSortAt(currPlayIndex);
+
+  /// 指定源下标对应 Bangumi 分集的 `sort`；集号对不上时为 null。
+  int? bgmEpisodeSortAt(int index) {
+    final number = episodeNumbering.numberAt(index);
+    if (number == null) return null;
+    if (bgmEpisodes.isEmpty) return number;
+    return bgmEpisodeForSource(index) == null ? null : number;
+  }
+
+  bool isEpisodeWatched(int index) => HistoryRepository.isEpisodeWatched(
+    data['id'].toString(),
+    index,
+    bgmId: bgmInfo.subjectId,
+    episodeNumber: bgmEpisodeSortAt(index),
+  );
+
+  /// Bangumi 条目的本篇总集数；未知时为 null。
+  int? get bgmEpisodeCount {
+    if (bgmEpisodes.isNotEmpty) return bgmEpisodes.length;
+    final total = toInt(
+      bgmDetailData?['eps'] ?? bgmDetailData?['total_episodes'],
+    );
+    return total != null && total > 0 ? total : null;
+  }
+
+  /// 源下标 → Bangumi 分集条目；集号对不上时返回 null。
+  Map<String, dynamic>? bgmEpisodeForSource(int index) {
+    final number = episodeNumbering.numberAt(index);
+    if (number != null && bgmEpisodes.isNotEmpty) {
+      return findBgmEpisode(bgmEpisodes, number);
+    }
+    return null;
+  }
 
   bool get isLocalSource => request.source == '_local';
   bool get isAdapter {
@@ -75,8 +138,7 @@ class PlaybackContent {
     return !isLocalSource && AdapterRegistry.isAdapterSource(source);
   }
 
-  /// Bangumi 条目没有对应的本站贴文：它的 `id` 是 BGM 条目 id。
-  /// 两个 id 不是同一命名空间，按贴文查询会命中别人的贴文或 null。
+  /// Bangumi 条目的 `id` 是 BGM 条目 id，与贴文 id 不在同一命名空间。
   bool get isBgmSubject => request.source.trim() == 'bgm';
 
   /// A cloud history record identifies the anime, not a source on this device.
@@ -104,6 +166,8 @@ class PlaybackContent {
   Future<BgmInfo>? _bgmInfoFuture;
   Future<void>? _bgmDetailFuture;
   AnimeCollection? collection;
+
+  /// 收藏读取的版本号；写入时自增，用来丢弃过期的读取结果。
   int _collectionRevision = 0;
 
   SourceAdapter? _playbackKeepAliveAdapter;
@@ -136,8 +200,8 @@ class PlaybackContent {
   }
 
   String? get bgmEpisodeTitle {
-    if (currPlayIndex < 0 || currPlayIndex >= bgmEpisodes.length) return null;
-    final ep = bgmEpisodes[currPlayIndex];
+    final ep = bgmEpisodeForSource(currPlayIndex);
+    if (ep == null) return null;
     return (ep['name_cn']?.toString().isNotEmpty == true
             ? ep['name_cn']
             : ep['name'])
@@ -211,6 +275,7 @@ class PlaybackContent {
       ]),
       timelineKey: timelineKey,
       episodeNumber:
+          episodeNumbering.numberAt(currPlayIndex)?.toDouble() ??
           skipEpisodeNumber(currentEpisodeTitle) ??
           (currPlayIndex + 1).toDouble(),
       seriesKey: SkipContext.sourceIdentity([
@@ -302,7 +367,16 @@ class PlaybackContent {
         lineIndex: (lineIndex ?? currUrl) > 0 ? (lineIndex ?? currUrl) : 1,
       );
     }
-    final normalizedEpisodeIndex = episodeIndex.clamp(0, videoList.length - 1);
+    var target = episodeIndex;
+    if (target < 0 || target >= videoList.length) {
+      // 越界时按标题里的集号反查源下标，找不到再夹取。
+      final mapped = episodeNumbering.indexOfNumber(target + 1);
+      if (mapped != null) {
+        Log.w('Playback', '剧集下标 $episodeIndex 越界，按集号映射到第 ${target + 1} 集');
+        target = mapped;
+      }
+    }
+    final normalizedEpisodeIndex = target.clamp(0, videoList.length - 1);
     final preferred = lineIndex ?? currUrl;
     final episode = videoList[normalizedEpisodeIndex];
     return (
@@ -327,16 +401,33 @@ class PlaybackContent {
     int? preferredEpisodeIndex,
     int? preferredLineIndex,
   }) {
+    if (preferredEpisodeIndex == null) {
+      _resumeNumber ??= episodeNumbering.numberAt(currPlayIndex);
+    }
     _request = request.copyWith(
       episodes: nextVideoList,
       sourceNames: sourceNames,
     );
-    applySelection(
-      normalizeSelection(
-        preferredEpisodeIndex ?? currPlayIndex,
-        preferredLineIndex ?? currUrl,
-      ),
+    _selectFromCatalog(
+      preferredEpisodeIndex ?? currPlayIndex,
+      preferredLineIndex ?? currUrl,
     );
+  }
+
+  void _selectFromCatalog(int index, int line) {
+    if (videoList.isNotEmpty) {
+      final number = _resumeNumber;
+      final mapped = number == null
+          ? null
+          : episodeNumbering.indexOfNumber(number);
+      index = mapped ?? index;
+      if (_advanceOnResume && (number == null || mapped != null)) {
+        index = episodeNumbering.nextIndex(index) ?? index;
+      }
+      _resumeNumber = null;
+      _advanceOnResume = false;
+    }
+    applySelection(normalizeSelection(index, line));
   }
 
   /// A source name alone is not ready to play. Reload its catalog on this
@@ -360,13 +451,10 @@ class PlaybackContent {
           ],
         );
       }
-      final preferred = posIndex ?? currPlayIndex;
+      final preferred = currPlayIndex;
       applySelection(normalizeSelection(preferred, currUrl));
       return;
     }
-
-    final explicitEpisodeIndex = posIndex ?? request.episodeIndex;
-    final explicitLineIndex = request.lineIndex;
 
     // Bangumi 条目的 `id` 是 BGM 条目 id，拿去查贴文只会拿到 null 或别人的贴文。
     if (!isAdapter &&
@@ -386,11 +474,9 @@ class PlaybackContent {
           lifetime.token.throwIfCancelled();
           if (response.isNotEmpty) {
             final detail = PlaybackRequest.fromMap(response);
-            _request = request.copyWith(
-              episodes: detail.episodes,
-              sourceNames: detail.sourceNames,
-              metadataUpdates: detail.metadata,
-            );
+            _request = request.copyWith(metadataUpdates: detail.metadata);
+            syncVideoData(detail.episodes, sourceNames: detail.sourceNames);
+            return;
           }
         } catch (e) {
           if (lifetime.isCancelled || videoList.isEmpty) rethrow;
@@ -401,17 +487,7 @@ class PlaybackContent {
       }
     }
 
-    final remembered = history.getResumeSelection(
-      request,
-      bgmId: bgmInfo.subjectId,
-    );
-    syncVideoData(
-      videoList,
-      sourceNames: sourceNames,
-      preferredEpisodeIndex:
-          explicitEpisodeIndex ?? remembered?.episodeIndex ?? currPlayIndex,
-      preferredLineIndex: explicitLineIndex ?? remembered?.lineIndex ?? currUrl,
-    );
+    syncVideoData(videoList, sourceNames: sourceNames);
   }
 
   Future<SourceAdapter> prepareAdapterSource() async {
@@ -520,7 +596,7 @@ class PlaybackContent {
     stopAdapterPlaybackKeepAlive();
     sources.releasePlayback(this);
     _request = next.copyWith();
-    applySelection(normalizeSelection(currPlayIndex, currUrl));
+    _selectFromCatalog(currPlayIndex, currUrl);
   }
 
   PlaybackMedia? _readPrefetchedPlaybackMedia(
@@ -658,9 +734,12 @@ class PlaybackContent {
     final detach = lifetime.token.onCancel(cancel);
     final detachOuter = SourceOperation.current?.token.onCancel(cancel);
     try {
+      // `p` 是集号，不是源分集的数组下标。
+      final episodeNumber =
+          episodeNumbering.numberAt(episodeIndex) ?? episodeIndex + 1;
       return await DanmakuController.fetchDanmaku(
         subjectId: bgmId,
-        episodeIndex: episodeIndex + 1,
+        episodeIndex: episodeNumber,
         titles: searchTitles,
         abortTrigger: abortTrigger == null
             ? abort.future
@@ -672,12 +751,9 @@ class PlaybackContent {
     }
   }
 
-  /// 贴文 id 只对本站条目成立；BGM 条目 id 一旦写进收藏的 post_id 就是串号。
+  /// 贴文 id 只对本站条目成立，BGM 条目 id 不能写进收藏的 post_id。
   int? get validPostId =>
       AnimeCollection.postIdFrom(data, source: request.source);
-
-  bool isFollow() =>
-      CollectionStatus.fromValue(collection?.status) == CollectionStatus.doing;
 
   Future<void> refreshCollection() async {
     if (isLocalSource || _disposed) return;
@@ -693,45 +769,57 @@ class PlaybackContent {
     if (!_disposed && revision == _collectionRevision) collection = current;
   }
 
-  Future<void> toggleFollow() async {
-    await refreshCollection();
-    if (_disposed) return;
-
-    if (isFollow()) {
-      final current = collection!;
-      final postId = current.postId ?? validPostId;
-      final bgmId =
-          current.bgmId ?? (postId == null ? bgmInfo.subjectId : null);
+  Future<void> removeFromCollection() async {
+    final previous = collection;
+    if (previous == null) return;
+    ++_collectionRevision;
+    final postId = previous.postId ?? validPostId;
+    final bgmId = previous.bgmId ?? (postId == null ? bgmInfo.subjectId : null);
+    collection = null;
+    try {
       final success = bgmId != null
           ? await collections.deleteByBgmId(bgmId)
           : postId != null
           ? await collections.delete(postId)
           : false;
       if (!success) throw Exception('取消追番失败');
-      collection = null;
-      return;
+    } catch (error) {
+      collection = previous;
+      rethrow;
     }
+  }
+
+  Future<void> setCollectionStatus(CollectionStatus? status) async {
+    if (status == null) return removeFromCollection();
+    final previous = collection;
+    if (CollectionStatus.fromValue(previous?.status) == status) return;
+    ++_collectionRevision;
 
     final detail = bgmDetailData;
-    final epCount = videoList.isEmpty ? null : videoList.length;
-    final result = await collections.addOrUpdate(
-      AnimeCollection(
-        postId: validPostId,
-        bgmId: bgmInfo.subjectId,
-        status: CollectionStatus.doing.value,
-        nsfw: isNsfw,
-        epTotal: epCount,
-        epWatched: epCount == null ? null : currPlayIndex + 1,
-        postTitle: title,
-        postCover: coverImageUrl,
-        bgmImage: bgmInfo.imageUrl,
-        bgmTitle:
-            detail?['name_cn']?.toString() ??
-            detail?['name']?.toString() ??
-            title,
-      ),
-    );
-    collection = result;
+    final optimistic =
+        previous?.copyWith(status: status.value) ??
+        AnimeCollection(
+          postId: validPostId,
+          bgmId: bgmInfo.subjectId,
+          status: status.value,
+          epTotal:
+              bgmEpisodeCount ?? (videoList.isEmpty ? null : videoList.length),
+          nsfw: isNsfw,
+          postTitle: title,
+          postCover: coverImageUrl,
+          bgmImage: bgmInfo.imageUrl,
+          bgmTitle:
+              detail?['name_cn']?.toString() ??
+              detail?['name']?.toString() ??
+              title,
+        );
+    collection = optimistic;
+    try {
+      collection = await collections.addOrUpdate(optimistic, statusOnly: true);
+    } catch (error) {
+      collection = previous;
+      rethrow;
+    }
   }
 
   Future<void>? _disposing;

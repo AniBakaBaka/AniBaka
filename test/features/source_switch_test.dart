@@ -173,10 +173,13 @@ void main() {
   test(
     'missing episode and empty lines cannot fall back to episode zero',
     () async {
-      repository.data = catalog([
-        [],
-        ['valid'],
-      ]);
+      repository.data = PlaybackRequest(
+        source: 'test',
+        episodes: const [
+          PlaybackEpisode(title: 'EP9', lines: []),
+          PlaybackEpisode(title: 'EP7', lines: ['valid']),
+        ],
+      );
       final controller = _Controller();
       addTearDown(controller.dispose);
       final missing = await controller.ensureCandidatePlayable(
@@ -192,6 +195,21 @@ void main() {
       expect(missing.isReady, isFalse);
       expect(empty.isReady, isFalse);
       expect(controller.calls, isEmpty);
+      controller.targetEpisodeNumber = 7;
+      final reordered = await controller.ensureCandidatePlayable(
+        result(),
+        episodeIndex: 0,
+        preferredLine: 1,
+      );
+      expect(reordered.data?.episodeIndex, 1);
+      expect(reordered.data?.prefetched?.episodeId, 'valid');
+      controller.targetEpisodeNumber = 8;
+      final absent = await controller.ensureCandidatePlayable(
+        result(),
+        episodeIndex: 1,
+        preferredLine: 1,
+      );
+      expect(absent.isReady, isFalse);
     },
   );
 
@@ -649,22 +667,33 @@ void main() {
         result('old', source),
         result('next', source),
       ];
-      repository.catalogFor = (_) => catalog([
-        ['next-fast', 'next-backup'],
-      ], source: source);
-      final controller = _Controller();
+      repository.catalogFor = (_) => PlaybackRequest(
+        source: source,
+        episodes: const [
+          PlaybackEpisode(title: 'EP8', lines: ['wrong-episode']),
+          PlaybackEpisode(title: 'EP7', lines: ['next-fast', 'next-backup']),
+        ],
+      );
+      final controller = _Controller()..targetEpisodeNumber = 7;
       addTearDown(controller.dispose);
-      final current = catalog(
-        [
-          ['earlier', '', 'dead', 'earlier'],
+      final current = PlaybackRequest(
+        episodes: const [
+          PlaybackEpisode(
+            title: 'EP7',
+            lines: ['earlier', '', 'dead', 'earlier'],
+          ),
         ],
         source: source,
-      ).copyWith(lineIndex: 3, metadataUpdates: {'seriesId': 'old'});
+        lineIndex: 3,
+        metadata: {'seriesId': 'old'},
+      );
       final tried = {(source, 'dead')};
       final routes = controller.remainingPlaybackRoutes(current, tried);
       final tokens = <String>[];
       await for (final (route, _) in routes) {
-        tokens.add(route.episodes.single.lineAt(route.lineIndex!)!);
+        final episode = route.episodes[route.episodeIndex!];
+        expect(episode.title, 'EP7');
+        tokens.add(episode.lineAt(route.lineIndex!)!);
         if (tokens.length == 1) expect(repository.loads, 0);
       }
       expect(tokens, ['earlier', 'next-fast', 'next-backup']);

@@ -4,31 +4,28 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:baka/services/playback/animejanai_playback.dart';
 import 'package:baka/services/playback/dlss_global_playback.dart';
+import 'package:baka/widgets/player/settings_panel.dart';
 import 'settings_widgets.dart';
 
 Future<void> showPlaybackEffects(
   BuildContext context,
   AnimeJaNaiPlayback playback, {
   required Future<Uint8List?> Function() captureFrame,
-}) => showDialog<void>(
-  context: context,
-  builder: (context) => AlertDialog(
-    title: const Text('画质设置'),
-    content: SizedBox(
-      width: 540,
-      child: SingleChildScrollView(
-        child: VideoEnhancementSettings(
-          playback: playback,
-          captureFrame: captureFrame,
-        ),
+}) => showPlayerSettingsPanel(
+  context,
+  PanelContainer(
+    title: '画质增强',
+    child: Builder(
+      builder: (context) => ListView(
+        padding: playerPanelContentPadding(context),
+        children: [
+          VideoEnhancementSettings(
+            playback: playback,
+            captureFrame: captureFrame,
+          ),
+        ],
       ),
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('关闭'),
-      ),
-    ],
   ),
 );
 
@@ -49,6 +46,30 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
 
   Widget _toggle(String title, bool value, ValueChanged<bool>? changed) =>
       SwitchListTile(title: Text(title), value: value, onChanged: changed);
+
+  Widget _select<T>({
+    required IconData icon,
+    required String title,
+    required T value,
+    required Map<T, String> options,
+    required ValueChanged<T>? onChanged,
+  }) => widget.playback != null
+      ? Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: PanelSelectTile<T>(
+            title: title,
+            value: value,
+            options: options,
+            onChanged: onChanged,
+          ),
+        )
+      : SettingsSelectTile<T>(
+          icon: icon,
+          title: title,
+          value: value,
+          options: options,
+          onChanged: onChanged,
+        );
 
   Widget _dlssSlider(
     String title,
@@ -91,7 +112,7 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
                   _anime.enabled,
                   _anime.busy ? null : _anime.setEnabled,
                 ),
-                SettingsSelectTile<AnimeJaNaiProfile>(
+                _select<AnimeJaNaiProfile>(
                   icon: Icons.high_quality_outlined,
                   title: '档位',
                   value: _anime.profile,
@@ -100,7 +121,7 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
                   },
                   onChanged: _anime.busy ? null : _anime.setProfile,
                 ),
-                SettingsSelectTile<AnimeJaNaiBackend>(
+                _select<AnimeJaNaiBackend>(
                   icon: Icons.memory_outlined,
                   title: '后端',
                   value: _anime.backend,
@@ -109,7 +130,7 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
                   },
                   onChanged: _anime.busy ? null : _anime.setBackend,
                 ),
-                SettingsSelectTile<AnimeJaNaiLook>(
+                _select<AnimeJaNaiLook>(
                   icon: Icons.auto_awesome_outlined,
                   title: '模型',
                   value: _anime.look,
@@ -123,7 +144,7 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
                   _anime.interpolation,
                   _anime.busy ? null : _anime.setInterpolation,
                 ),
-                SettingsSelectTile<AnimeJaNaiFrameMultiplier>(
+                _select<AnimeJaNaiFrameMultiplier>(
                   icon: Icons.slow_motion_video_rounded,
                   title: '补帧倍率',
                   value: _anime.frameMultiplier,
@@ -133,7 +154,7 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
                   },
                   onChanged: _anime.busy ? null : _anime.setFrameMultiplier,
                 ),
-                SettingsSelectTile<AnimeJaNaiInterpolationMode>(
+                _select<AnimeJaNaiInterpolationMode>(
                   icon: Icons.speed_rounded,
                   title: '补帧方案',
                   value: _anime.interpolationMode,
@@ -180,25 +201,30 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
                     enabled: playback.status.active,
                     onTap: playback.status.active ? _compare : null,
                   ),
-                ListTile(
-                  title: Text(
-                    _anime.busy
-                        ? _anime.status
-                        : playback?.status.message ?? _anime.status,
+                if (_anime.status.isNotEmpty ||
+                    playback?.status.message.isNotEmpty == true ||
+                    _anime.error != null ||
+                    _anime.busy ||
+                    playback?.status.failed == true)
+                  ListTile(
+                    title: Text(
+                      _anime.busy
+                          ? _anime.status
+                          : playback?.status.message ?? _anime.status,
+                    ),
+                    subtitle: _anime.error == null ? null : Text(_anime.error!),
+                    trailing: _anime.busy
+                        ? TextButton(
+                            onPressed: _anime.cancelSetup,
+                            child: const Text('取消'),
+                          )
+                        : playback?.status.failed == true
+                        ? TextButton(
+                            onPressed: playback!.retry,
+                            child: const Text('重试'),
+                          )
+                        : null,
                   ),
-                  subtitle: _anime.error == null ? null : Text(_anime.error!),
-                  trailing: _anime.busy
-                      ? TextButton(
-                          onPressed: _anime.cancelSetup,
-                          child: const Text('取消'),
-                        )
-                      : playback?.status.failed == true
-                      ? TextButton(
-                          onPressed: playback!.retry,
-                          child: const Text('重试'),
-                        )
-                      : null,
-                ),
                 if (_anime.busy)
                   LinearProgressIndicator(value: _anime.installer.progress),
               ],
@@ -228,7 +254,7 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
                   min: .1,
                   max: 2,
                 ),
-                SettingsSelectTile<int>(
+                _select<int>(
                   icon: Icons.aspect_ratio_rounded,
                   title: '处理分辨率',
                   value: effects.maxHeight,
@@ -275,15 +301,16 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
                           _dlss.saveEffects();
                         },
                 ),
-                ListTile(
-                  title: Text(_dlss.error ?? _dlss.status),
-                  trailing: _dlss.busy
-                      ? TextButton(
-                          onPressed: _dlss.cancelSetup,
-                          child: const Text('取消'),
-                        )
-                      : null,
-                ),
+                if ((_dlss.error ?? _dlss.status).isNotEmpty || _dlss.busy)
+                  ListTile(
+                    title: Text(_dlss.error ?? _dlss.status),
+                    trailing: _dlss.busy
+                        ? TextButton(
+                            onPressed: _dlss.cancelSetup,
+                            child: const Text('取消'),
+                          )
+                        : null,
+                  ),
               ],
             ),
             OutlinedButton(

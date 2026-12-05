@@ -11,6 +11,7 @@ class PlaybackProgress {
     required Duration start,
     this.bgmId,
     this.cover,
+    this.bgmEpisodeSort,
   }) : request = request.copyWith(),
        _pendingStart = start;
 
@@ -19,6 +20,8 @@ class PlaybackProgress {
   final String videoKey;
   final int? bgmId;
   final String? cover;
+
+  final int? bgmEpisodeSort;
   Duration _pendingStart;
   ({Duration position, Duration duration, bool rememberPosition})? _lastSave;
   Future<void>? _saving;
@@ -52,7 +55,13 @@ class PlaybackProgress {
     }
     final saving = Future.wait([
       if (rememberPosition && videoKey.isNotEmpty)
-        history.saveProgress(videoKey, position, duration: timeline.duration),
+        history.saveProgress(
+          videoKey,
+          position,
+          duration: timeline.duration,
+          bgmId: bgmId,
+          episodeNumber: bgmEpisodeSort,
+        ),
       if (request.source != '_local')
         history.saveHistory(
           request: request,
@@ -62,6 +71,7 @@ class PlaybackProgress {
           durationMs: timeline.duration.inMilliseconds,
           bgmId: bgmId,
           cover: cover,
+          bgmEpisodeSort: bgmEpisodeSort,
         ),
     ]).then<void>((_) {});
     _lastSave = snapshot;

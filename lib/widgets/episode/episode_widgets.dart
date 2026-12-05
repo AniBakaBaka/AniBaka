@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import 'package:baka/services/playback/history_repository.dart';
 import 'package:baka/models/playback_episode.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/reg_utils.dart';
@@ -11,6 +10,7 @@ final _reEpisodeNoise = RegExp(r'[\d第集话章回]');
 /// 选集网格中的单集卡片。
 class EpisodeItem extends StatelessWidget {
   final int index;
+  final int? number;
   final String rawTitle;
   final bool isSelected;
   final bool isWatched;
@@ -18,11 +18,13 @@ class EpisodeItem extends StatelessWidget {
   final bool isQueued;
   final bool isDownloadSelected;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final Color? textColor;
 
   const EpisodeItem({
     required this.index,
     required this.rawTitle,
+    this.number,
     super.key,
     this.isSelected = false,
     this.isWatched = false,
@@ -30,6 +32,7 @@ class EpisodeItem extends StatelessWidget {
     this.isQueued = false,
     this.isDownloadSelected = false,
     this.onTap,
+    this.onLongPress,
     this.textColor,
   });
 
@@ -57,6 +60,7 @@ class EpisodeItem extends StatelessWidget {
       borderRadius: BorderRadius.circular(8),
       child: InkWell(
         onTap: (isDownloadMode && isQueued) ? null : onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(8),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -67,7 +71,7 @@ class EpisodeItem extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    (index + 1).toString().padLeft(2, '0'),
+                    (number ?? index + 1).toString().padLeft(2, '0'),
                     style: TextStyle(
                       color: foreground,
                       fontSize: title.isEmpty ? 15 : 12,
@@ -84,6 +88,13 @@ class EpisodeItem extends StatelessWidget {
                           : Icons.play_arrow_rounded,
                       size: 13,
                       color: foreground,
+                    ),
+                  ] else if (isWatched) ...[
+                    const SizedBox(width: 3),
+                    Icon(
+                      Icons.done_rounded,
+                      size: 12,
+                      color: base.withValues(alpha: 0.45),
                     ),
                   ],
                 ],
@@ -176,7 +187,10 @@ Widget buildWindowsEpisodeList({
   required List<PlaybackEpisode> videoList,
   required bool ascending,
   required int currPlayIndex,
-  required Function(int) onEpisodeChanged,
+  required bool Function(int) isWatched,
+  required int? Function(int) numberAt,
+  required ValueChanged<int> onEpisodeChanged,
+  ValueChanged<int>? onMark,
 }) {
   return SliverMainAxisGroup(
     slivers: [
@@ -214,6 +228,9 @@ Widget buildWindowsEpisodeList({
             index: index,
             rawTitle: videoList[index].title,
             isSelected: index == currPlayIndex,
+            number: numberAt(index),
+            isWatched: isWatched(index),
+            onLongPress: onMark == null ? null : () => onMark(index),
             onTap: () => onEpisodeChanged(index),
           );
         },
@@ -228,8 +245,10 @@ Widget buildHorizontalEpisodeList({
   required List<PlaybackEpisode> videoList,
   required bool ascending,
   required int currPlayIndex,
-  required String videoId,
-  required Function(int) onEpisodeChanged,
+  required bool Function(int) isWatched,
+  required int? Function(int) numberAt,
+  required ValueChanged<int> onEpisodeChanged,
+  ValueChanged<int>? onMark,
 }) {
   return SizedBox(
     height: 52,
@@ -245,7 +264,9 @@ Widget buildHorizontalEpisodeList({
             index: index,
             rawTitle: videoList[index].title,
             isSelected: index == currPlayIndex,
-            isWatched: HistoryRepository.isEpisodeWatched(videoId, index),
+            number: numberAt(index),
+            isWatched: isWatched(index),
+            onLongPress: onMark == null ? null : () => onMark(index),
             onTap: () => onEpisodeChanged(index),
           ),
         );

@@ -33,7 +33,6 @@ class BangumiSession {
   static const _localSnapshotKey = 'bangumi_local_sync_snapshot';
   static const _localPendingPushKey = 'bangumi_local_sync_pending_push';
   static const _localLastSyncKey = 'bangumi_local_last_sync_at';
-  static const _autoProgressKey = 'bangumi_auto_episode_progress';
   static const _autoMarkEpisodeKey = 'bangumi_auto_mark_episode';
   static const _quickMarkGridKey = 'bangumi_quick_mark_grid';
 
@@ -54,10 +53,18 @@ class BangumiSession {
     await preferences.setBool(_quickMarkGridKey, value);
   }
 
-  String get snapshotKey => isLocalMode ? _localSnapshotKey : _snapshotKey;
+  String _scopedKey(String base) {
+    final owner = account?.username ?? '';
+    final key = '$base:$owner';
+    return isLocalMode ? key : '$key:site:${accountSession.user.value.id}';
+  }
+
+  String get snapshotKey =>
+      _scopedKey(isLocalMode ? _localSnapshotKey : _snapshotKey);
   String get pendingPushKey =>
-      isLocalMode ? _localPendingPushKey : _pendingPushKey;
-  String get lastSyncKey => isLocalMode ? _localLastSyncKey : _lastSyncKey;
+      _scopedKey(isLocalMode ? _localPendingPushKey : _pendingPushKey);
+  String get lastSyncKey =>
+      _scopedKey(isLocalMode ? _localLastSyncKey : _lastSyncKey);
 
   bool get isConnected => (preferences.getString(_tokenKey) ?? '').isNotEmpty;
 
@@ -174,7 +181,6 @@ class BangumiSession {
       preferences.remove(_localSnapshotKey),
       preferences.remove(_localPendingPushKey),
       preferences.remove(_localLastSyncKey),
-      preferences.remove(_autoProgressKey),
     ]);
   }
 
@@ -205,60 +211,79 @@ class BangumiSession {
   }
 
   /// 直接写入 Bangumi 收藏状态；Access Token 只保存在本机。
-  Future<void> updateCollection(AnimeCollection collection) async {
-    final revision = generation;
-    final token = await accessToken();
-    ensureCurrent(revision);
-    await api.putCollection(token, collection);
-    ensureCurrent(revision);
-  }
-
-  Future<void> updateEpisodeProgress(int subjectId, int watched) async {
-    final revision = generation;
-    final token = await accessToken();
-    ensureCurrent(revision);
-    await api.putEpisodeProgress(token, subjectId, watched);
-    ensureCurrent(revision);
-  }
-
-  /// 播放完成后把集数推进到 Bangumi。相同或更早集数不会重复请求。
-  Future<void> markEpisodeWatched({
-    required int subjectId,
-    required int watched,
-    AnimeCollection? metadata,
+  /// [statusOnly] 只提交状态，不动打分、标签、私密与评语。
+  Future<void> updateCollection(
+    AnimeCollection collection, {
+    bool statusOnly = false,
   }) async {
     final revision = generation;
-    if (watched <= 0) return;
-    final progress = _loadAutoProgress();
-    if ((progress['$subjectId'] ?? 0) >= watched) return;
-
     final token = await accessToken();
     ensureCurrent(revision);
-    final current = await api.getCollection(token, subjectId);
+    await api.putCollection(token, collection, statusOnly: statusOnly);
     ensureCurrent(revision);
-    if (current != null && (current.epWatched ?? 0) >= watched) {
-      progress['$subjectId'] = (current.epWatched ?? 0);
-      await preferences.setString(_autoProgressKey, jsonEncode(progress));
-      return;
-    }
-    if (current == null || current.status == CollectionStatus.wish.value) {
-      await api.putCollection(
+  }
+
+  final _episodeWrites = <(int, int, num), Future<bool>>{};
+  final _confirmedEpisodes = <(int, int, num)>{};
+
+  Future<bool> setEpisodeWatched({
+    required int subjectId,
+    required num episodeNumber,
+    required bool watched,
+    bool automatic = false,
+  }) {
+    final key = (generation, subjectId, episodeNumber);
+    final previous = _episodeWrites[key];
+    Future<bool> send() async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {
+          /* A later choice can still succeed. */
+        }
+      }
+      ensureCurrent(key.$1);
+      if (automatic && _confirmedEpisodes.contains(key)) return true;
+      final token = await accessToken();
+      ensureCurrent(key.$1);
+      if (automatic) {
+        final current = await api.getCollection(token, subjectId);
+        ensureCurrent(key.$1);
+        if (current == null || current.status == CollectionStatus.wish.value) {
+          await api.putCollection(
+            token,
+            AnimeCollection(
+              bgmId: subjectId,
+              status: CollectionStatus.doing.value,
+            ),
+            statusOnly: true,
+          );
+          ensureCurrent(key.$1);
+        }
+      }
+      final saved = await api.setEpisodeWatched(
         token,
-        AnimeCollection(
-          bgmId: subjectId,
-          status: CollectionStatus.doing.value,
-          epWatched: watched,
-          postTitle: metadata?.postTitle,
-          postCover: metadata?.postCover,
-          bgmImage: metadata?.bgmImage,
-          bgmTitle: metadata?.bgmTitle,
-        ),
+        subjectId,
+        episodeNumber,
+        watched: watched,
       );
+      ensureCurrent(key.$1);
+      if (saved && watched) {
+        _confirmedEpisodes.add(key);
+        if (_confirmedEpisodes.length > 600) {
+          _confirmedEpisodes.remove(_confirmedEpisodes.first);
+        }
+      } else {
+        _confirmedEpisodes.remove(key);
+      }
+      return saved;
     }
-    await api.putEpisodeProgress(token, subjectId, watched);
-    ensureCurrent(revision);
-    progress['$subjectId'] = watched;
-    await preferences.setString(_autoProgressKey, jsonEncode(progress));
+
+    late final Future<bool> result;
+    result = send().whenComplete(() {
+      if (identical(_episodeWrites[key], result)) _episodeWrites.remove(key);
+    });
+    return _episodeWrites[key] = result;
   }
 
   Future<String> accessToken() {
@@ -328,22 +353,13 @@ class BangumiSession {
     }
   }
 
-  Set<int> loadPendingPush() {
-    final value = preferences.getString(pendingPushKey);
+  Set<int> loadPendingPush() =>
+      _decodeIntList(preferences.getString(pendingPushKey));
+
+  static Set<int> _decodeIntList(String? value) {
     if (value == null || value.isEmpty) return {};
     try {
       return (jsonDecode(value) as List).map(toInt).whereType<int>().toSet();
-    } catch (_) {
-      return {};
-    }
-  }
-
-  Map<String, int> _loadAutoProgress() {
-    final value = preferences.getString(_autoProgressKey);
-    if (value == null || value.isEmpty) return {};
-    try {
-      final json = jsonDecode(value) as Map<String, dynamic>;
-      return json.map((key, value) => MapEntry(key, toInt(value) ?? 0));
     } catch (_) {
       return {};
     }

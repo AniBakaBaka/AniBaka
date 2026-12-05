@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/playback_request.dart';
@@ -40,6 +43,8 @@ class _LibraryPageState extends State<LibraryPage> {
   int _collectionPage = 0;
   bool _hasMoreCollection = false;
   final ScrollController _scrollController = ScrollController();
+  Timer? _collectionRefreshTimer;
+  bool _collectionStale = false;
 
   bool get _isLoggedIn =>
       Instances.sp.getString('usertoken')?.isNotEmpty == true;
@@ -48,14 +53,36 @@ class _LibraryPageState extends State<LibraryPage> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    collections.revision.addListener(_onCollectionChanged);
     _loadTab();
   }
 
   @override
   void dispose() {
+    collections.revision.removeListener(_onCollectionChanged);
+    _collectionRefreshTimer?.cancel();
+    _scrollController.removeListener(_onScroll);
     _collections.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _onCollectionChanged() {
+    _collectionStale = true;
+    if (_selectedIndex != 1) return;
+    _collectionRefreshTimer?.cancel();
+    _collectionRefreshTimer = Timer(const Duration(milliseconds: 200), () {
+      if (_selectedIndex == 1) {
+        _refreshCollectionView(throughPage: _collectionPage);
+      }
+    });
+  }
+
+  void _refreshCollectionView({int throughPage = 1}) {
+    _collectionRefreshTimer?.cancel();
+    _collectionStale = false;
+    _fetchStats();
+    _fetchCollectionData(throughPage: throughPage);
   }
 
   void _onScroll() {
@@ -63,13 +90,28 @@ class _LibraryPageState extends State<LibraryPage> {
       return;
     }
     if (_scrollController.position.extentAfter <= 200) {
-      _fetchCollectionData(reset: false);
+      _fetchCollectionData(firstPage: _collectionPage + 1);
     }
   }
 
   void _loadTab() {
     if (_selectedIndex == 1) {
-      if (_collectionPage == 0 && !_isCollectionLoading) _fetchCollectionData();
+      if (_collectionStale) {
+        _refreshCollectionView(throughPage: _collectionPage);
+        return;
+      }
+      if (_collectionPage == 0 && !_isCollectionLoading) {
+        if (_collectionStatusFilter == null && _collections.length == 0) {
+          final cached = collections.cachedCloudCollections.take(20).toList();
+          if (cached.isNotEmpty) {
+            _collections.addPage(cached, reset: true);
+            HistoryRepository.prefetchWatchedCounts(
+              cached.map((item) => item.bgmId).whereType<int>(),
+            );
+          }
+        }
+        _fetchCollectionData();
+      }
       if (_stats == null) _fetchStats();
       return;
     }
@@ -93,24 +135,44 @@ class _LibraryPageState extends State<LibraryPage> {
     }
   }
 
-  Future<void> _fetchCollectionData({bool reset = true}) async {
-    if (!reset && _isCollectionLoading) return;
-    final generation = reset ? ++_collectionGeneration : _collectionGeneration;
-    final page = reset ? 1 : _collectionPage + 1;
+  Future<void> _fetchCollectionData({
+    int firstPage = 1,
+    int? throughPage,
+  }) async {
+    if (firstPage > 1 && _isCollectionLoading) return;
+    final generation = ++_collectionGeneration;
+    final items = <AnimeCollection>[];
+    final previousCount = firstPage == 1 ? 0 : _collections.length;
+    final status = _collectionStatusFilter;
+    var page = firstPage;
     setState(() => _isCollectionLoading = true);
     try {
-      final response = await collections.getList(
-        page: page,
-        pageSize: 20,
-        status: _collectionStatusFilter,
-      );
-      if (!mounted || generation != _collectionGeneration) return;
-      _collections.addPage(response.list, reset: reset);
-      _collectionPage = page;
-      _hasMoreCollection =
-          response.list.isNotEmpty && _collections.length < response.total;
-    } catch (e) {
-      Log.w('Library', '获取收藏列表失败: $e');
+      while (true) {
+        final response = await collections.getList(
+          page: page,
+          pageSize: 20,
+          status: status,
+        );
+        if (!mounted || generation != _collectionGeneration) return;
+        HistoryRepository.prefetchWatchedCounts(
+          response.list.map((item) => item.bgmId).whereType<int>(),
+        );
+        items.addAll(response.list);
+        final hasMore =
+            response.list.isNotEmpty &&
+            previousCount + items.length < response.total;
+        if (!hasMore || page >= (throughPage ?? firstPage)) {
+          setState(() {
+            _collections.addPage(items, reset: firstPage == 1);
+            _collectionPage = page;
+            _hasMoreCollection = hasMore;
+          });
+          break;
+        }
+        page++;
+      }
+    } catch (error) {
+      Log.w('Library', '获取收藏列表失败: $error');
     } finally {
       if (mounted && generation == _collectionGeneration) {
         setState(() => _isCollectionLoading = false);
@@ -184,9 +246,9 @@ class _LibraryPageState extends State<LibraryPage> {
               if (_selectedIndex == 1)
                 IconButton(
                   icon: const Icon(Icons.refresh_rounded),
-                  onPressed: () {
-                    _fetchCollectionData();
-                    _fetchStats();
+                  onPressed: () async {
+                    await collections.refreshFromBangumi();
+                    if (mounted) _refreshCollectionView();
                   },
                   tooltip: '刷新',
                 ),
@@ -217,6 +279,47 @@ class _LibraryPageState extends State<LibraryPage> {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: _buildStatusFilterChips(),
+              ),
+            ),
+          if (_selectedIndex == 1)
+            SliverToBoxAdapter(
+              child: ValueListenableBuilder<bool>(
+                valueListenable: collections.servingCache,
+                builder: (context, offline, _) {
+                  if (!offline) return const SizedBox.shrink();
+                  final theme = Theme.of(context);
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.cloud_off_rounded,
+                            size: 16,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'AniBaka 服务器暂时连不上，显示的是本地缓存',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
           _selectedIndex == 0
@@ -410,14 +513,14 @@ class _LibraryPageState extends State<LibraryPage> {
           itemCount: group.records.length,
           itemBuilder: (context, index) {
             final record = group.records[index];
-            final episode = toInt(record['index']);
+            final episode = _historyEpisodeNumber(record);
             final info = resolveProgressInfo(record);
             final detail = [
               if (info.positionText.isNotEmpty) info.positionText,
               if (info.watchTimeText.isNotEmpty) info.watchTimeText,
             ].join(' · ');
             return ListTile(
-              title: Text(episode == null ? '播放记录' : '第${episode + 1}集'),
+              title: Text(episode == null ? '播放记录' : '第$episode集'),
               subtitle: detail.isEmpty ? null : Text(detail),
               onTap: () => Navigator.pop(context, record),
             );
@@ -466,8 +569,13 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 }
 
+int? _historyEpisodeNumber(HistoryRecord record) {
+  final index = toInt(record['index']);
+  return toInt(record['episodeNumber']) ?? (index == null ? null : index + 1);
+}
+
 class _HistoryCard extends StatelessWidget {
-  final Map data;
+  final HistoryRecord data;
   final VoidCallback onTap;
 
   final int episodeCount;
@@ -485,7 +593,7 @@ class _HistoryCard extends StatelessWidget {
     final progressInfo = resolveProgressInfo(data);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final episodeIndex = int.tryParse(data['index']?.toString() ?? '');
+    final episode = _historyEpisodeNumber(data);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -493,7 +601,7 @@ class _HistoryCard extends StatelessWidget {
         Stack(
           children: [
             PostCard(data, onTap: onTap),
-            if (episodeIndex != null)
+            if (episode != null)
               Positioned(
                 top: 8,
                 right: 8,
@@ -507,7 +615,7 @@ class _HistoryCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
-                    '看到第${episodeIndex + 1}集',
+                    '看到第$episode集',
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 10,
@@ -583,12 +691,22 @@ class _CollectionCard extends StatelessWidget {
   };
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: historyRepository.revision,
+    builder: (context, _, _) => _buildCard(context),
+  );
+
+  Widget _buildCard(BuildContext context) {
     final statusColor = _statusColors[collection.status] ?? Colors.grey;
     final statusText =
         CollectionStatus.fromValue(collection.status)?.label ?? '';
     final title = collection.displayTitle;
-    final hasEp = collection.epWatched != null && collection.epWatched! > 0;
+    final bgmId = collection.bgmId;
+    final localWatched = bgmId == null
+        ? 0
+        : HistoryRepository.watchedCountForBgm(bgmId);
+    final epWatched = math.max(collection.epWatched ?? 0, localWatched);
+    final hasEp = epWatched > 0;
     final hasTotal = collection.epTotal != null && collection.epTotal! > 0;
 
     final mapData = {
@@ -598,13 +716,13 @@ class _CollectionCard extends StatelessWidget {
     };
 
     String? remainingText;
-    if (hasTotal && hasEp && collection.epTotal! >= collection.epWatched!) {
-      final remain = collection.epTotal! - collection.epWatched!;
+    if (hasTotal && hasEp && collection.epTotal! >= epWatched) {
+      final remain = collection.epTotal! - epWatched;
       remainingText = remain > 0 ? '剩 $remain 集' : '已看完';
     } else if (hasTotal) {
       remainingText = '全 ${collection.epTotal} 集';
     } else if (hasEp) {
-      remainingText = '已看 ${collection.epWatched} 集';
+      remainingText = '已看 $epWatched 集';
     }
 
     return Stack(

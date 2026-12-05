@@ -1,6 +1,5 @@
 import 'package:baka/api/bangumi_account_api.dart';
 import 'dart:convert';
-import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/collection/collection_repository.dart';
@@ -67,12 +66,16 @@ class BangumiSyncService {
     var user = session.account;
     if (user == null) {
       user = await session.api.getMe(token);
+      checkAccount();
       await session.preferences.setString(
         BangumiSession.accountKey,
         jsonEncode(user.toJson()),
       );
     }
+    await collections.syncPending();
+    checkAccount();
     final remote = await session.api.getAnimeCollections(token, user.username);
+    checkAccount();
     onProgress?.call(
       collections.isLocalMode ? '正在读取本机追番记录…' : '正在读取 AniBaka 追番记录…',
     );
@@ -85,10 +88,16 @@ class BangumiSyncService {
     for (final item in local) {
       final id = item.bgmId;
       if (id == null || id <= 0) continue;
+      if (collections.isLocalMode &&
+          item.bgmSyncOwner != null &&
+          item.bgmSyncOwner != user.username) {
+        continue;
+      }
       items[id] = (remote: items[id]?.remote, local: item);
     }
     final ids = items.keys.toList()..sort();
     final imports = <AnimeCollection>[];
+    var importedToServer = false;
     final snapshots = session.loadSnapshots();
     final pendingPush = session.loadPendingPush();
     var imported = 0;
@@ -102,6 +111,10 @@ class BangumiSyncService {
     for (var index = 0; index < ids.length; index++) {
       checkAccount();
       final id = ids[index];
+      if (collections.hasPendingSync(id)) {
+        failed++;
+        continue;
+      }
       final pair = items[id]!;
       final remoteItem = pair.remote;
       final localItem = pair.local;
@@ -124,6 +137,11 @@ class BangumiSyncService {
       }
 
       if (remoteFingerprint == localFingerprint && remoteFingerprint != null) {
+        if (collections.isLocalMode &&
+            localItem != null &&
+            localItem.bgmSyncOwner != user.username) {
+          imports.add(localItem);
+        }
         snapshots['$id'] = remoteFingerprint;
         pendingPush.remove(id);
         unchanged++;
@@ -141,7 +159,9 @@ class BangumiSyncService {
         if (remoteItem == null || (localItem != null && preferLocal)) {
           if (localItem == null) continue;
           await session.api.putCollection(token, localItem);
-          if (localItem.epWatched != null) {
+          checkAccount();
+          if (localItem.epWatched != null &&
+              localItem.epWatched != remoteItem?.epWatched) {
             await session.api.putEpisodeProgress(
               token,
               id,
@@ -149,6 +169,8 @@ class BangumiSyncService {
             );
           }
           snapshots['$id'] = localFingerprint!;
+          checkAccount();
+          await collections.markSynced(id);
           pendingPush.remove(id);
           exported++;
         } else {
@@ -160,7 +182,8 @@ class BangumiSyncService {
           if (collections.isLocalMode) {
             imports.add(collection);
           } else {
-            await AniBakaApi.saveCollection(collection);
+            await collections.importRemote([collection], notify: false);
+            importedToServer = true;
           }
           snapshots['$id'] = remoteFingerprint!;
           pendingPush.remove(id);
@@ -174,14 +197,16 @@ class BangumiSyncService {
     }
 
     checkAccount();
-    if (imports.isNotEmpty) await collections.storeAll(imports);
+    if (imports.isNotEmpty) await collections.importRemote(imports);
+    checkAccount();
+    if (importedToServer) collections.notifyChanged();
+    final snapshotKey = session.snapshotKey;
+    final pendingKey = session.pendingPushKey;
+    final lastSyncKey = session.lastSyncKey;
+    await session.preferences.setString(snapshotKey, jsonEncode(snapshots));
     await session.preferences.setString(
-      session.snapshotKey,
-      jsonEncode(snapshots),
-    );
-    await session.preferences.setString(
-      session.pendingPushKey,
-      jsonEncode(pendingPush.toList()..sort()),
+      pendingKey,
+      jsonEncode(pendingPush.toList()),
     );
     if (failed > 0 &&
         imported == 0 &&
@@ -193,7 +218,7 @@ class BangumiSyncService {
     }
     final syncedAt = DateTime.now().toUtc();
     await session.preferences.setString(
-      session.lastSyncKey,
+      lastSyncKey,
       syncedAt.toIso8601String(),
     );
     return BangumiSyncReport(
