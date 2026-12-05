@@ -175,10 +175,13 @@ void main() {
   test(
     'missing episode and empty lines cannot fall back to episode zero',
     () async {
-      repository.data = catalog([
-        [],
-        ['valid'],
-      ]);
+      repository.data = PlaybackRequest(
+        source: 'test',
+        episodes: const [
+          PlaybackEpisode(title: 'EP9', lines: []),
+          PlaybackEpisode(title: 'EP7', lines: ['valid']),
+        ],
+      );
       final controller = _Controller();
       addTearDown(controller.dispose);
       final missing = await controller.ensureCandidatePlayable(
@@ -194,6 +197,21 @@ void main() {
       expect(missing.isReady, isFalse);
       expect(empty.isReady, isFalse);
       expect(controller.calls, isEmpty);
+      controller.targetEpisodeNumber = 7;
+      final reordered = await controller.ensureCandidatePlayable(
+        result(),
+        episodeIndex: 0,
+        preferredLine: 1,
+      );
+      expect(reordered.data?.episodeIndex, 1);
+      expect(reordered.data?.prefetched?.episodeId, 'valid');
+      controller.targetEpisodeNumber = 8;
+      final absent = await controller.ensureCandidatePlayable(
+        result(),
+        episodeIndex: 1,
+        preferredLine: 1,
+      );
+      expect(absent.isReady, isFalse);
     },
   );
 

@@ -108,7 +108,7 @@ Future<void> showPlayerSettingsPanel(BuildContext context, Widget child) {
           ? (screenWidth * (screenWidth < 600 ? 0.88 : 0.38))
                 .clamp(280.0, 340.0)
                 .clamp(0.0, screenWidth)
-          : (screenWidth * 0.55).clamp(400.0, 560.0);
+          : (screenWidth * 0.4).clamp(340.0, 440.0).clamp(0.0, screenWidth);
       final dialog = SafeArea(
         bottom: false,
         child: Dialog(
@@ -511,8 +511,8 @@ class PanelSliderTile extends StatelessWidget {
   final String valueLabel;
   final double min;
   final double max;
-  final int divisions;
-  final ValueChanged<double> onChanged;
+  final int? divisions;
+  final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeEnd;
 
   const PanelSliderTile({
@@ -521,8 +521,8 @@ class PanelSliderTile extends StatelessWidget {
     required this.valueLabel,
     required this.min,
     required this.max,
-    required this.divisions,
     required this.onChanged,
+    this.divisions,
     this.onChangeEnd,
     super.key,
   });
@@ -595,16 +595,16 @@ class PanelSliderTile extends StatelessWidget {
 }
 
 /// 面板里的下拉选择行，窄屏和长选项也能保持在面板内。
-class PanelSelectTile extends StatelessWidget {
+class PanelSelectTile<T> extends StatelessWidget {
   final String title;
-  final String value;
-  final Map<String, String> options;
-  final ValueChanged<String> onChanged;
+  final T value;
+  final Map<T, String> options;
+  final ValueChanged<T>? onChanged;
   const PanelSelectTile({
     required this.title,
     required this.value,
     required this.options,
-    required this.onChanged,
+    this.onChanged,
     super.key,
   });
 
@@ -636,7 +636,7 @@ class PanelSelectTile extends StatelessWidget {
               shape: const StadiumBorder(),
             ),
             child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
+              child: DropdownButton<T>(
                 value: value,
                 isExpanded: true,
                 dropdownColor: const Color(0xFF202833),
@@ -652,7 +652,7 @@ class PanelSelectTile extends StatelessWidget {
                 ),
                 items: [
                   for (final option in options.entries)
-                    DropdownMenuItem(
+                    DropdownMenuItem<T>(
                       value: option.key,
                       child: Text(
                         option.value,
@@ -661,9 +661,11 @@ class PanelSelectTile extends StatelessWidget {
                       ),
                     ),
                 ],
-                onChanged: (next) {
-                  if (next != null) onChanged(next);
-                },
+                onChanged: onChanged == null
+                    ? null
+                    : (next) {
+                        if (next != null) onChanged!(next);
+                      },
               ),
             ),
           ),
@@ -673,15 +675,50 @@ class PanelSelectTile extends StatelessWidget {
   );
 }
 
+/// 面板内的单选项行：点下去立刻生效，右侧标记当前值。
+class PanelOptionTile extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const PanelOptionTile({
+    required this.title,
+    required this.selected,
+    required this.onTap,
+    this.subtitle,
+    super.key,
+  });
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    selected: selected,
+    inMutuallyExclusiveGroup: true,
+    child: ListTile(
+      selected: selected,
+      dense: isCompactPlayerPanel(context),
+      minTileHeight: 44,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Text(title),
+      subtitle: subtitle == null ? null : Text(subtitle!),
+      trailing: Icon(
+        selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+      ),
+      onTap: onTap,
+    ),
+  );
+}
+
 class PanelSwitchTile extends StatelessWidget {
   final String title;
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
   final String? subtitle;
   const PanelSwitchTile({
     required this.title,
     required this.value,
-    required this.onChanged,
+    this.onChanged,
     this.subtitle,
     super.key,
   });
@@ -690,7 +727,7 @@ class PanelSwitchTile extends StatelessWidget {
   Widget build(BuildContext context) => MergeSemantics(
     child: InkWell(
       borderRadius: BorderRadius.circular(20),
-      onTap: () => onChanged(!value),
+      onTap: onChanged == null ? null : () => onChanged!(!value),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 44),
         child: Padding(

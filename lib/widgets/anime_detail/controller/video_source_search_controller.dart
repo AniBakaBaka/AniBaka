@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:baka/api/post.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/models/playback_request.dart';
+import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/services/matching/match_memory_service.dart';
 import 'package:baka/services/matching/media_readiness.dart';
 import 'package:baka/services/matching/probe_scheduler.dart';
@@ -156,7 +157,8 @@ class VideoSourceSearchController extends ChangeNotifier {
   /// Bounded LRU of loaded catalogs; also shares in-flight loads.
   final _catalogs = RequestCache<String, PlaybackRequest>(limit: 32);
   final _probes = <String, SourceProbeState>{};
-  (int, int)? _probeSelection;
+  int? targetEpisodeNumber;
+  (int, int, int?)? _probeSelection;
   Object? _groupsKey;
   List<SourceProbeState> _ranked = const [];
   List<DirectSourceGroup>? _groups;
@@ -667,7 +669,13 @@ class VideoSourceSearchController extends ChangeNotifier {
     String? currentSource,
   }) {
     if (_disposed) return const [];
-    final key = (episodeIndex, preferredLine, _results.length, currentSource);
+    final key = (
+      episodeIndex,
+      preferredLine,
+      targetEpisodeNumber,
+      _results.length,
+      currentSource,
+    );
     if (_groupsKey != key) {
       _ranked =
           [
@@ -736,14 +744,15 @@ class VideoSourceSearchController extends ChangeNotifier {
 
   /// Probes belong to one selection; changing it cancels the unfinished ones.
   SourceProbeState _probeFor(SourceSearchResult item, int episode, int line) {
-    if (_probeSelection != (episode, line)) {
+    final selection = (episode, line, targetEpisodeNumber);
+    if (_probeSelection != selection) {
       for (final probe in _probes.values) {
         if (probe.future != null && probe.data == null) {
           _catalogs.remove(probe.item.key);
         }
       }
       _resetProbes();
-      _probeSelection = (episode, line);
+      _probeSelection = selection;
     }
     return _probes.putIfAbsent(
       item.key,
@@ -790,7 +799,14 @@ class VideoSourceSearchController extends ChangeNotifier {
   Future<void> _resolveMedia(SourceProbeState probe, bool raceMode) async {
     final catalog = await resolveVideoData(probe.item);
     SourceOperation.check();
-    final ep = probe.episodeIndex;
+    var ep = probe.episodeIndex;
+    final number = targetEpisodeNumber;
+    if (number != null) {
+      final numbering = EpisodeNumbering(
+        catalog.episodes.map((episode) => episode.title),
+      );
+      if (numbering.isUsable) ep = numbering.indexOfNumber(number) ?? -1;
+    }
     if (ep < 0 || ep >= catalog.episodes.length) {
       throw StateError('未找到目标剧集');
     }

@@ -37,10 +37,23 @@ class AnimeDetailPlaceholder extends StatefulWidget {
   /// The episode playback starts from, when the card remembers one.
   final int? episodeIndex;
 
+  final VoidCallback? onPickEpisode;
+
+  /// 播放页的详情面板用：播放与相关推荐由播放页处理。
+  final VoidCallback? onSearchTap;
+  final ValueChanged<Map<String, dynamic>>? onRelatedTap;
+
+  /// 播放按钮上的字，默认「开始观看」。
+  final String searchLabel;
+
   const AnimeDetailPlaceholder({
     required this.data,
     this.heroTag,
     this.episodeIndex,
+    this.onPickEpisode,
+    this.onSearchTap,
+    this.onRelatedTap,
+    this.searchLabel = '开始观看',
     super.key,
   });
 
@@ -211,15 +224,16 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
       } else {
         final result = await collections.addOrUpdate(
           AnimeCollection(
-            postId: _validPostId,
+            postId: _validPostId ?? collection?.postId,
             bgmId: _subjectId,
             status: status.value,
-            nsfw: _detail.nsfw,
+            nsfw: _detail.nsfw || (collection?.nsfw ?? false),
             postTitle: widget.data['title'] as String? ?? '',
             postCover: _detail.coverUrl,
             bgmImage: _bgmInfo.imageUrl,
             bgmTitle: _detail.bgmTitle,
           ),
+          statusOnly: true,
         );
         if (!mounted || generation != _loadGeneration) return;
         _collectionRevision++;
@@ -262,7 +276,8 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
           Navigator.pop(ctx);
           if (generation == _loadGeneration) _updateCollectionStatus(status);
         },
-        onRemove: collection != null
+        // 只有本地收藏 + Bangumi 才删不掉；云端收藏可以取消。
+        onRemove: collection != null && !collections.isBangumiMode
             ? () {
                 Navigator.pop(ctx);
                 if (generation == _loadGeneration) {
@@ -394,6 +409,16 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
                               elevation: 0,
                               pinned: false,
                               foregroundColor: Colors.white,
+                              actions: [
+                                if (widget.onPickEpisode != null)
+                                  IconButton(
+                                    tooltip: '选集',
+                                    icon: const Icon(
+                                      Icons.video_library_outlined,
+                                    ),
+                                    onPressed: widget.onPickEpisode,
+                                  ),
+                              ],
                               title: Text(
                                 _detail.title,
                                 style: const TextStyle(
@@ -411,7 +436,9 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
                                   detail: _detail,
                                   collection: _collection,
                                   onCollectionTap: _handleCollectionTap,
-                                  onSearchTap: _startWatching,
+                                  onSearchTap:
+                                      widget.onSearchTap ?? _startWatching,
+                                  searchLabel: widget.searchLabel,
                                 ),
                               ),
                             ),
@@ -557,10 +584,12 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
         (_) => _wrapTabContent(
           AnimeDetailRelatedSection(
             subjectId: subjectId,
-            onAnimeTap: (data) => NavigationService.toPlayback(
-              context,
-              PlaybackRequest.fromMap(data),
-            ),
+            onAnimeTap:
+                widget.onRelatedTap ??
+                (data) => NavigationService.toPlayback(
+                  context,
+                  PlaybackRequest.fromMap(data),
+                ),
           ),
         ),
       ));

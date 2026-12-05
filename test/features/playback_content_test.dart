@@ -2,6 +2,8 @@ import '../support/app_dependencies.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:baka/core/app_storage.dart';
+import 'package:hive/hive.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/playback_episode.dart';
@@ -119,6 +121,101 @@ void main() {
       Instances.sp = await SharedPreferences.getInstance();
       configurePlaybackServices();
     });
+    test(
+      'history matches an episode by number after a source reorders its catalog',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('anibaka-resume');
+        Hive.init(dir.path);
+        await Hive.openBox<Map>(AppStorage.videoProgressBoxName);
+        await Hive.openBox<List>(AppStorage.playHistoryBoxName);
+        addTearDown(() async {
+          await Hive.close();
+          await dir.delete(recursive: true);
+        });
+        final original = PlaybackRequest(
+          source: 'adapter-a',
+          metadata: const {'bgmId': 42, 'id': 'a'},
+        );
+        await historyRepository.saveHistory(
+          request: original,
+          episodeIndex: 0,
+          urlIndex: 1,
+          positionMs: 60000,
+          durationMs: 1200000,
+          bgmEpisodeSort: 9,
+        );
+        final reordered = PlaybackRequest(
+          source: 'adapter-b',
+          metadata: const {'bgmId': 42, 'id': 'b'},
+          episodes: const [
+            PlaybackEpisode(title: 'EP7', lines: ['seven']),
+            PlaybackEpisode(title: 'EP9', lines: ['nine']),
+          ],
+        );
+        final content = PlaybackContent(
+          request: reordered,
+          sources: sourceRepository,
+          collections: collections,
+          history: historyRepository,
+        );
+        addTearDown(content.dispose);
+        Duration resumePosition() => historyRepository.getResumePosition(
+          videoKey: content.videoKey,
+          request: content.request,
+          bgmId: 42,
+          episodeNumber: content.currentBgmEpisodeSort,
+        );
+        expect(content.currPlayIndex, 1);
+        expect(resumePosition(), const Duration(minutes: 1));
+        content.applySelection((episodeIndex: 0, lineIndex: 1));
+        expect(resumePosition(), Duration.zero);
+        await historyRepository.saveHistory(
+          request: reordered,
+          episodeIndex: 0,
+          urlIndex: 1,
+          positionMs: 30000,
+          durationMs: 1200000,
+          bgmEpisodeSort: 7,
+        );
+        expect(
+          historyRepository.getHistoryList().map((r) => r['episodeNumber']),
+          [7, 9],
+        );
+      },
+    );
+
+    test(
+      'finished history advances in episode order and stops at the finale',
+      () {
+        for (final (last, expected) in [(7, 'nine'), (10, 'ten')]) {
+          final content = PlaybackContent(
+            request: PlaybackRequest.fromHistory({
+              'source': 'bgm',
+              'bgmId': 42,
+              'index': 6,
+              'episodeNumber': last,
+            }).copyWith(metadataUpdates: {'resumeNextEpisode': true}),
+            sources: sourceRepository,
+            collections: collections,
+            history: historyRepository,
+          );
+          addTearDown(content.dispose);
+          content.adoptPlaybackRequest(
+            PlaybackRequest(
+              source: 'test',
+              episodeIndex: 1,
+              episodes: const [
+                PlaybackEpisode(title: 'EP10', lines: ['ten']),
+                PlaybackEpisode(title: 'EP7', lines: ['seven']),
+                PlaybackEpisode(title: 'EP9', lines: ['nine']),
+              ],
+            ),
+          );
+          expect(content.currentEpisodeId, expected);
+        }
+      },
+    );
+
     test('leaving playback cancels danmaku without a network notice', () async {
       DanmakuController.clearCache();
       final client = _PendingDanmakuClient();

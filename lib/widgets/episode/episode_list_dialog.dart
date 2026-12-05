@@ -1,12 +1,15 @@
 import 'package:baka/core/app_logger.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/models/download_task.dart';
 import 'package:baka/models/bgm.dart';
+import 'package:baka/utils/json_values.dart';
 import 'package:baka/api/bgm.dart';
 import 'package:baka/services/download/download_manager.dart';
-import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/models/playback_episode.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 
@@ -18,26 +21,34 @@ Future<int?> showEpisodeListDialog({
   required BuildContext context,
   required List<PlaybackEpisode> videoList,
   required int currentIndex,
-  required String videoId,
+  required bool Function(int) isWatched,
   bool isFullScreen = false,
   Map<String, dynamic>? postDetail,
   Future<String?> Function(int episodeIndex)? urlResolver,
   bool startInDownloadMode = false,
   int? currentLineIndex,
+  int? bgmSubjectId,
+  List<Map<String, dynamic>> bgmEpisodes = const [],
+  String? coverUrl,
   List<String>? sourceNames,
   ValueChanged<int>? onLineChanged,
+  Future<bool> Function(int episodeIndex, bool watched)? onSetEpisodeWatched,
 }) {
   final panel = EpisodeListDialog(
     videoList: videoList,
     currentIndex: currentIndex,
-    videoId: videoId,
+    isWatched: isWatched,
     isFullScreen: isFullScreen,
     postDetail: postDetail,
     urlResolver: urlResolver,
     startInDownloadMode: startInDownloadMode,
     currentLineIndex: currentLineIndex,
+    bgmSubjectId: bgmSubjectId,
+    bgmEpisodes: bgmEpisodes,
+    coverUrl: coverUrl,
     sourceNames: sourceNames,
     onLineChanged: onLineChanged,
+    onSetEpisodeWatched: onSetEpisodeWatched,
   );
 
   if (isFullScreen) {
@@ -61,6 +72,11 @@ Future<int?> showEpisodeListDialog({
   return showModalBottomSheet<int>(
     context: context,
     isScrollControlled: true,
+    backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    clipBehavior: Clip.antiAlias,
     builder: (_) => panel,
   );
 }
@@ -68,29 +84,41 @@ Future<int?> showEpisodeListDialog({
 class EpisodeListDialog extends StatefulWidget {
   final List<PlaybackEpisode> videoList;
   final int currentIndex;
-  final String videoId;
+  final bool Function(int) isWatched;
   final bool isFullScreen;
   final Map<String, dynamic>? postDetail;
   final Future<String?> Function(int episodeIndex)? urlResolver;
   final bool startInDownloadMode;
   final int? currentLineIndex;
+  final int? bgmSubjectId;
+  final List<Map<String, dynamic>> bgmEpisodes;
+
+  /// 没有剧照时的封面图。
+  final String? coverUrl;
   final List<String>? sourceNames;
   final ValueChanged<int>? onLineChanged;
+
+  final Future<bool> Function(int episodeIndex, bool watched)?
+  onSetEpisodeWatched;
 
   bool get canDownload => postDetail != null && urlResolver != null;
 
   const EpisodeListDialog({
     required this.videoList,
     required this.currentIndex,
-    required this.videoId,
+    required this.isWatched,
     required this.isFullScreen,
     super.key,
     this.postDetail,
     this.urlResolver,
     this.startInDownloadMode = false,
     this.currentLineIndex,
+    this.bgmSubjectId,
+    this.bgmEpisodes = const [],
+    this.coverUrl,
     this.sourceNames,
     this.onLineChanged,
+    this.onSetEpisodeWatched,
   });
 
   @override
@@ -105,6 +133,11 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
   final Set<int> _selected = {};
 
   Set<int>? _queuedIndexes;
+  late final EpisodeNumbering _numbering = EpisodeNumbering(
+    widget.videoList.map((episode) => episode.title),
+  );
+
+  final Set<int> _marking = {};
   late final String _taskIdPrefix;
   List<int>? _visibleIndexes;
   late final List<int> _lineIndexes =
@@ -292,8 +325,10 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
       );
     }
 
-    return SizedBox(
-      height: MediaQuery.of(context).size.height * 0.68,
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.8,
+      ),
       child: SafeArea(
         top: false,
         child: Padding(
@@ -304,6 +339,21 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
     );
   }
 
+  /// 集号：Bangumi 与弹幕都按它记账，而不是源数组的下标。
+  int _episodeNumber(int index) => _numbering.numberAt(index) ?? index + 1;
+
+  Future<void> _toggleWatched(int index) async {
+    final setter = widget.onSetEpisodeWatched;
+    if (setter == null || !_marking.add(index)) return;
+    HapticFeedback.selectionClick();
+    try {
+      await setter(index, !widget.isWatched(index));
+    } finally {
+      _marking.remove(index);
+      if (mounted) setState(() {});
+    }
+  }
+
   Widget _buildBody(Color? textColor) {
     final showSearch =
         widget.videoList.length > _kSearchThreshold && !_downloadMode;
@@ -311,6 +361,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
     final count = visible?.length ?? widget.videoList.length;
 
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildHeader(textColor),
@@ -322,19 +373,29 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
           _buildSearchField(textColor),
           const SizedBox(height: 10),
         ],
-        Expanded(
-          child: GridView.builder(
-            padding: const EdgeInsets.only(bottom: 16),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              childAspectRatio: 1.5,
-              crossAxisSpacing: 8,
-              mainAxisSpacing: 8,
-            ),
-            itemCount: count,
-            itemBuilder: (_, i) {
-              final position = _sortAscending ? i : count - 1 - i;
-              return _buildItem(visible?[position] ?? position, textColor);
+        Flexible(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 宽屏用带剧照的卡片，手机上仍用原来的紧凑格子。
+              final cards = !_downloadMode && constraints.maxWidth >= 520;
+              return GridView.builder(
+                shrinkWrap: true,
+                padding: const EdgeInsets.only(bottom: 16),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: cards ? 4 : 3,
+                  childAspectRatio: cards ? 1.65 : 1.5,
+                  crossAxisSpacing: cards ? 10 : 8,
+                  mainAxisSpacing: cards ? 10 : 8,
+                ),
+                itemCount: count,
+                itemBuilder: (_, i) {
+                  final position = _sortAscending ? i : count - 1 - i;
+                  final index = visible?[position] ?? position;
+                  return cards
+                      ? _buildCardItem(index, textColor)
+                      : _buildItem(index, textColor);
+                },
+              );
             },
           ),
         ),
@@ -374,7 +435,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
         ),
         const SizedBox(width: 8),
         Text(
-          '${widget.currentIndex + 1} / ${widget.videoList.length}',
+          '${_episodeNumber(widget.currentIndex)} / ${widget.videoList.length}',
           style: TextStyle(fontSize: 12, color: muted),
         ),
         const Spacer(),
@@ -504,6 +565,31 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
     );
   }
 
+  Widget _buildCardItem(int index, Color? textColor) {
+    final theme = Theme.of(context);
+    final bgmId = widget.bgmSubjectId;
+    final number = _numbering.numberAt(index);
+    final detail = findBgmEpisode(widget.bgmEpisodes, number);
+    final name = trimmed(detail?['name_cn']) ?? trimmed(detail?['name']);
+    return _EpisodeCard(
+      title: number != null && name != null
+          ? '${number.toString().padLeft(2, '0')}  $name'
+          : trimmed(widget.videoList[index].title) ?? '未命名分集',
+      selected: index == widget.currentIndex,
+      watched: widget.isWatched(index),
+      still: bgmId != null && bgmId > 0 && number != null
+          ? AniBakaApi.getEpisodeStills(bgmId: bgmId, episode: number)
+          : null,
+      cover: widget.coverUrl,
+      base: textColor ?? theme.colorScheme.onSurface,
+      accent: theme.colorScheme.primary,
+      onTap: () => Navigator.pop(context, index),
+      onLongPress: widget.onSetEpisodeWatched == null
+          ? null
+          : () => _toggleWatched(index),
+    );
+  }
+
   Widget _buildItem(int index, Color? textColor) {
     final rawTitle = widget.videoList[index].title;
 
@@ -535,9 +621,147 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
       index: index,
       rawTitle: rawTitle,
       isSelected: index == widget.currentIndex,
-      isWatched: HistoryRepository.isEpisodeWatched(widget.videoId, index),
+      number: _numbering.numberAt(index),
+      isWatched: widget.isWatched(index),
       textColor: textColor,
       onTap: () => Navigator.pop(context, index),
+      onLongPress: widget.onSetEpisodeWatched == null
+          ? null
+          : () => _toggleWatched(index),
+    );
+  }
+}
+
+class _EpisodeCard extends StatelessWidget {
+  const _EpisodeCard({
+    required this.title,
+    required this.selected,
+    required this.watched,
+    required this.still,
+    required this.cover,
+    required this.base,
+    required this.accent,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  final String title;
+  final bool selected;
+  final bool watched;
+  final Future<Map<String, dynamic>?>? still;
+  final String? cover;
+  final Color base;
+  final Color accent;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  Widget _buildStill() {
+    final placeholder = Container(
+      color: base.withValues(alpha: 0.08),
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.movie_outlined,
+        size: 20,
+        color: base.withValues(alpha: 0.28),
+      ),
+    );
+    Widget image(String? url, Widget fallback) {
+      if (url == null || url.isEmpty) return fallback;
+      return CachedNetworkImage(
+        imageUrl: url,
+        fit: BoxFit.cover,
+        memCacheWidth: 320,
+        fadeInDuration: const Duration(milliseconds: 150),
+        placeholder: (_, _) => fallback,
+        errorWidget: (_, _, _) => fallback,
+      );
+    }
+
+    final fallback = image(cover, placeholder);
+    if (still == null) return fallback;
+    return FutureBuilder<Map<String, dynamic>?>(
+      key: ObjectKey(still),
+      future: still,
+      builder: (_, snapshot) => image(
+        trimmed(snapshot.data?['still_thumb']) ??
+            trimmed(snapshot.data?['still_url']),
+        fallback,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dimmed = watched && !selected;
+    final radius = BorderRadius.circular(10);
+    return Material(
+      color: base.withValues(alpha: 0.07),
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Opacity(opacity: dimmed ? 0.5 : 1, child: _buildStill()),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0.4, 1],
+                  colors: [
+                    Colors.transparent,
+                    Colors.black.withValues(alpha: 0.78),
+                  ],
+                ),
+              ),
+            ),
+            Positioned(
+              left: 7,
+              right: 7,
+              bottom: 6,
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.2,
+                  fontWeight: FontWeight.w500,
+                  color: dimmed ? Colors.white60 : Colors.white,
+                ),
+              ),
+            ),
+            if (watched)
+              Positioned(
+                top: 6,
+                right: 6,
+                child: Container(
+                  width: 18,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.check_rounded,
+                    size: 12,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            if (selected)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: radius,
+                  border: Border.all(color: accent, width: 2),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -97,7 +97,13 @@ void main() {
         });
         await tester.pump();
         expect(find.text('正在更新源 · 1 / 2'), findsOneWidget);
-        expect(find.text('当前 v${bundled + 1}'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('builtin-akianime')),
+            matching: find.text('当前 v${bundled + 1}'),
+          ),
+          findsOneWidget,
+        );
         expect(
           find.descendant(
             of: find.byKey(const ValueKey('builtin-akianime')),
