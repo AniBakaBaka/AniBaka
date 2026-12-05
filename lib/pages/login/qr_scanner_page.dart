@@ -22,42 +22,32 @@ class QrScannerPage extends StatefulWidget {
 }
 
 class _QrScannerPageState extends State<QrScannerPage> {
-  final MobileScannerController _controller = MobileScannerController();
+  final _controller = MobileScannerController(
+    formats: const [BarcodeFormat.qrCode],
+  );
+  final _client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   bool _isSending = false;
-  bool _hasScanned = false;
 
   @override
   void dispose() {
+    _client.close(force: true);
     _controller.dispose();
     super.dispose();
   }
 
   Future<void> _onDetect(BarcodeCapture capture) async {
-    if (_hasScanned || _isSending) return;
-
-    final barcodes = capture.barcodes;
-    if (barcodes.isEmpty) return;
-
-    final rawValue = barcodes.first.rawValue;
-    if (rawValue == null || rawValue.isEmpty) {
-      // rawValue 为空时尝试 displayValue
-      final displayValue = barcodes.first.displayValue;
-      if (displayValue == null || displayValue.isEmpty) return;
-      await _processScannedValue(displayValue);
-      return;
-    }
-
-    await _processScannedValue(rawValue);
-  }
-
-  Future<void> _processScannedValue(String value) async {
+    if (!mounted || _isSending) return;
+    final barcode = capture.barcodes.firstOrNull;
+    final raw = barcode?.rawValue;
+    final value = raw == null || raw.isEmpty ? barcode?.displayValue : raw;
+    if (value == null || value.isEmpty) return;
     final inviteCode = WatchPartyLinks.inviteCodeFromValue(value);
     if (inviteCode != null) {
-      _hasScanned = true;
-      if (mounted) setState(() => _isSending = true);
+      setState(() => _isSending = true);
       await _controller.stop();
       await HapticFeedback.mediumImpact();
-      if (mounted) Navigator.of(context).pop();
+      if (!mounted) return;
+      Navigator.of(context).pop();
       await Get.find<WatchPartyLinks>().joinInviteLink(inviteCode);
       return;
     }
@@ -67,11 +57,6 @@ class _QrScannerPageState extends State<QrScannerPage> {
       return;
     }
 
-    _hasScanned = true;
-    _sendTokenToTv(value);
-  }
-
-  Future<void> _sendTokenToTv(String url) async {
     setState(() => _isSending = true);
 
     final session = Get.find<AccountSession>();
@@ -84,8 +69,10 @@ class _QrScannerPageState extends State<QrScannerPage> {
     }
 
     try {
-      final uri = Uri.parse(url);
-      final request = await HttpClient()
+      await _controller.pause();
+      if (!mounted) return;
+      final uri = Uri.parse(value);
+      final request = await _client
           .postUrl(uri)
           .timeout(const Duration(seconds: 10));
       request.headers.contentType = ContentType.json;
@@ -98,31 +85,23 @@ class _QrScannerPageState extends State<QrScannerPage> {
       final response = await request.close().timeout(
         const Duration(seconds: 10),
       );
-      final body = await response.transform(utf8.decoder).join();
-
-      if (response.statusCode == 200) {
-        if (mounted) {
-          showSnackBar('TV 端登录成功');
-          Navigator.of(context).pop();
-        }
-      } else {
-        if (mounted) {
-          showSnackBar('登录失败: $body');
-          setState(() {
-            _hasScanned = false;
-            _isSending = false;
-          });
-        }
+      if (!mounted) return;
+      if (response.statusCode == HttpStatus.ok) {
+        showSnackBar('TV 端登录成功');
+        Navigator.of(context).pop();
+        return;
       }
-    } catch (e) {
-      if (mounted) {
-        showSnackBar('连接 TV 失败，请确保在同一局域网');
-        setState(() {
-          _hasScanned = false;
-          _isSending = false;
-        });
-      }
+      final body = await response
+          .transform(utf8.decoder)
+          .timeout(const Duration(seconds: 10))
+          .join();
+      if (mounted) showSnackBar('登录失败: $body');
+    } catch (_) {
+      if (mounted) showSnackBar('连接 TV 失败，请确保在同一局域网');
     }
+    if (!mounted) return;
+    setState(() => _isSending = false);
+    await _controller.start();
   }
 
   @override
@@ -136,7 +115,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
             controller: _controller,
             onDetect: _onDetect,
             onDetectError: (error, stackTrace) {
-              if (mounted && !_hasScanned) {
+              if (mounted && !_isSending) {
                 showSnackBar('扫码异常: $error');
               }
             },

@@ -63,9 +63,13 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
     min: min,
     max: max,
     divisions: 40,
-    label: value.toStringAsFixed(2),
-    onChanged: _dlss.busy ? null : (value) => setState(() => change(value)),
-    onChangeEnd: (_) => _dlss.saveEffects(),
+    formatLabel: (v) => v.toStringAsFixed(2),
+    onChanged: _dlss.busy
+        ? null
+        : (v) {
+            change(v);
+            _dlss.saveEffects();
+          },
   );
 
   @override
@@ -161,11 +165,13 @@ class _VideoEnhancementSettingsState extends State<VideoEnhancementSettings> {
                     min: adjustment.min,
                     max: adjustment.max,
                     divisions: 60,
-                    label: _anime.picture[adjustment].toStringAsFixed(2),
+                    formatLabel: (v) => v.toStringAsFixed(2),
                     onChanged: _anime.busy
                         ? null
-                        : (value) => _anime.adjustPicture(adjustment, value),
-                    onChangeEnd: (_) => _anime.savePicture(),
+                        : (v) {
+                            _anime.adjustPicture(adjustment, v);
+                            _anime.savePicture();
+                          },
                   ),
                 if (playback != null && widget.captureFrame != null)
                   ListTile(

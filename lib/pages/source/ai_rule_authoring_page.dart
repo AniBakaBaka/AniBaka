@@ -49,12 +49,13 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
   AiProviderConfig? _provider;
   AiRuleAuthoringService? _service;
-  RuleAuthoringResult? _result;
+  RuleValidationReport? _report;
+  int _rounds = 0;
   final _activity = _AuthoringActivity();
   String? _error;
 
   bool _loading = true;
-  bool _running = false;
+  bool get _running => _service != null;
   bool _saving = false;
   final _enabled = ValueNotifier(true);
   bool _showAdvanced = false;
@@ -65,7 +66,9 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   String? _testEpisodeUrl;
   final _testResults = <_TestStage, ({bool passed, String log})>{};
   SourceAdapter? _testAdapter;
-  late (String, String, String) _testInput;
+  (String, String, String)? _testInput;
+  (String, String, String) get _input =>
+      (_pipelineController.text, _siteController.text, _keywordController.text);
 
   bool get _busy => _running || _runningTest != null || _saving;
 
@@ -77,8 +80,6 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   bool get _isRepairing =>
       widget.seed?.mode == RuleAuthoringMode.repair ||
       widget.seed?.failureMessage != null;
-
-  RuleAuthoringMode get _mode => widget.seed?.mode ?? RuleAuthoringMode.create;
 
   bool get _isEditingExisting =>
       widget.source != null || widget.seed?.currentConfig != null;
@@ -111,11 +112,6 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     );
 
     if (seed?.instructions.isNotEmpty == true) _showAdvanced = true;
-    _testInput = (
-      _pipelineController.text,
-      _siteController.text,
-      _keywordController.text,
-    );
     for (final controller in [
       _pipelineController,
       _siteController,
@@ -174,22 +170,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     return null;
   }
 
-  CustomSourceConfig _buildConfig(Map<String, dynamic> pipeline) {
-    final original = widget.source ?? widget.seed?.currentConfig;
-    final name = _nameController.text.trim();
-    return CustomSourceConfig(
-      id: _sourceId,
-      name: name.isNotEmpty ? name : '未命名图源',
-      baseUrl: _siteController.text.trim(),
-      iconUrl: original?.iconUrl,
-      description: _descriptionController.text.trim(),
-      pipeline: pipeline,
-      enabled: _enabled.value,
-      createdAt: original?.createdAt,
-    );
-  }
-
-  ({CustomSourceConfig config, SourceRule rule})? _validateCurrentRule() {
+  CustomSourceConfig? _validateCurrentRule() {
     FocusManager.instance.primaryFocus?.unfocus();
     final pipeline = _parsePipeline();
     if (pipeline == null || pipeline.isEmpty) {
@@ -197,14 +178,24 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       return null;
     }
     try {
-      final config = _buildConfig(pipeline);
-      final rule = config.rule;
-      final validation = RuleValidator.validate(rule);
+      final original = widget.source ?? widget.seed?.currentConfig;
+      final name = _nameController.text.trim();
+      final config = CustomSourceConfig(
+        id: _sourceId,
+        name: name.isNotEmpty ? name : '未命名图源',
+        baseUrl: _siteController.text.trim(),
+        iconUrl: original?.iconUrl,
+        description: _descriptionController.text.trim(),
+        pipeline: pipeline,
+        enabled: _enabled.value,
+        createdAt: original?.createdAt,
+      );
+      final validation = RuleValidator.validate(config.rule);
       if (!validation.isValid) {
         showSnackBar('规则校验未通过：${validation.errors.join('；')}', isError: true);
         return null;
       }
-      return (config: config, rule: rule);
+      return config;
     } catch (error) {
       showSnackBar('规则格式无效：$error', isError: true);
       return null;
@@ -231,7 +222,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     HapticFeedback.mediumImpact();
     final original = widget.seed;
     final seed = RuleAuthoringSeed(
-      mode: _mode,
+      mode: original?.mode ?? RuleAuthoringMode.create,
       siteUrl: _siteController.text.trim(),
       keyword: _keywordController.text.trim(),
       instructions: _instructionsController.text.trim(),
@@ -246,8 +237,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     final service = AiRuleAuthoringService();
     setState(() {
       _service = service;
-      _running = true;
-      _result = null;
+      _report = null;
       _error = null;
       _activity.clear();
     });
@@ -262,7 +252,8 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       );
       if (mounted) {
         setState(() {
-          _result = result;
+          _report = result.validation;
+          _rounds = result.rounds;
           if (_nameController.text.trim().isEmpty) {
             _nameController.text = result.config.name;
           }
@@ -284,7 +275,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       }
     } finally {
       service.dispose();
-      if (mounted) setState(() => _running = false);
+      if (mounted) setState(() => _service = null);
     }
   }
 
@@ -292,12 +283,11 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     if (_busy) return;
     HapticFeedback.mediumImpact();
 
-    final rule = _validateCurrentRule();
-    if (rule == null) return;
+    final config = _validateCurrentRule();
+    if (config == null) return;
 
     setState(() => _saving = true);
     try {
-      final config = rule.config;
       final sourceKey = widget.seed?.sourceKey ?? widget.source?.id;
       final catalog = sourceCatalog;
 
@@ -365,15 +355,13 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       }).pipelineJson();
       if (pipeline == null || pipeline.isEmpty) throw const FormatException();
 
-      setState(() {
-        _pipelineController.text = _encodePipeline(pipeline);
-        if (json['name'] != null && _nameController.text.trim().isEmpty) {
-          _nameController.text = json['name'].toString();
-        }
-        if (json['baseUrl'] != null && _siteController.text.trim().isEmpty) {
-          _siteController.text = json['baseUrl'].toString();
-        }
-      });
+      _pipelineController.text = _encodePipeline(pipeline);
+      if (json['name'] != null && _nameController.text.trim().isEmpty) {
+        _nameController.text = json['name'].toString();
+      }
+      if (json['baseUrl'] != null && _siteController.text.trim().isEmpty) {
+        _siteController.text = json['baseUrl'].toString();
+      }
       showSnackBar('已成功导入规则');
     } catch (_) {
       showSnackBar('剪贴板内容不是合法的规则或分享链接', isError: true);
@@ -383,7 +371,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   void _copyRule({bool share = false}) {
     final validated = _validateCurrentRule();
     if (validated == null) return;
-    final json = validated.config.toJson();
+    final json = validated.toJson();
     Clipboard.setData(
       ClipboardData(
         text: share ? SourceCodec.encode(json) : _encodePipeline(json),
@@ -393,16 +381,10 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   }
 
   void _invalidateTests() {
-    final input = (
-      _pipelineController.text,
-      _siteController.text,
-      _keywordController.text,
-    );
-    if (input == _testInput) return; // 光标、选区变化不影响规则。
-    _testInput = input;
+    if (_testAdapter == null || _input == _testInput) return;
+    _testInput = null;
     _testAdapter?.dispose();
     _testAdapter = null;
-    if (_runningTest == null && _testResults.isEmpty) return;
     setState(() {
       _runningTest = null;
       _testSeriesUrl = null;
@@ -413,13 +395,17 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
   Future<void> _runTest(_TestStage stage) async {
     if (_busy) return;
-    final validated = _validateCurrentRule();
-    if (validated == null) return;
     if (stage == _TestStage.episodes && _testSeriesUrl == null ||
         stage == _TestStage.playback && _testEpisodeUrl == null) {
       return;
     }
-    final adapter = _testAdapter ??= SourceAdapter(validated.rule);
+    if (_testAdapter == null) {
+      final config = _validateCurrentRule();
+      if (config == null) return;
+      _testInput = _input;
+      _testAdapter = SourceAdapter(config.rule);
+    }
+    final adapter = _testAdapter!;
     setState(() {
       _runningTest = stage;
       _testResults.removeWhere((key, _) => key.index >= stage.index);
@@ -474,51 +460,18 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     }
   }
 
-  Widget _buildSetup(BuildContext context, {required bool wide}) {
+  Widget _buildSetup(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return _Section(
       title: '图源配置',
       subtitle: '填写站点，开始创建你的规则',
       icon: Icons.language_rounded,
       children: [
-        OutlinedButton(
+        OutlinedButton.icon(
           onPressed: _busy ? null : _openSettings,
-          style: OutlinedButton.styleFrom(padding: const EdgeInsets.all(12)),
-          child: Row(
-            children: [
-              Icon(Icons.auto_awesome_rounded, size: 18, color: colors.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _provider?.isConfigured == true
-                          ? _provider!.model
-                          : '选择 AI 模型',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: colors.onSurface,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      _provider?.isConfigured == true ? '模型已配置' : '配置后即可生成规则',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.chevron_right_rounded,
-                size: 18,
-                color: colors.onSurfaceVariant,
-              ),
-            ],
+          icon: const Icon(Icons.tune_rounded),
+          label: Text(
+            _provider?.isConfigured == true ? _provider!.model : '选择 AI 模型',
           ),
         ),
         if (widget.seed?.failureMessage case final String failure)
@@ -551,10 +504,12 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
             runSpacing: 6,
             children: [
               for (final keyword in _quickKeywords)
-                _Option(
-                  label: keyword,
-                  selected: value.text.trim() == keyword,
-                  onTap: _busy ? null : () => _keywordController.text = keyword,
+                ChoiceChip(
+                  label: Text(keyword),
+                  selected: value.text == keyword,
+                  onSelected: _busy
+                      ? null
+                      : (_) => _keywordController.text = keyword,
                 ),
             ],
           ),
@@ -582,10 +537,12 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
           runSpacing: 6,
           children: [
             for (final rounds in {35, 50, 60, 0, _maxRounds})
-              _Option(
-                label: rounds == 0 ? '不限制' : '$rounds 轮',
+              ChoiceChip(
+                label: Text(rounds == 0 ? '不限制' : '$rounds 轮'),
                 selected: _maxRounds == rounds,
-                onTap: _busy ? null : () => setState(() => _maxRounds = rounds),
+                onSelected: _busy
+                    ? null
+                    : (_) => setState(() => _maxRounds = rounds),
               ),
           ],
         ),
@@ -651,15 +608,6 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
               label: const Text('补充线索 / 自定义 Prompt'),
             ),
           ),
-        if (wide)
-          FilledButton.icon(
-            onPressed: _running ? _service?.dispose : (_busy ? null : _start),
-            icon: Icon(
-              _running ? Icons.stop_rounded : Icons.auto_awesome_rounded,
-              size: 18,
-            ),
-            label: Text(_running ? '中止任务' : (_isRepairing ? '开始修复' : '开始生成')),
-          ),
       ],
     );
   }
@@ -670,140 +618,24 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       builder: (context, _) {
         final colors = Theme.of(context).colorScheme;
         final progress = _activity.progress;
-        final report = _result?.validation;
-        final currentStep = report?.success == true
-            ? 4
-            : switch (progress?.stage) {
-                'probe' => 0,
-                'validation' => 2,
-                'success' => 3,
-                _ => _running ? 1 : -1,
-              };
+        final report = _report;
+        final stage = switch (progress?.stage) {
+          'probe' => '站点探测',
+          'validation' || 'static' => '规则验证',
+          'success' => '验证完成',
+          _ => '规则推导',
+        };
         return _Section(
           title: '生成进度',
           icon: Icons.route_rounded,
-          trailing: _StatusLabel(
-            label: _running
-                ? '生成中'
-                : _error != null
-                ? '需处理'
-                : report?.success == true
-                ? '已完成'
-                : '待开始',
-            color: _error != null
-                ? colors.error
-                : _running
-                ? colors.primary
-                : colors.onSurfaceVariant,
-          ),
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final (index, label) in [
-                  '站点探测',
-                  '规则推导',
-                  '规则验证',
-                  '交付就绪',
-                ].indexed)
-                  Expanded(
-                    child: Column(
-                      children: [
-                        Container(
-                          height: 32,
-                          width: 32,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: currentStep >= index
-                                ? colors.primary
-                                : colors.surfaceContainer,
-                            border: Border.all(
-                              color: currentStep >= index
-                                  ? colors.primary
-                                  : colors.outlineVariant,
-                            ),
-                          ),
-                          child: currentStep > index
-                              ? Icon(
-                                  Icons.check_rounded,
-                                  size: 17,
-                                  color: colors.onPrimary,
-                                )
-                              : Text(
-                                  '0${index + 1}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: currentStep == index
-                                        ? colors.onPrimary
-                                        : colors.onSurfaceVariant,
-                                  ),
-                                ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          label,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: currentStep >= index
-                                ? colors.onSurface
-                                : colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
             if (_running) ...[
-              LinearProgressIndicator(
-                minHeight: 3,
-                borderRadius: BorderRadius.circular(2),
-              ),
+              const LinearProgressIndicator(),
               Text(
-                '第 ${progress?.round ?? 0} / ${_maxRounds == 0 ? '不限' : _maxRounds} 轮',
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                '$stage · 第 ${progress?.round ?? 0} / ${_maxRounds == 0 ? '不限' : _maxRounds} 轮',
               ),
-            ] else if (progress == null && report == null && _error == null)
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: colors.surfaceContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.auto_awesome_outlined,
-                      color: colors.primary,
-                      size: 22,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            '准备好，创建下一个图源',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '填写站点与关键词，或导入已有规则开始编辑。',
-                            style: TextStyle(
-                              fontSize: 12,
-                              height: 1.6,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            ] else if (progress == null && _error == null && report == null)
+              const Text('填写站点与关键词，或导入已有规则开始编辑。'),
             if (progress != null)
               Text(progress.message, style: const TextStyle(height: 1.6)),
             if (_activity.summary case final String summary)
@@ -822,22 +654,12 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
               ),
             if (report != null) ...[
               Text(
-                report.success ? '规则验证通过（${_result!.rounds} 轮）' : '规则未通过验证',
+                report.success ? '规则验证通过（$_rounds 轮）' : '规则未通过验证',
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               Text(report.message),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final metric in [
-                    '搜索 ${report.seriesCount} 部',
-                    '线路 ${report.lineCount} 条',
-                    '剧集 ${report.episodeCount} 集',
-                    '媒体 ${report.mediaKind ?? '未识别'}',
-                  ])
-                    _StatusLabel(label: metric, color: colors.primary),
-                ],
+              Text(
+                '搜索 ${report.seriesCount} 部 · ${report.lineCount} 条线路 · ${report.episodeCount} 集 · ${report.mediaKind ?? '未识别媒体'}',
               ),
             ],
             if (_activity.logs.isNotEmpty)
@@ -878,15 +700,11 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       title: '规则 JSON',
       subtitle: '支持手动编辑，也可由 AI 生成',
       icon: Icons.data_object_rounded,
-      inverse: true,
       children: [
         Row(
           children: [
             const Expanded(
-              child: Text(
-                'pipeline.json',
-                style: TextStyle(fontSize: 12, color: Color(0xFF93A4BB)),
-              ),
+              child: Text('pipeline.json', style: TextStyle(fontSize: 12)),
             ),
             for (final (tooltip, icon, action)
                 in <(String, IconData, VoidCallback?)>[
@@ -911,7 +729,6 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
                 onPressed: action,
                 tooltip: tooltip,
                 icon: Icon(icon, size: 17),
-                color: const Color(0xFFBCC9DA),
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints(minWidth: 36, minHeight: 40),
               ),
@@ -943,10 +760,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
             ),
           ),
         ),
-        const Text(
-          '生成或编辑后，可用单步测试检查规则。',
-          style: TextStyle(fontSize: 11, color: Color(0xFF93A4BB)),
-        ),
+        const Text('生成或编辑后，可用单步测试检查规则。', style: TextStyle(fontSize: 11)),
       ],
     );
   }
@@ -959,87 +773,49 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       title: '单步测试',
       subtitle: '按顺序检查规则的每个环节',
       icon: Icons.science_outlined,
-      trailing: _StatusLabel(label: '$passed / 3', color: colors.primary),
+      trailing: Text('$passed / 3'),
       children: [
         for (final stage in _TestStage.values) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: colors.surfaceContainer,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: colors.outlineVariant),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: _runningTest == stage
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    switch (_testResults[stage]?.passed) {
+                      true => Icons.check_circle_rounded,
+                      false => Icons.error_outline_rounded,
+                      null => Icons.radio_button_unchecked_rounded,
+                    },
+                    color: switch (_testResults[stage]?.passed) {
+                      true => const Color(0xFF26977A),
+                      false => colors.error,
+                      null => colors.onSurfaceVariant,
+                    },
+                  ),
+            title: Text(labels[stage.index]),
+            subtitle: Text(
+              switch (stage) {
+                _TestStage.search => _testSeriesUrl ?? '从搜索结果提取番剧 ID',
+                _TestStage.episodes =>
+                  _testSeriesUrl == null ? '请先完成检索' : '解析线路与分集列表',
+                _TestStage.playback =>
+                  _testEpisodeUrl == null ? '请先解析剧集' : '解析首集媒体地址',
+              },
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
             ),
-            child: Row(
-              children: [
-                _runningTest == stage
-                    ? const SizedBox.square(
-                        dimension: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(
-                        switch (_testResults[stage]?.passed) {
-                          true => Icons.check_circle_rounded,
-                          false => Icons.error_outline_rounded,
-                          null => Icons.radio_button_unchecked_rounded,
-                        },
-                        size: 20,
-                        color: switch (_testResults[stage]?.passed) {
-                          true => const Color(0xFF26977A),
-                          false => colors.error,
-                          null => colors.onSurfaceVariant,
-                        },
-                      ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        labels[stage.index],
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        switch (stage) {
-                          _TestStage.search => _testSeriesUrl ?? '从搜索结果提取番剧 ID',
-                          _TestStage.episodes =>
-                            _testSeriesUrl == null ? '请先完成检索' : '解析线路与分集列表',
-                          _TestStage.playback =>
-                            _testEpisodeUrl == null ? '请先解析剧集' : '解析首集媒体地址',
-                        },
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          height: 1.5,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                TextButton(
-                  onPressed:
-                      _busy ||
-                          (stage == _TestStage.episodes &&
-                              _testSeriesUrl == null) ||
-                          (stage == _TestStage.playback &&
-                              _testEpisodeUrl == null)
-                      ? null
-                      : () => _runTest(stage),
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(44, 44),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                  child: Text(
-                    _testResults.containsKey(stage) ? '重测' : '测试',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-              ],
+            trailing: TextButton(
+              onPressed:
+                  _busy ||
+                      (stage == _TestStage.episodes &&
+                          _testSeriesUrl == null) ||
+                      (stage == _TestStage.playback && _testEpisodeUrl == null)
+                  ? null
+                  : () => _runTest(stage),
+              child: Text(_testResults.containsKey(stage) ? '重测' : '测试'),
             ),
           ),
           if (_testResults[stage] case final result?)
@@ -1074,228 +850,134 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     if (_loading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final colors = theme.colorScheme.copyWith(
-      surface: dark ? const Color(0xFF1B1E24) : Colors.white,
-      surfaceContainer: dark
-          ? const Color(0xFF22262E)
-          : const Color(0xFFF5F7FA),
-      outlineVariant: dark ? const Color(0xFF323741) : const Color(0xFFE5E9EF),
-    );
-    final border = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(10),
-      borderSide: BorderSide(color: colors.outlineVariant),
-    );
-    return Theme(
-      data: theme.copyWith(
-        colorScheme: colors,
-        scaffoldBackgroundColor: dark
-            ? const Color(0xFF111318)
-            : const Color(0xFFF5F7FA),
-        textTheme: theme.textTheme
-            .apply(bodyColor: colors.onSurface, displayColor: colors.onSurface)
-            .copyWith(
-              bodyLarge: theme.textTheme.bodyLarge?.copyWith(
-                fontSize: 13,
-                height: 1.5,
-              ),
-              bodyMedium: theme.textTheme.bodyMedium?.copyWith(
-                fontSize: 13,
-                height: 1.5,
-              ),
-            ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: colors.surfaceContainer,
-          isDense: true,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 16,
-          ),
-          labelStyle: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
-          floatingLabelStyle: TextStyle(fontSize: 13, color: colors.primary),
-          border: border,
-          enabledBorder: border,
-          focusedBorder: border.copyWith(
-            borderSide: BorderSide(color: colors.primary, width: 1.5),
-          ),
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: colors.surface,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        title: Text(
+          _isRepairing
+              ? 'AI 修复图源'
+              : _isBuiltinSource
+              ? '编辑内置源'
+              : _isEditingExisting
+              ? '编辑图源'
+              : 'AI 规则工坊',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 46),
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            textStyle: theme.textTheme.labelLarge?.copyWith(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(11),
-            ),
+        actions: [
+          IconButton(
+            onPressed: _busy ? null : _pastePipeline,
+            tooltip: '粘贴导入规则',
+            icon: const Icon(Icons.content_paste_rounded, size: 20),
           ),
+          IconButton(
+            onPressed: _busy ? null : _openSettings,
+            tooltip: '模型参数设置',
+            icon: const Icon(Icons.tune_rounded, size: 20),
+          ),
+          const SizedBox(width: 12),
+        ],
+      ),
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          color: colors.surface,
+          border: Border(top: BorderSide(color: colors.outlineVariant)),
         ),
-        outlinedButtonTheme: OutlinedButtonThemeData(
-          style: OutlinedButton.styleFrom(
-            side: BorderSide(color: colors.outlineVariant),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(11),
+        child: SafeArea(
+          top: false,
+          minimum: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 540),
+              child: Row(
+                spacing: 12,
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _running
+                          ? _service!.dispose
+                          : _busy
+                          ? null
+                          : _start,
+                      icon: Icon(
+                        _running
+                            ? Icons.stop_rounded
+                            : Icons.auto_awesome_rounded,
+                      ),
+                      label: Text(
+                        _running
+                            ? '中止任务'
+                            : _isRepairing
+                            ? '开始修复'
+                            : '开始生成',
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _busy ? null : _save,
+                      icon: const Icon(Icons.check_rounded),
+                      label: Text(_saving ? '保存中…' : '保存图源'),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
-      child: Builder(
-        builder: (context) => Scaffold(
-          appBar: AppBar(
-            backgroundColor: colors.surface,
-            surfaceTintColor: Colors.transparent,
-            scrolledUnderElevation: 0,
-            title: Text(
-              _isRepairing
-                  ? 'AI 修复图源'
-                  : _isBuiltinSource
-                  ? '编辑内置源'
-                  : _isEditingExisting
-                  ? '编辑图源'
-                  : 'AI 规则工坊',
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-            ),
-            actions: [
-              IconButton(
-                onPressed: _busy ? null : _pastePipeline,
-                tooltip: '粘贴导入规则',
-                icon: const Icon(Icons.content_paste_rounded, size: 20),
-              ),
-              IconButton(
-                onPressed: _busy ? null : _openSettings,
-                tooltip: '模型参数设置',
-                icon: const Icon(Icons.tune_rounded, size: 20),
-              ),
-              const SizedBox(width: 12),
-            ],
-          ),
-          bottomNavigationBar: Container(
-            decoration: BoxDecoration(
-              color: colors.surface,
-              border: Border(top: BorderSide(color: colors.outlineVariant)),
-            ),
-            child: SafeArea(
-              top: false,
-              minimum: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 840;
-                  final save = FilledButton.icon(
-                    onPressed: _busy ? null : _save,
-                    icon: const Icon(Icons.check_rounded, size: 18),
-                    label: Text(_saving ? '保存中…' : '保存图源'),
-                  );
-                  return Row(
+      body: Form(
+        key: _formKey,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= 880;
+            final setup = _buildSetup(context);
+            final editor = _buildEditor(context);
+            final tests = _buildTests(context);
+            final workspace = ListView(
+              padding: EdgeInsets.all(wide ? 24 : 16),
+              children: [
+                if (!wide) setup,
+                _buildProgress(context),
+                if (constraints.maxWidth >= 1200)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (compact)
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _running
-                                ? _service?.dispose
-                                : (_busy ? null : _start),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(0, 46),
-                            ),
-                            icon: Icon(
-                              _running
-                                  ? Icons.stop_rounded
-                                  : Icons.auto_awesome_rounded,
-                              size: 18,
-                            ),
-                            label: Text(
-                              _running
-                                  ? '中止任务'
-                                  : _isRepairing
-                                  ? '开始修复'
-                                  : '开始生成',
-                            ),
-                          ),
-                        )
-                      else ...[
-                        Icon(
-                          Icons.info_outline_rounded,
-                          size: 16,
-                          color: colors.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _isBuiltinSource ? '保存为内置源的本地规则' : '更改将在保存后生效',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(width: 12),
-                      if (compact) Expanded(child: save) else save,
+                      Expanded(flex: 6, child: editor),
+                      const SizedBox(width: 16),
+                      Expanded(flex: 5, child: tests),
                     ],
-                  );
-                },
-              ),
-            ),
-          ),
-          body: Form(
-            key: _formKey,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final wide = constraints.maxWidth >= 880;
-                final setup = _buildSetup(context, wide: wide);
-                final editor = _buildEditor(context);
-                final tests = _buildTests(context);
-                final workspace = ListView(
-                  padding: EdgeInsets.all(wide ? 24 : 16),
-                  children: [
-                    if (!wide) setup,
-                    _buildProgress(context),
-                    if (constraints.maxWidth >= 1200)
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                  )
+                else ...[
+                  editor,
+                  tests,
+                ],
+              ],
+            );
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1560),
+                child: wide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(flex: 6, child: editor),
-                          const SizedBox(width: 16),
-                          Expanded(flex: 5, child: tests),
+                          SizedBox(
+                            width: 360,
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(24, 24, 0, 8),
+                              child: setup,
+                            ),
+                          ),
+                          Expanded(child: workspace),
                         ],
                       )
-                    else ...[
-                      editor,
-                      tests,
-                    ],
-                  ],
-                );
-                return Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1560),
-                    child: wide
-                        ? Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              SizedBox(
-                                width: 360,
-                                child: SingleChildScrollView(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    24,
-                                    24,
-                                    0,
-                                    8,
-                                  ),
-                                  child: setup,
-                                ),
-                              ),
-                              Expanded(child: workspace),
-                            ],
-                          )
-                        : workspace,
-                  ),
-                );
-              },
-            ),
-          ),
+                    : workspace,
+              ),
+            );
+          },
         ),
       ),
     );
@@ -1343,151 +1025,40 @@ class _Section extends StatelessWidget {
     required this.icon,
     this.subtitle,
     this.trailing,
-    this.inverse = false,
   });
   final String title;
   final String? subtitle;
   final IconData icon;
   final Widget? trailing;
   final List<Widget> children;
-  final bool inverse;
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
+    final theme = Theme.of(context);
+    return Card.outlined(
       margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: inverse ? const Color(0xFF1B2432) : colors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: inverse ? const Color(0xFF2E3A4B) : colors.outlineVariant,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 16,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: inverse
-                      ? const Color(0xFF2A394C)
-                      : colors.primary.withValues(alpha: .08),
-                  borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            Row(
+              spacing: 8,
+              children: [
+                Icon(icon, size: 20, color: theme.colorScheme.primary),
+                Expanded(
+                  child: Text(title, style: theme.textTheme.titleMedium),
                 ),
-                child: Icon(
-                  icon,
-                  size: 18,
-                  color: inverse ? const Color(0xFF96C6F6) : colors.primary,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: inverse
-                            ? const Color(0xFFECF2FA)
-                            : colors.onSurface,
-                      ),
-                    ),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        subtitle!,
-                        style: TextStyle(
-                          fontSize: 11,
-                          height: 1.5,
-                          color: inverse
-                              ? const Color(0xFF93A4BB)
-                              : colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              if (trailing != null) ...[const SizedBox(width: 8), trailing!],
-            ],
-          ),
-          ...children,
-        ],
-      ),
-    );
-  }
-}
-
-class _Option extends StatelessWidget {
-  const _Option({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-  final String label;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Semantics(
-      selected: selected,
-      button: true,
-      enabled: onTap != null,
-      child: Material(
-        color: selected
-            ? colors.primary.withValues(alpha: .10)
-            : colors.surfaceContainer,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: onTap == null
-                    ? colors.onSurfaceVariant.withValues(alpha: .5)
-                    : selected
-                    ? colors.primary
-                    : colors.onSurfaceVariant,
-              ),
+                ?trailing,
+              ],
             ),
-          ),
+            if (subtitle != null)
+              Text(subtitle!, style: theme.textTheme.bodySmall),
+            ...children,
+          ],
         ),
       ),
     );
   }
-}
-
-class _StatusLabel extends StatelessWidget {
-  const _StatusLabel({required this.label, required this.color});
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: .08),
-      borderRadius: BorderRadius.circular(6),
-    ),
-    child: Text(
-      label,
-      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: color),
-    ),
-  );
 }

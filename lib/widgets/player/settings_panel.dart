@@ -1,7 +1,5 @@
-import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:baka/widgets/common/expressive_slider_theme.dart';
 
 bool isCompactPlayerPanel(BuildContext context) =>
     MediaQuery.sizeOf(context).shortestSide < 600;
@@ -503,95 +501,6 @@ class PanelDivider extends StatelessWidget {
           ).colorScheme.outlineVariant.withValues(alpha: 0.4),
         )
       : SizedBox(height: isCompactPlayerPanel(context) ? 4 : 8);
-}
-
-class PanelSliderTile extends StatelessWidget {
-  final String title;
-  final double value;
-  final String valueLabel;
-  final double min;
-  final double max;
-  final int divisions;
-  final ValueChanged<double> onChanged;
-  final ValueChanged<double>? onChangeEnd;
-
-  const PanelSliderTile({
-    required this.title,
-    required this.value,
-    required this.valueLabel,
-    required this.min,
-    required this.max,
-    required this.divisions,
-    required this.onChanged,
-    this.onChangeEnd,
-    super.key,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 4,
-                ),
-                decoration: ShapeDecoration(
-                  color: colors.secondaryContainer.withValues(alpha: 0.66),
-                  shape: const StadiumBorder(),
-                ),
-                child: Text(
-                  valueLabel,
-                  style: TextStyle(
-                    color: isBottomPlayerPanel(context)
-                        ? colors.primary
-                        : Colors.white,
-                    fontSize: isBottomPlayerPanel(context) ? 15 : 13,
-                    fontWeight: isBottomPlayerPanel(context)
-                        ? FontWeight.w600
-                        : null,
-                    fontFeatures: const [ui.FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          SliderTheme(
-            data: ExpressiveSliderTheme.from(colors),
-            child: Semantics(
-              label: title,
-              child: Slider(
-                value: value.clamp(min, max),
-                min: min,
-                max: max,
-                divisions: divisions,
-                label: valueLabel,
-                onChanged: onChanged,
-                onChangeEnd: onChangeEnd,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 /// 面板里的下拉选择行，窄屏和长选项也能保持在面板内。

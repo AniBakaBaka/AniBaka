@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:baka/app/navigation.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/theme.dart';
@@ -7,6 +9,7 @@ import 'package:baka/widgets/common/skeletonizer.dart';
 import 'package:baka/widgets/home/swiper_banner.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderSliver;
 
 const double windowsPosterRadius = 10;
 
@@ -21,8 +24,6 @@ double windowsTileTextHeight(BuildContext context) {
 
 Duration _motion(BuildContext context, int milliseconds) =>
     context.reduceMotion ? Duration.zero : Duration(milliseconds: milliseconds);
-ImageProvider _bannerImage(String url) =>
-    ResizeImage.resizeIfNeeded(1920, null, CachedNetworkImageProvider(url));
 
 class WindowsHeroBanner extends StatefulWidget {
   final List<Map> items;
@@ -33,15 +34,8 @@ class WindowsHeroBanner extends StatefulWidget {
   State<WindowsHeroBanner> createState() => _WindowsHeroBannerState();
 }
 
-class _WindowsHeroBannerState extends State<WindowsHeroBanner>
-    with SingleTickerProviderStateMixin {
-  static const _interval = Duration(seconds: 7);
-
-  late final AnimationController _progress = AnimationController(
-    vsync: this,
-    duration: _interval,
-  )..addStatusListener(_onProgressStatus);
-
+class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
+  Timer? _autoplay;
   int _index = 0;
   final _hovered = ValueNotifier(false);
   bool _hidden = BannerVisibility.isHidden;
@@ -54,7 +48,6 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner>
     _reduceMotion = context.reduceMotion;
     _tickerEnabled = TickerMode.valuesOf(context).enabled;
     _syncAutoplay();
-    _precache(_index + 1);
   }
 
   @override
@@ -63,47 +56,39 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner>
     if (identical(oldWidget.items, widget.items)) return;
     final count = widget.items.length;
     _index = count == 0 ? 0 : _index.clamp(0, count - 1);
-    _syncAutoplay(restart: true);
-    _precache(_index + 1);
+    _syncAutoplay();
   }
 
   @override
   void dispose() {
-    _progress.dispose();
+    _autoplay?.cancel();
     _hovered.dispose();
     super.dispose();
   }
 
-  void _onProgressStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed) _goTo(_index + 1);
-  }
-
-  void _syncAutoplay({bool restart = false}) {
-    if (restart) _progress.value = 0;
-    final canPlay =
-        _tickerEnabled && !_reduceMotion && !_hidden && widget.items.length > 1;
-    if (!canPlay || _hovered.value) {
-      _progress.stop();
+  void _syncAutoplay() {
+    _autoplay?.cancel();
+    if (!_tickerEnabled ||
+        _reduceMotion ||
+        _hidden ||
+        _hovered.value ||
+        widget.items.length < 2) {
       return;
     }
-    _progress.forward();
+    _autoplay = Timer.periodic(const Duration(seconds: 7), (_) {
+      final scroll = Scrollable.maybeOf(context, axis: Axis.vertical);
+      if (scroll?.position.isScrollingNotifier.value ?? false) return;
+      final sliver = context.findAncestorRenderObjectOfType<RenderSliver>();
+      if (sliver?.geometry?.visible == false) return;
+      setState(() => _index = (_index + 1) % widget.items.length);
+    });
   }
 
   void _goTo(int index) {
     final count = widget.items.length;
     if (count == 0) return;
     setState(() => _index = index % count);
-    _precache(_index + 1);
-    _syncAutoplay(restart: true);
-  }
-
-  /// 提前解码下一张横幅，避免交叉淡入时出现空白底色。
-  void _precache(int index) {
-    final count = widget.items.length;
-    if (count < 2 || _hidden || !_tickerEnabled || _reduceMotion) return;
-    final url = _imageUrl(widget.items[index % count]);
-    if (url.isEmpty) return;
-    precacheImage(_bannerImage(url), context, onError: (_, _) {});
+    _syncAutoplay();
   }
 
   void _setHovered(bool hovered) {
@@ -120,10 +105,8 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner>
     if (!confirmed || !mounted) return;
     setState(() => _hidden = !_hidden);
     BannerVisibility.setHidden(_hidden);
-    _syncAutoplay(restart: true);
+    _syncAutoplay();
   }
-
-  static String _imageUrl(Map item) => item['bannerImageUrl']?.toString() ?? '';
 
   @override
   Widget build(BuildContext context) {
@@ -131,9 +114,17 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner>
     if (widget.items.isEmpty) return const SizedBox.shrink();
 
     final item = widget.items[_index];
+    final url = item['bannerImageUrl']?.toString() ?? '';
     return LayoutBuilder(
       builder: (context, constraints) {
         final height = (constraints.maxWidth / 2.75).clamp(240.0, 440.0);
+        final pixels =
+            constraints.maxWidth * MediaQuery.devicePixelRatioOf(context);
+        final imageWidth = pixels <= 960
+            ? 960
+            : pixels <= 1440
+            ? 1440
+            : 1920;
         return MouseRegion(
           onEnter: (_) => _setHovered(true),
           onExit: (_) => _setHovered(false),
@@ -148,20 +139,16 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner>
                   fit: StackFit.expand,
                   children: [
                     const ColoredBox(color: Color(0xFF15161A)),
-                    AnimatedSwitcher(
-                      duration: _motion(context, 600),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      layoutBuilder: (current, previous) => Stack(
-                        fit: StackFit.expand,
-                        children: [...previous, ?current],
-                      ),
-                      child: _HeroSlide(
-                        key: ValueKey<int>(_index),
-                        item: item,
-                        image: _imageUrl(item),
-                        wide: constraints.maxWidth >= 720,
-                      ),
+                    _HeroSlide(
+                      item: item,
+                      image: url.isEmpty
+                          ? null
+                          : ResizeImage.resizeIfNeeded(
+                              imageWidth,
+                              null,
+                              CachedNetworkImageProvider(url),
+                            ),
+                      wide: constraints.maxWidth >= 720,
                     ),
                     Positioned(
                       right: 28,
@@ -185,11 +172,7 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner>
       mainAxisSize: MainAxisSize.min,
       children: [
         for (var i = 0; i < count; i++)
-          _ProgressDash(
-            active: i == _index,
-            progress: _progress,
-            onTap: () => _goTo(i),
-          ),
+          _SlideIndicator(active: i == _index, onTap: () => _goTo(i)),
         const SizedBox(width: 10),
         ValueListenableBuilder<bool>(
           valueListenable: _hovered,
@@ -251,14 +234,13 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner>
 
 class _HeroSlide extends StatelessWidget {
   final Map item;
-  final String image;
+  final ImageProvider? image;
   final bool wide;
 
   const _HeroSlide({
     required this.item,
     required this.image,
     required this.wide,
-    super.key,
   });
 
   @override
@@ -273,12 +255,12 @@ class _HeroSlide extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (image.isNotEmpty)
+            if (image case final provider?)
               Image(
-                image: _bannerImage(image),
+                image: provider,
+                gaplessPlayback: true,
                 fit: BoxFit.cover,
                 alignment: const Alignment(0, -0.2),
-                gaplessPlayback: true,
                 filterQuality: FilterQuality.medium,
                 errorBuilder: (_, _, _) => const Center(
                   child: Icon(
@@ -359,16 +341,11 @@ class _HeroSlide extends StatelessWidget {
   }
 }
 
-class _ProgressDash extends StatelessWidget {
+class _SlideIndicator extends StatelessWidget {
   final bool active;
-  final Animation<double> progress;
   final VoidCallback onTap;
 
-  const _ProgressDash({
-    required this.active,
-    required this.progress,
-    required this.onTap,
-  });
+  const _SlideIndicator({required this.active, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -379,51 +356,18 @@ class _ProgressDash extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 10),
-          child: AnimatedContainer(
-            duration: _motion(context, 260),
-            curve: Curves.easeOutCubic,
+          child: Container(
             width: active ? 36 : 14,
             height: 4,
-            clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: active ? 0.3 : 0.45),
+              color: active ? Colors.white : Colors.white54,
               borderRadius: BorderRadius.circular(2),
             ),
-            alignment: Alignment.centerLeft,
-            child: active
-                ? RepaintBoundary(
-                    child: CustomPaint(
-                      painter: _BannerProgress(progress),
-                      child: const SizedBox.expand(),
-                    ),
-                  )
-                : null,
           ),
         ),
       ),
     );
   }
-}
-
-class _BannerProgress extends CustomPainter {
-  _BannerProgress(this.progress) : super(repaint: progress);
-  final Animation<double> progress;
-  final _paint = Paint()..color = Colors.white;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final fraction = progress.isAnimating || progress.value > 0
-        ? progress.value
-        : 1.0;
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width * fraction, size.height),
-      _paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_BannerProgress oldDelegate) =>
-      oldDelegate.progress != progress;
 }
 
 class _GlassButton extends StatelessWidget {

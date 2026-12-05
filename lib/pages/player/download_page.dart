@@ -1,5 +1,5 @@
 import 'package:baka/models/playback_request.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:flutter/material.dart';
 
@@ -24,43 +24,15 @@ class DownloadManagerPage extends StatefulWidget {
 
 class _DownloadManagerPageState extends State<DownloadManagerPage> {
   final _service = downloads;
-  List<DownloadTask> _active = [];
-  List<MapEntry<String, List<DownloadTask>>> _completed = [];
 
   @override
   void initState() {
     super.initState();
-    _readTasks();
-    _service.tasksListenable.addListener(_onTasksChanged);
     _service.init();
   }
 
   @override
-  void dispose() {
-    _service.tasksListenable.removeListener(_onTasksChanged);
-    super.dispose();
-  }
-
-  void _onTasksChanged() => setState(_readTasks);
-
-  void _readTasks() {
-    final active = <DownloadTask>[];
-    final grouped = <String, List<DownloadTask>>{};
-    for (final task in _service.tasks.reversed) {
-      if (task.status != DownloadStatus.completed) {
-        active.add(task);
-      } else {
-        (grouped[task.title] ??= <DownloadTask>[]).add(task);
-      }
-    }
-    _active = active;
-    _completed = grouped.entries.toList(growable: false);
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: !widget.embedded,
@@ -80,71 +52,90 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
           ),
         ],
       ),
-      body: _active.isEmpty && _completed.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.download_done_rounded,
-                    size: 48,
-                    color: theme.disabledColor,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '暂时没有任何下载',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            )
-          : ListView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
-              itemCount:
-                  _active.length +
-                  _completed.length +
-                  (_active.isEmpty ? 0 : 1) +
-                  (_completed.isEmpty ? 0 : 1),
-              findChildIndexCallback: (key) {
-                if (key is! ValueKey<String>) return null;
-                final activeIndex = _active.indexWhere(
-                  (task) => task.id == key.value,
-                );
-                if (activeIndex >= 0) return activeIndex + 1;
-                final groupIndex = _completed.indexWhere(
-                  (group) => 'group_${group.key}' == key.value,
-                );
-                return groupIndex < 0
-                    ? null
-                    : (_active.isEmpty ? 0 : _active.length + 1) +
-                          groupIndex +
-                          1;
-              },
-              itemBuilder: (context, index) {
-                if (_active.isNotEmpty) {
-                  if (index == 0) {
-                    return _sectionTitle(theme, '下载中 · ${_active.length}');
-                  }
-                  index--;
-                  if (index < _active.length) {
-                    final task = _active[index];
-                    return _TaskCard(key: ValueKey(task.id), task: task);
-                  }
-                  index -= _active.length;
-                }
-                if (index == 0) {
-                  return _sectionTitle(theme, '已完成 · ${_completed.length}');
-                }
-                final group = _completed[index - 1];
-                return _AnimeGroupCard(
-                  key: ValueKey('group_${group.key}'),
-                  title: group.key,
-                  tasks: group.value,
-                );
-              },
+      body: ValueListenableBuilder(
+        valueListenable: _service.tasksListenable,
+        builder: (context, tasks, _) => _buildTasks(context, tasks),
+      ),
+    );
+  }
+
+  Widget _buildTasks(BuildContext context, List<DownloadTask> tasks) {
+    final theme = Theme.of(context);
+    if (tasks.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.download_done_rounded,
+              size: 48,
+              color: theme.disabledColor,
             ),
+            const SizedBox(height: 12),
+            Text(
+              '暂时没有任何下载',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final active = <DownloadTask>[];
+    final activeIndex = <String, int>{};
+    final completed = <_DownloadGroup>[];
+    final groupIndex = <String, int>{};
+    for (final task in tasks.reversed) {
+      if (task.status != DownloadStatus.completed) {
+        activeIndex[task.id] = active.length;
+        active.add(task);
+      } else {
+        final index = groupIndex.putIfAbsent(task.title, () {
+          completed.add(_DownloadGroup(task.title, task.thumbnail));
+          return completed.length - 1;
+        });
+        final group = completed[index];
+        group.count++;
+        group.bytes += task.totalBytes;
+      }
+    }
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+          sliver: SliverMainAxisGroup(
+            slivers: [
+              if (active.isNotEmpty) ...[
+                SliverToBoxAdapter(
+                  child: _sectionTitle(theme, '下载中 · ${active.length}'),
+                ),
+                SliverList.builder(
+                  itemCount: active.length,
+                  findChildIndexCallback: (key) =>
+                      activeIndex[(key as ValueKey<String>).value],
+                  itemBuilder: (_, i) =>
+                      _TaskCard(key: ValueKey(active[i].id), task: active[i]),
+                ),
+              ],
+              if (completed.isNotEmpty) ...[
+                SliverToBoxAdapter(
+                  child: _sectionTitle(theme, '已完成 · ${completed.length}'),
+                ),
+                SliverList.builder(
+                  itemCount: completed.length,
+                  findChildIndexCallback: (key) =>
+                      groupIndex[(key as ValueKey<String>).value],
+                  itemBuilder: (_, i) => _AnimeGroupCard(
+                    key: ValueKey(completed[i].title),
+                    group: completed[i],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -194,13 +185,7 @@ class _Thumbnail extends StatelessWidget {
         height: 60,
         child: (url == null || url!.isEmpty)
             ? fallback
-            : CachedNetworkImage(
-                imageUrl: url!,
-                memCacheWidth: 192,
-                fit: BoxFit.cover,
-                placeholder: (_, _) => fallback,
-                errorWidget: (_, _, _) => fallback,
-              ),
+            : buildNetworkImage(url!, 96, 60, cacheWidth: 192),
       ),
     );
   }
@@ -366,18 +351,24 @@ class _TaskCard extends StatelessWidget {
   }
 }
 
-class _AnimeGroupCard extends StatelessWidget {
+class _DownloadGroup {
+  _DownloadGroup(this.title, this.thumbnail);
   final String title;
-  final List<DownloadTask> tasks;
+  final String? thumbnail;
+  int count = 0;
+  int bytes = 0;
+}
 
-  const _AnimeGroupCard({required this.title, required this.tasks, super.key});
+class _AnimeGroupCard extends StatelessWidget {
+  const _AnimeGroupCard({required this.group, super.key});
+  final _DownloadGroup group;
 
   Future<bool?> _confirmDelete(BuildContext context) {
     return showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('删除合集'),
-        content: Text('确定要删除《$title》的所有已下载剧集吗？这会清除本地文件且无法恢复。'),
+        content: Text('确定要删除《${group.title}》的所有已下载剧集吗？这会清除本地文件且无法恢复。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -398,17 +389,16 @@ class _AnimeGroupCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final totalBytes = tasks.fold(0, (sum, t) => sum + t.totalBytes);
+    final title = group.title;
 
     return Dismissible(
       key: ValueKey('dismiss_group_$title'),
       direction: DismissDirection.endToStart,
       confirmDismiss: (_) => _confirmDelete(context),
-      onDismissed: (_) {
-        for (final task in tasks) {
-          downloads.delete(task);
-        }
-      },
+      onDismissed: (_) => downloads.deleteWhere(
+        (task) =>
+            task.status == DownloadStatus.completed && task.title == title,
+      ),
       background: _dismissBackground(theme),
       child: Container(
         margin: const EdgeInsets.only(bottom: 8),
@@ -425,7 +415,7 @@ class _AnimeGroupCard extends StatelessWidget {
             padding: const EdgeInsets.all(10),
             child: Row(
               children: [
-                _Thumbnail(url: tasks.first.thumbnail),
+                _Thumbnail(url: group.thumbnail),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -441,7 +431,7 @@ class _AnimeGroupCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '共 ${tasks.length} 集 · ${formatBytes(totalBytes)}',
+                        '共 ${group.count} 集 · ${formatBytes(group.bytes)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(

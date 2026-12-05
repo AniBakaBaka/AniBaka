@@ -5,6 +5,7 @@ import 'package:baka/theme.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/danmaku/danmaku_list_sheet.dart';
 import 'package:baka/widgets/player/settings_panel.dart';
+import 'package:baka/widgets/settings/settings_widgets.dart';
 
 class DanmakuSettingsPage extends StatefulWidget {
   const DanmakuSettingsPage({
@@ -49,9 +50,9 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
 
   Future<void> _save() => DanmakuController.saveSettings(_controller);
 
-  void _update(DanmakuOption option, {bool persist = false}) {
+  void _update(DanmakuOption option) {
     setState(() => _controller.updateOption(option));
-    if (persist) _save();
+    _save();
   }
 
   void _addWord() {
@@ -82,20 +83,19 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
     Widget slider(
       String title,
       double value,
-      String label,
+      String Function(double) formatLabel,
       double min,
       double max,
       int divisions,
       DanmakuOption Function(double value) change,
-    ) => PanelSliderTile(
+    ) => SettingsSliderTile(
       title: title,
       value: value,
-      valueLabel: label,
+      formatLabel: formatLabel,
       min: min,
       max: max,
       divisions: divisions,
       onChanged: (v) => _update(change(v)),
-      onChangeEnd: (_) => _save(),
     );
 
     return PanelContainer(
@@ -143,7 +143,6 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
                 hideTop: !shown.contains(1),
                 hideBottom: !shown.contains(2),
               ),
-              persist: true,
             ),
           ),
           gap,
@@ -153,7 +152,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               slider(
                 '显示区域',
                 o.area,
-                '${(o.area * 100).round()}%',
+                (v) => '${(v * 100).round()}%',
                 .1,
                 1,
                 9,
@@ -163,7 +162,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               slider(
                 '透明度',
                 o.opacity,
-                '${(o.opacity * 100).round()}%',
+                (v) => '${(v * 100).round()}%',
                 .1,
                 1,
                 9,
@@ -173,7 +172,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               slider(
                 '字体大小',
                 o.fontSize,
-                '${o.fontSize.round()}',
+                (v) => '${v.round()}',
                 12,
                 36,
                 12,
@@ -183,7 +182,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               slider(
                 '弹幕速度',
                 20 - o.duration,
-                '${o.duration.toStringAsFixed(1)}s',
+                (v) => '${(20 - v).toStringAsFixed(1)}s',
                 5,
                 15,
                 10,
@@ -193,7 +192,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               slider(
                 '描边宽度',
                 o.strokeWidth,
-                o.strokeWidth.toStringAsFixed(1),
+                (v) => v.toStringAsFixed(1),
                 0,
                 5,
                 10,
@@ -204,8 +203,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
                 title: '字体',
                 value: o.fontFamily,
                 options: AppFonts.fontOptions,
-                onChanged: (v) =>
-                    _update(o.copyWith(fontFamily: v), persist: true),
+                onChanged: (v) => _update(o.copyWith(fontFamily: v)),
               ),
             ],
           ),

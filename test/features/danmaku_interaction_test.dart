@@ -71,7 +71,15 @@ void main() {
         await tester.tap(find.byTooltip('返回上一级'));
         await tester.pumpAndSettle();
         expect(find.byType(DanmakuSettingsPage), findsOneWidget);
-        await tester.drag(find.byType(Slider).first, const Offset(-160, 0));
+        final slider = find.byType(Slider).first;
+        final before = controller.option.area;
+        final gesture = await tester.startGesture(tester.getCenter(slider));
+        await gesture.moveBy(const Offset(-160, 0));
+        await tester.pump();
+        expect(tester.widget<Slider>(slider).value, lessThan(before));
+        expect(controller.option.area, before);
+        expect(Instances.sp.getString('danmaku_settings'), isNull);
+        await gesture.up();
         await tester.pumpAndSettle();
         expect(controller.option.area, lessThan(1));
         expect(

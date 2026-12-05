@@ -17,25 +17,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
-class _ThreadTab {
-  _ThreadTab(this.name, int pid) : data = ThreadController(pid);
-
-  final String name;
-  final ThreadController data;
-  final ScrollController scroll = ScrollController();
-
-  Future<void> reply(String text, int rid, String runame) async {
-    if (await sendComment(data.pid, text, rid: rid, runame: runame)) {
-      await data.load(refresh: true);
-    }
-  }
-
-  void dispose() {
-    data.dispose();
-    scroll.dispose();
-  }
-}
-
 class ThreadPage extends StatefulWidget {
   const ThreadPage({super.key});
 
@@ -46,12 +27,12 @@ class ThreadPage extends StatefulWidget {
 class _ThreadPageState extends State<ThreadPage> {
   static final _gvRegex = RegExp(r'^gv(\d+)$');
   final _tabs = [
-    _ThreadTab('#茶馆', 6),
-    _ThreadTab('#baka', 8),
-    null, // 一起看
-    _ThreadTab('#求番报错', 7),
-    _ThreadTab('#反馈', 9),
-    _ThreadTab('#里世界', 10),
+    (name: '#茶馆', feed: ThreadController(6)),
+    (name: '#baka', feed: ThreadController(8)),
+    (name: '#一起看', feed: null),
+    (name: '#求番报错', feed: ThreadController(7)),
+    (name: '#反馈', feed: ThreadController(9)),
+    (name: '#里世界', feed: ThreadController(10)),
   ];
   final _pageController = PageController();
   final _watchRooms = ValueNotifier(
@@ -66,17 +47,14 @@ class _ThreadPageState extends State<ThreadPage> {
   @override
   void initState() {
     super.initState();
-    for (final tab in _tabs) {
-      if (tab != null) tab.scroll.addListener(() => _onScroll(tab));
-    }
-    _tabs.first!.data.load();
+    _tabs.first.feed!.load();
   }
 
   @override
   void dispose() {
     _pageController.dispose();
     for (final tab in _tabs) {
-      tab?.dispose();
+      tab.feed?.dispose();
     }
     _watchRoomsAbort?.complete();
     _watchRooms.dispose();
@@ -85,35 +63,37 @@ class _ThreadPageState extends State<ThreadPage> {
     super.dispose();
   }
 
-  void _onScroll(_ThreadTab tab) {
-    if (tab.data.canLoadMore &&
-        tab == _tabs[_index.value] &&
-        tab.scroll.position.extentAfter < 400) {
-      tab.data.load();
-    }
-  }
-
-  void _switch(int i, {bool fromPage = false}) {
+  void _switch(int i) {
     if (i == _index.value) return;
     _index.value = i;
-    if (!fromPage) _pageController.jumpToPage(i);
-    final tab = _tabs[i];
+    final tab = _tabs[i].feed;
     if (tab == null) {
       _refreshWatchRooms();
-    } else if (tab.data.comments.isEmpty) {
-      tab.data.load();
+    } else if (tab.comments.isEmpty) {
+      tab.load();
     }
   }
 
   Future<void> _sendComment() async {
     HapticFeedback.mediumImpact();
-    final tab = _tabs[_index.value];
+    final tab = _tabs[_index.value].feed;
     if (tab == null) {
       showSnackBar('一起看房间页不支持发帖');
       return;
     }
     final result = await CommentInputWidget.show(context);
-    if (result != null && mounted) await tab.reply(result, 0, '');
+    if (result != null && mounted) await _reply(tab, result, 0, '');
+  }
+
+  Future<void> _reply(
+    ThreadController tab,
+    String text,
+    int rid,
+    String runame,
+  ) async {
+    if (await sendComment(tab.pid, text, rid: rid, runame: runame)) {
+      await tab.load(refresh: true);
+    }
   }
 
   Future<void> _refreshWatchRooms() async {
@@ -173,9 +153,9 @@ class _ThreadPageState extends State<ThreadPage> {
           child: PageView.builder(
             controller: _pageController,
             itemCount: _tabs.length,
-            onPageChanged: (i) => _switch(i, fromPage: true),
+            onPageChanged: _switch,
             itemBuilder: (_, i) {
-              final tab = _tabs[i];
+              final tab = _tabs[i].feed;
               return tab == null
                   ? ValueListenableBuilder(
                       valueListenable: _watchRooms,
@@ -183,7 +163,7 @@ class _ThreadPageState extends State<ThreadPage> {
                           _watchPartyPage(theme, snapshot),
                     )
                   : ListenableBuilder(
-                      listenable: tab.data,
+                      listenable: tab,
                       builder: (_, _) => _page(tab, theme),
                     );
             },
@@ -210,44 +190,63 @@ class _ThreadPageState extends State<ThreadPage> {
     );
   }
 
-  Widget _page(_ThreadTab ui, ThemeData theme) {
-    final tab = ui.data;
-
+  Widget _page(ThreadController tab, ThemeData theme) {
     return RefreshIndicator(
       onRefresh: () => tab.load(refresh: true),
       color: theme.colorScheme.primary,
       backgroundColor: theme.colorScheme.surface,
       displacement: 24,
       strokeWidth: 2.5,
-      child: CustomScrollView(
-        controller: ui.scroll,
-        physics: const AlwaysScrollableScrollPhysics(
-          parent: BouncingScrollPhysics(),
+      child: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (event) {
+          if (event.depth == 0 &&
+              event.metrics.extentAfter < 400 &&
+              tab.canLoadMore &&
+              tab == _tabs[_index.value].feed) {
+            tab.load();
+          }
+          return false;
+        },
+        child: CustomScrollView(
+          key: PageStorageKey(tab.pid),
+          primary: false,
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: BouncingScrollPhysics(),
+          ),
+          slivers: [
+            if (tab.error == null || tab.comments.isNotEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
+                sliver: CommentList(
+                  comments: tab.isRefreshing && tab.comments.isEmpty
+                      ? null
+                      : tab.comments,
+                  onReply: (text, rid, name) => _reply(tab, text, rid, name),
+                  onTapLink: _onLink,
+                ),
+              ),
+            if (tab.error != null)
+              SliverToBoxAdapter(
+                child: TextButton(
+                  onPressed: tab.load,
+                  child: const Text('加载评论失败，点击重试'),
+                ),
+              ),
+            if (tab.isLoadingMore || (!tab.hasMore && tab.comments.isNotEmpty))
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 24),
+                  child: Center(
+                    child: Text(
+                      tab.isLoadingMore ? '正在加载更多...' : '到底了',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                ),
+              ),
+            const SliverToBoxAdapter(child: SizedBox(height: 80)),
+          ],
         ),
-        slivers: [
-          if (tab.error == null || tab.comments.isNotEmpty)
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
-              sliver: CommentList(
-                comments: tab.isRefreshing && tab.comments.isEmpty
-                    ? null
-                    : tab.comments,
-                onReply: ui.reply,
-                onTapLink: _onLink,
-              ),
-            ),
-          if (tab.error != null)
-            SliverToBoxAdapter(
-              child: TextButton(
-                onPressed: tab.load,
-                child: const Text('加载评论失败，点击重试'),
-              ),
-            ),
-          if (tab.isLoadingMore) SliverToBoxAdapter(child: _loadingMore(theme)),
-          if (!tab.hasMore && tab.comments.isNotEmpty)
-            const SliverToBoxAdapter(child: _EndIndicator()),
-          const SliverToBoxAdapter(child: SizedBox(height: 80)),
-        ],
       ),
     );
   }
@@ -316,16 +315,14 @@ class _ThreadPageState extends State<ThreadPage> {
           else
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(14, 6, 14, 90),
-              sliver: SliverList(
-                delegate: SliverChildBuilderDelegate((context, index) {
-                  final roomIndex = index ~/ 2;
-                  if (index.isOdd) return const SizedBox(height: 12);
-                  return ValueListenableBuilder(
-                    valueListenable: _joiningRoomCode,
-                    builder: (_, code, _) =>
-                        _watchPartyCard(rooms[roomIndex], theme, code),
-                  );
-                }, childCount: rooms.length * 2 - 1),
+              sliver: ValueListenableBuilder(
+                valueListenable: _joiningRoomCode,
+                builder: (_, code, _) => SliverList.separated(
+                  itemCount: rooms.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
+                  itemBuilder: (_, index) =>
+                      _watchPartyCard(rooms[index], theme, code),
+                ),
               ),
             ),
         ],
@@ -527,26 +524,23 @@ class _ThreadPageState extends State<ThreadPage> {
     return GestureDetector(
       onTap: () {
         HapticFeedback.lightImpact();
-        _switch(i);
+        _pageController.jumpToPage(i);
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
+      child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 2),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
         decoration: BoxDecoration(
           color: selected ? theme.colorScheme.primary : Colors.transparent,
           borderRadius: BorderRadius.circular(100),
         ),
-        child: AnimatedDefaultTextStyle(
-          duration: const Duration(milliseconds: 220),
+        child: Text(
+          _tabs[i].name,
           style: TextStyle(
             fontSize: 13,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             letterSpacing: 0.3,
             color: selected ? Colors.white : muted,
           ),
-          child: Text(_tabs[i]?.name ?? '#一起看'),
         ),
       ),
     );
@@ -557,7 +551,7 @@ class _ThreadPageState extends State<ThreadPage> {
         ? Colors.white60
         : theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.5);
 
-    final tab = _tabs[index]?.data;
+    final tab = _tabs[index].feed;
     return ListenableBuilder(
       listenable: tab ?? _watchRooms,
       builder: (_, _) {
@@ -589,73 +583,6 @@ class _ThreadPageState extends State<ThreadPage> {
           ),
         );
       },
-    );
-  }
-
-  Widget _loadingMore(ThemeData theme) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 24),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: theme.colorScheme.primary.withValues(alpha: 0.7),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              '正在加载更多...',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: theme.textTheme.bodySmall?.color?.withValues(alpha: 0.4),
-                letterSpacing: 0.5,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _EndIndicator extends StatelessWidget {
-  const _EndIndicator();
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted =
-        theme.textTheme.bodySmall?.color?.withValues(alpha: 0.15) ??
-        Colors.grey.withValues(alpha: 0.15);
-    final textColor = theme.textTheme.bodySmall?.color?.withValues(alpha: 0.25);
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 28),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(width: 28, height: 0.5, color: muted),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: Text(
-              '到底了',
-              style: TextStyle(
-                color: textColor,
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-                letterSpacing: 1,
-              ),
-            ),
-          ),
-          Container(width: 28, height: 0.5, color: muted),
-        ],
-      ),
     );
   }
 }

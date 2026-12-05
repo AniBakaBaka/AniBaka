@@ -238,61 +238,89 @@ class SettingsSelectTile<T> extends StatelessWidget {
   }
 }
 
-class SettingsSliderTile extends StatelessWidget {
+class SettingsSliderTile extends StatefulWidget {
   const SettingsSliderTile({
-    required this.icon,
     required this.title,
     required this.value,
-    required this.label,
+    required this.formatLabel,
     required this.onChanged,
+    this.icon,
     this.min = 0,
     this.max = 1,
     this.divisions,
-    this.onChangeEnd,
     super.key,
   });
 
-  final IconData icon;
+  final IconData? icon;
   final String title;
   final double value;
-  final String label;
+  final String Function(double value) formatLabel;
   final ValueChanged<double>? onChanged;
-  final ValueChanged<double>? onChangeEnd;
   final double min;
   final double max;
   final int? divisions;
 
   @override
+  State<SettingsSliderTile> createState() => _SettingsSliderTileState();
+}
+
+class _SettingsSliderTileState extends State<SettingsSliderTile> {
+  double? _dragValue;
+
+  @override
+  void didUpdateWidget(SettingsSliderTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onChanged == null) _dragValue = null;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final value = (_dragValue ?? widget.value).clamp(widget.min, widget.max);
+    final label = widget.formatLabel(value);
     final theme = Theme.of(context);
     final tileTheme = ListTileTheme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: widget.icon == null
+          ? const EdgeInsets.symmetric(vertical: 4)
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 8,
         children: [
           Row(
             children: [
-              Icon(icon, size: 20, color: tileTheme.iconColor),
+              if (widget.icon != null) ...[
+                Icon(widget.icon, size: 20, color: tileTheme.iconColor),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Text(widget.title, style: tileTheme.titleTextStyle),
+              ),
               const SizedBox(width: 12),
-              Expanded(child: Text(title, style: tileTheme.titleTextStyle)),
-              const SizedBox(width: 12),
-              _SettingsValue(label, maxWidth: 100, enabled: onChanged != null),
+              _SettingsValue(
+                label,
+                maxWidth: 100,
+                enabled: widget.onChanged != null,
+              ),
             ],
           ),
           SliderTheme(
             data: ExpressiveSliderTheme.from(theme.colorScheme),
             child: Semantics(
-              label: title,
+              label: widget.title,
               child: Slider(
                 value: value,
-                min: min,
-                max: max,
-                divisions: divisions,
+                min: widget.min,
+                max: widget.max,
+                divisions: widget.divisions,
                 label: label,
-                onChanged: onChanged,
-                onChangeEnd: onChangeEnd,
+                onChanged: widget.onChanged == null
+                    ? null
+                    : (v) => setState(() => _dragValue = v),
+                onChangeEnd: (v) {
+                  setState(() => _dragValue = null);
+                  if (v != widget.value) widget.onChanged?.call(v);
+                },
               ),
             ),
           ),

@@ -117,23 +117,11 @@ class SourceMatchEngine {
   /// 自动匹配探针并发（同时按「手动点选」路径处理的候选数）。
   static const int raceConcurrency = 6;
 
-  /// 单候选竞速最多尝试的线路数。
-  static const int maxLinesPerCandidate = 2;
-
-  /// 每个源最多探针数，防止单源结果挤占全部探针名额。
-  static const int raceProbesPerSource = 2;
-
-  /// 自动匹配全局探针上限。
-  static const int maxAutoProbes = 16;
-
   /// 单个源搜索上限，避免无响应源拖住整轮匹配。
   static const Duration sourceSearchBudget = Duration(seconds: 8);
 
   /// 自动匹配与聚合搜索共用的源搜索并发上限。
   static const int autoSearchConcurrency = 10;
-
-  /// 自动匹配绝对上限：到时无论是否命中都要给出结论。
-  static const Duration hardDeadline = Duration(seconds: 10);
 
   /// 排序比较器：置信度降序，相同时按标题相似度降序。
   static int compareScores(SourceMatchScore a, SourceMatchScore b) {

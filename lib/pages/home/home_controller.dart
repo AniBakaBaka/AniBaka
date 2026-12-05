@@ -1,4 +1,6 @@
 import 'package:baka/core/app_logger.dart';
+import 'package:baka/core/content_filter.dart';
+import 'package:baka/instance.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/models/anime_filter.dart';
 import 'package:baka/models/anime_detail_view_data.dart';
@@ -16,59 +18,52 @@ typedef HomeItems = List<HomeItem>;
 class HomeController {
   static const List<int> rankDays = [1000, 90, 30, 2];
 
-  /// 首页各板块网络结果缓存 24 小时。
   static final TtlCache _homeCache = TtlCache(
     AppStorage.homeCacheBox,
     ttl: const Duration(hours: 24),
   );
 
-  static final _requests = RequestCache<String, Object>(limit: 0);
+  static final _requests = RequestCache<String, HomeItems>(limit: 0);
 
   final DateTime Function() _now;
   late String _swipersKey;
   int _swipersRequest = 0;
-  final _feed = _FeedNotifier();
+  final feed = FilteredPages<Map>(ContentFilter.isNsfw);
   final ValueNotifier<HomeItems> swipers = ValueNotifier(const []);
   final ValueNotifier<List<HomeItems>> schedule = ValueNotifier(
     _emptyGroups(7),
   );
-  final _HomeGroupsNotifier _ranks = _HomeGroupsNotifier(
-    _emptyGroups(rankDays.length),
-  );
+  final ranks = ValueNotifier(_emptyGroups(rankDays.length));
   final ValueNotifier<int> week = ValueNotifier(DateTime.now().weekday - 1);
   final ValueNotifier<int> rankIndex = ValueNotifier(0);
   final filter = ValueNotifier(AnimeFilter.presets.first);
 
-  int _nextPage = 2;
+  int _nextPage = 1;
   int _feedRequest = 0;
   bool _loadingFeed = false;
-  Future<void>? _firstPageTask;
-  ({AnimeFilter filter, bool force})? _firstPageKey;
+  ({AnimeFilter filter, bool force, Future<bool> result})? _firstPage;
   bool _disposed = false;
 
-  ValueNotifier<HomeItems> get feed => _feed;
-  ValueNotifier<List<HomeItems>> get ranks => _ranks;
-
   HomeController({DateTime Function()? now}) : _now = now ?? DateTime.now {
-    final cachedFeed = _readCache('home_feed_bgm_v4_推荐', allowExpired: true);
-    _swipersKey = _swiperCacheKey(_seasonStart(_now()));
-    final cachedSwipers = _readCache(_swipersKey, allowExpired: true);
-    final cachedRank = _readCache('home_rank_bgm_v2_0', allowExpired: true);
-    final cachedSchedule = peekBgmCalendar(allowExpired: true);
-
-    if (cachedFeed is List) _feed.value = List<Map>.of(cachedFeed.cast<Map>());
-    if (cachedSwipers is List) swipers.value = cachedSwipers.cast<Map>();
-    if (cachedRank is List) {
-      _ranks.value = [
-        cachedRank.cast<Map>(),
-        ..._emptyGroups(rankDays.length - 1),
-      ];
+    final cachedFeed = _cachedItems('home_feed_bgm_v4_推荐', allowExpired: true);
+    if (cachedFeed != null) {
+      feed.addPage(cachedFeed, reset: true);
+      _nextPage = 2;
     }
-    if (cachedSchedule != null) schedule.value = cachedSchedule;
+    _swipersKey = _swiperCacheKey(_seasonStart(_now()));
+    if (!Instances.isTV) {
+      swipers.value = _cachedItems(_swipersKey, allowExpired: true) ?? const [];
+      ranks.value[0] =
+          _cachedItems('home_rank_bgm_v2_0', allowExpired: true) ?? const [];
+    }
+    if (Instances.isDesktopPlatform) {
+      final cached = peekBgmCalendar(allowExpired: true);
+      if (cached != null) schedule.value = cached;
+    }
   }
 
   static List<HomeItems> _emptyGroups(int count) =>
-      List.generate(count, (_) => <Map>[]);
+      List<HomeItems>.filled(count, const []);
 
   Iterable<AnimeFilter> get displayFilters sync* {
     yield* AnimeFilter.presets;
@@ -78,80 +73,53 @@ class HomeController {
   void dispose() {
     _disposed = true;
     ++_feedRequest;
+    _firstPage = null;
     ++_swipersRequest;
-    _feed.dispose();
+    feed.dispose();
     swipers.dispose();
     schedule.dispose();
-    _ranks.dispose();
+    ranks.dispose();
     week.dispose();
     rankIndex.dispose();
     filter.dispose();
   }
 
-  Future<void> loadFeed({bool force = false}) {
-    if (_disposed) return Future.value();
-    final key = (filter: filter.value, force: force);
-    final running = _firstPageTask;
-    if (running != null && _firstPageKey == key) return running;
-
-    late final Future<void> task;
-    task = _loadFirstPage(selected: key.filter, force: force).whenComplete(() {
-      if (identical(_firstPageTask, task)) {
-        _firstPageTask = null;
-        _firstPageKey = null;
-      }
-    });
-    _firstPageTask = task;
-    _firstPageKey = key;
-    return task;
-  }
-
-  Future<void> _loadFirstPage({
-    required AnimeFilter selected,
-    required bool force,
-  }) async {
-    final request = ++_feedRequest;
-    _loadingFeed = true;
-
-    try {
-      final items = await _fetchFeed(selected, 1, force: force);
-      if (request != _feedRequest) return;
-      // 缓存及并发请求共享首屏；只在取得可变分页列表时复制一次引用。
-      _feed.value = List<Map>.of(items);
-      _nextPage = 2;
-    } catch (error) {
-      Log.w('Home', 'home feed: $error');
-    } finally {
-      if (request == _feedRequest) _loadingFeed = false;
+  Future<void> loadFeed({bool force = false}) async {
+    if (_disposed) return;
+    final selected = filter.value;
+    final running = _firstPage;
+    if (running != null &&
+        running.filter == selected &&
+        (!force || running.force)) {
+      await running.result;
+      return;
     }
+    final request = ++_feedRequest;
+    final result = _loadPage(1, request, force: force);
+    _firstPage = (filter: selected, force: force, result: result);
+    await result;
+    if (request == _feedRequest) _firstPage = null;
   }
 
   Future<bool> loadMore() async {
-    // 冷启动时用户可能在首屏请求结束前就已经滑到底。
-    // 等首屏完成后继续加载下一页，不能把这次滑动直接丢掉。
-    var task = _firstPageTask;
-    while (task != null) {
-      await task;
-      if (identical(_firstPageTask, task)) _firstPageTask = null;
-      task = _firstPageTask;
+    while (!_disposed && _firstPage != null) {
+      await _firstPage!.result;
     }
     if (_disposed) return false;
     if (_loadingFeed) return true;
+    return _loadPage(_nextPage, _feedRequest);
+  }
 
-    final request = _feedRequest;
-    final page = _nextPage;
-    final selected = filter.value;
+  Future<bool> _loadPage(int page, int request, {bool force = false}) async {
     _loadingFeed = true;
-
     try {
-      final items = await _fetchFeed(selected, page);
+      final items = await _fetchFeed(filter.value, page, force: force);
       if (request != _feedRequest) return true;
-      if (items.isEmpty) return false;
-
-      // 分页只追加新项，复用首屏创建的可增长列表，避免每页复制历史数据。
-      _feed.appendAll(items);
-      _nextPage = page + 1;
-      return true;
+      if (page == 1 || items.isNotEmpty) {
+        _nextPage = page + 1;
+        feed.addPage(items, reset: page == 1);
+      }
+      return items.isNotEmpty;
     } catch (error) {
       Log.w('Home', 'home feed page $page: $error');
       return false;
@@ -164,7 +132,7 @@ class HomeController {
     if (_disposed || filter.value == value) return;
     filter.value = value;
     _nextPage = 1;
-    _feed.value = <Map>[];
+    feed.addPage(const [], reset: true);
     await loadFeed();
   }
 
@@ -207,7 +175,7 @@ class HomeController {
     final cacheKey = selected.feed == AnimeFeed.recommended
         ? 'home_feed_bgm_v4_推荐'
         : 'home_feed_filter_v4_${selected.feed == AnimeFeed.latest ? _now().year : ''}_${selected.cacheKey}';
-    return _itemList(await _cached(cacheKey, fetch, force: force));
+    return _cached(cacheKey, fetch, force: force);
   }
 
   Future<void> loadSwipers({bool force = false}) async {
@@ -219,8 +187,10 @@ class HomeController {
       swipers.value = const [];
     }
     try {
-      final items = _itemList(
-        await _cached(key, () => _fetchSwipers(season), force: force),
+      final items = await _cached(
+        key,
+        () => _fetchSwipers(season),
+        force: force,
       );
       if (request != _swipersRequest ||
           key != _swiperCacheKey(_seasonStart(_now()))) {
@@ -294,17 +264,15 @@ class HomeController {
   Future<void> loadRank({bool force = false}) async {
     final index = rankIndex.value;
     try {
-      final items = _itemList(
-        await _cached('home_rank_bgm_v2_$index', () async {
-          final subjects = await searchBgm(
-            limit: 21,
-            sort: 'rank',
-            airDate: _rankAirDateFilter(rankDays[index]),
-          );
-          return convertBgmSubjectsToAppFormat(subjects);
-        }, force: force),
-      );
-      _ranks.replaceAt(index, items);
+      final items = await _cached('home_rank_bgm_v2_$index', () async {
+        final subjects = await searchBgm(
+          limit: 21,
+          sort: 'rank',
+          airDate: _rankAirDateFilter(rankDays[index]),
+        );
+        return convertBgmSubjectsToAppFormat(subjects);
+      }, force: force);
+      if (!_disposed) ranks.value = List.of(ranks.value)..[index] = items;
     } catch (error) {
       Log.w('Home', 'home rank $index: $error');
     }
@@ -314,9 +282,7 @@ class HomeController {
   static List<String>? _rankAirDateFilter(int days) {
     if (days >= 1000) return null;
     final start = DateTime.now().subtract(Duration(days: days));
-    final month = start.month.toString().padLeft(2, '0');
-    final day = start.day.toString().padLeft(2, '0');
-    return ['>=${start.year}-$month-$day'];
+    return ['>=${start.toIso8601String().substring(0, 10)}'];
   }
 
   Future<void> selectRank(int index) async {
@@ -327,52 +293,33 @@ class HomeController {
 
   Future<void> loadSchedule({bool force = false}) async {
     try {
-      schedule.value = await getBgmCalendar(force: force);
+      final days = await getBgmCalendar(force: force);
+      if (!_disposed) schedule.value = days;
     } catch (error) {
       Log.w('Home', 'home schedule: $error');
     }
   }
 
   /// 读取缓存，并合并同一 key 的并发网络请求。
-  static Future<Object> _cached(
+  static Future<HomeItems> _cached(
     String key,
-    Future<Object> Function() loader, {
+    Future<HomeItems> Function() loader, {
     bool force = false,
   }) {
     if (!force) {
-      final cached = _readCache(key);
+      final cached = _cachedItems(key);
       if (cached != null) return Future.value(cached);
     }
 
     return _requests.get(key, () async {
       final data = await loader();
-      // 先完成缓存写入再发布结果，关闭“请求已结束但缓存尚不可见”的
-      // 重复请求窗口。
       await _homeCache.write(key, data);
       return data;
     });
   }
 
-  static Object? _readCache(String key, {bool allowExpired = false}) =>
-      _homeCache.read(key, allowExpired: allowExpired);
-
-  static HomeItems _itemList(Object? value) => (value as List).cast<Map>();
-}
-
-class _FeedNotifier extends ValueNotifier<HomeItems> {
-  _FeedNotifier() : super(<Map>[]);
-
-  void appendAll(HomeItems items) {
-    value.addAll(items);
-    notifyListeners();
-  }
-}
-
-class _HomeGroupsNotifier extends ValueNotifier<List<HomeItems>> {
-  _HomeGroupsNotifier(super.value);
-
-  void replaceAt(int index, HomeItems items) {
-    value[index] = items;
-    notifyListeners();
+  static HomeItems? _cachedItems(String key, {bool allowExpired = false}) {
+    final cached = _homeCache.read(key, allowExpired: allowExpired);
+    return cached is List ? cached.cast<Map>() : null;
   }
 }

@@ -370,12 +370,17 @@ Widget _image(ThemeData theme, String url, BoxConstraints constraints) =>
           color: AppShimmer.defaultBaseColor(theme),
           borderRadius: BorderRadius.circular(12),
         ),
-        child: CachedNetworkImage(
-          imageUrl: url,
-          memCacheWidth: (constraints.maxWidth * 2).round(),
+        child: Image(
+          image: ResizeImage(
+            CachedNetworkImageProvider(url),
+            width: (constraints.maxWidth * 2).round(),
+            height: (constraints.maxHeight * 2).round(),
+            policy: ResizeImagePolicy.fit,
+          ),
           fit: BoxFit.cover,
-          placeholder: (_, _) => const SizedBox(width: 240, height: 160),
-          errorWidget: (_, _, _) => const Icon(Icons.broken_image_outlined),
+          frameBuilder: (_, child, frame, _) =>
+              frame == null ? const SizedBox(width: 240, height: 160) : child,
+          errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
         ),
       ),
     );

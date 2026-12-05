@@ -1,4 +1,3 @@
-import 'package:baka/core/app_logger.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -14,7 +13,6 @@ import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/models/series.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/source/runtime/source_operation.dart';
-import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/title_matcher.dart';
@@ -115,7 +113,6 @@ class VideoSourceSearchController extends ChangeNotifier {
   }
 
   static const _engine = SourceMatchEngine();
-  static const _manualMaxLines = 4;
   static const _maxResults = 100;
   static const _maxResultsPerSource = 20;
   static const _maxSwitchProbes = 4;
@@ -162,16 +159,12 @@ class VideoSourceSearchController extends ChangeNotifier {
   List<DirectSourceGroup>? _groups;
 
   ProbeScheduler<SourceSearchResult>? _autoProbes;
-  final _autoProbesBySource = <String, int>{};
-  int _autoProbeCount = 0;
-  Timer? _deadline;
-  Completer<void>? _autoDone;
 
   SourceOperation _operation = SourceOperation();
+  Future<void>? _searchTask;
   int _runId = 0;
   bool _searching = false;
   bool _disposed = false;
-  bool _userSelected = false;
   bool _matched = false;
 
   bool get isSearching => _searching;
@@ -184,14 +177,6 @@ class VideoSourceSearchController extends ChangeNotifier {
   Set<String> get progressingSources => _progressing;
   int get finishedCount => _finished;
   List<String> get searchErrors => _errors;
-
-  @protected
-  Duration get candidateTimeout => const Duration(seconds: 15);
-
-  @protected
-  Duration get raceTimeout => const Duration(seconds: 5);
-
-  bool get _autoSettled => _autoDone?.isCompleted ?? false;
 
   SourceMatchContext get _context => _matchContext ??= SourceMatchContext(
     primaryTitle: title,
@@ -215,7 +200,6 @@ class VideoSourceSearchController extends ChangeNotifier {
   }
 
   void markUserSelected() {
-    _userSelected = true;
     if (autoMatchMode && _searching) cancelSearch();
   }
 
@@ -229,7 +213,6 @@ class VideoSourceSearchController extends ChangeNotifier {
     _operation
       ..cancel()
       ..close();
-    _completeAuto();
     _clearSession();
     super.dispose();
   }
@@ -299,23 +282,17 @@ class VideoSourceSearchController extends ChangeNotifier {
     if (_alive(runId)) await startSearch();
   }
 
-  /// Searches all sources. In automatic mode it returns once a candidate is
-  /// claimed, every source and probe has finished, or the hard deadline hits.
-  Future<void> startSearch() async {
+  /// A match cancels the other requests. Failure requires every producer and
+  /// every probe it queued to finish.
+  Future<void> startSearch() => _searchTask = _search();
+
+  Future<void> _search() async {
     if (_disposed) return;
     _stopBackgroundWork();
-    _completeAuto();
     final runId = ++_runId;
     _matched = false;
     _clearSession();
     final operation = _operation;
-    final scheduler = _autoProbes = autoMatchMode
-        ? ProbeScheduler<SourceSearchResult>(
-            concurrency: SourceMatchEngine.raceConcurrency,
-            keyOf: (item) => item.key,
-            run: (item) => _runAutoProbe(runId, item),
-          )
-        : null;
     _searching = true;
     _notify();
 
@@ -328,7 +305,35 @@ class VideoSourceSearchController extends ChangeNotifier {
     }
     if (!_alive(runId)) return;
 
-    final memory = autoMatchMode ? _tryMemory(runId) : null;
+    final scheduler = _autoProbes = autoMatchMode
+        ? ProbeScheduler<SourceSearchResult>(
+            concurrency: SourceMatchEngine.raceConcurrency,
+            keyOf: (item) => item.key,
+            run: (item) async {
+              final probe = await _probeForPlayback(item, _episode);
+              if (!_alive(runId) || _matched || !probe.isInstantPlayable) {
+                return;
+              }
+              _matched = true;
+              _stopBackgroundWork();
+              unawaited(persistMatchMemory(item));
+              onMatchFound?.call(probe.data!);
+            },
+          )
+        : null;
+    if (scheduler != null) {
+      final memory = MatchMemoryService.read(bgmId: _bgmId, title: title);
+      if (memory != null) {
+        final item = SourceSearchResult(
+          Series(memory.seriesId, memory.title ?? ''),
+          source: memory.source,
+          displayName: memory.sourceDisplayName ?? memory.source,
+        );
+        if (_engine.score(item, _context).shouldProbeImmediately) {
+          scheduler.add(item);
+        }
+      }
+    }
     final sources = [
       for (final source in sourceCatalog.quickSearchSources)
         (key: source.key, error: '${source.displayName} 搜索失败'),
@@ -349,34 +354,15 @@ class VideoSourceSearchController extends ChangeNotifier {
             ...automaticAliases.where(activeAutoAliases.contains).take(3),
           ];
     _progressing.addAll(sources.map((source) => source.key));
-    final search = runConcurrent(
+    await runConcurrent(
       sources.length,
       autoMatchMode ? SourceMatchEngine.autoSearchConcurrency : 8,
       (i) => _searchSource(runId, operation, keywords, sources[i]),
     );
 
-    if (scheduler == null) {
-      await search;
-    } else {
-      final done = _autoDone = Completer<void>();
-      _deadline = Timer(
-        SourceMatchEngine.hardDeadline,
-        () => _settleAuto(runId),
-      );
-      unawaited(
-        () async {
-          try {
-            await memory;
-            await search;
-            await scheduler.drained;
-          } finally {
-            _settleAuto(runId);
-          }
-        }().catchError((Object e) {
-          Log.d('AutoMatch', 'aborted: $e');
-        }),
-      );
-      await done.future;
+    await scheduler?.drained;
+    if (autoMatchMode && _alive(runId) && !_matched) {
+      await MatchMemoryService.remove(bgmId: _bgmId, title: title);
     }
     _finishRun(runId);
   }
@@ -385,27 +371,16 @@ class VideoSourceSearchController extends ChangeNotifier {
     if (!_alive(runId)) return;
     _searching = false;
     _notify();
-    if (autoMatchMode && !_matched && !_userSelected) onMatchFailed?.call();
+    if (autoMatchMode && !_matched && _alive(runId)) onMatchFailed?.call();
   }
 
   void cancelSearch() {
+    if (_searching) _searchTask = null;
     _runId++;
     _stopBackgroundWork();
-    _completeAuto();
     if (_disposed) return;
     _searching = false;
     _notify();
-  }
-
-  void _settleAuto(int runId) {
-    if (!_alive(runId) || _autoSettled) return;
-    _stopBackgroundWork();
-    _completeAuto();
-  }
-
-  void _completeAuto() {
-    final done = _autoDone;
-    if (done != null && !done.isCompleted) done.complete();
   }
 
   /// Cancels searches and probes; unfinished probes return to pending so a
@@ -415,8 +390,6 @@ class VideoSourceSearchController extends ChangeNotifier {
       ..cancel()
       ..close();
     _operation = SourceOperation();
-    _deadline?.cancel();
-    _deadline = null;
     _autoProbes?.close();
     _progressing.clear();
     for (final probe in _probes.values) {
@@ -443,8 +416,6 @@ class VideoSourceSearchController extends ChangeNotifier {
     _catalogs.clear();
     _resetProbes();
     _probeSelection = null;
-    _autoProbesBySource.clear();
-    _autoProbeCount = 0;
   }
 
   void _resetProbes() {
@@ -457,35 +428,6 @@ class VideoSourceSearchController extends ChangeNotifier {
     _groups = null;
   }
 
-  Future<void> _tryMemory(int runId) async {
-    final memory = MatchMemoryService.read(bgmId: _bgmId, title: title);
-    if (memory == null) return;
-    final item = SourceSearchResult(
-      Series(memory.seriesId, memory.title ?? ''),
-      source: memory.source,
-      displayName: memory.sourceDisplayName ?? memory.source,
-    );
-    // A remembered match must still pass the current title check, so an old
-    // mismatch (or a record without a title) is confirmed by normal search.
-    if (_engine.score(item, _context).shouldProbeImmediately) {
-      try {
-        final probe = await _probeForPlayback(item, _episode);
-        if (probe.isInstantPlayable) return _claim(runId, item, probe.data!);
-      } catch (_) {}
-    }
-    if (_alive(runId) && !_matched && !_userSelected && !_autoSettled) {
-      await MatchMemoryService.remove(bgmId: _bgmId, title: title);
-    }
-  }
-
-  void _claim(int runId, SourceSearchResult item, PlaybackRequest data) {
-    if (!_alive(runId) || _matched || _userSelected || _autoSettled) return;
-    _matched = true;
-    _settleAuto(runId);
-    onMatchFound?.call(data);
-    unawaited(persistMatchMemory(item));
-  }
-
   Future<void> _searchSource(
     int runId,
     SourceOperation operation,
@@ -494,10 +436,7 @@ class VideoSourceSearchController extends ChangeNotifier {
   ) async {
     if (operation.isCancelled) return;
     var failures = 0;
-    final search = SourceOperation(
-      parent: operation,
-      timeout: SourceMatchEngine.sourceSearchBudget,
-    );
+    final search = SourceOperation(parent: operation);
     Future<List<SourceSearchResult>> load(String keyword) async {
       try {
         return await search.run(
@@ -529,7 +468,7 @@ class VideoSourceSearchController extends ChangeNotifier {
       }
       if (!_alive(runId) || operation.isCancelled) return;
       _appendResults(source.key, rows);
-      if (rows.isEmpty && (search.timedOut || failures == keywords.length)) {
+      if (rows.isEmpty && failures == keywords.length) {
         _errors.add(source.error);
       }
       _progressing.remove(source.key);
@@ -551,62 +490,31 @@ class VideoSourceSearchController extends ChangeNotifier {
 
   void _appendResults(String source, List<SourceSearchResult> rows) {
     final context = _context;
-    final before = _sourceCounts[source] ?? 0;
-    var count = before;
-    SourceMatchScore? first;
-    SourceMatchScore? second;
+    var count = _sourceCounts[source] ?? 0;
+    final candidates = <SourceMatchScore>[];
     for (final item in rows) {
-      if (_results.length >= _maxResults || count >= _maxResultsPerSource) {
-        break;
-      }
       final key = item.key;
-      if (_results.containsKey(key)) continue;
+      if (_scores.containsKey(key)) continue;
       final score = _engine.score(item, context);
       if (item.source != 'internal' &&
           score.confidence < SourceMatchEngine.admissionConfidence) {
         continue;
       }
-      _scores[key] = score;
-      _results[key] = item;
-      count++;
-      // Each source runs at most two probes; keep its two best in one pass.
-      if (autoMatchMode && score.shouldProbeImmediately) {
-        if (first == null || score.confidence > first.confidence) {
-          second = first;
-          first = score;
-        } else if (second == null || score.confidence > second.confidence) {
-          second = score;
-        }
+      if (_results.length < _maxResults && count < _maxResultsPerSource) {
+        _results[key] = item;
+        count++;
+      } else if (!score.shouldProbeImmediately) {
+        continue;
       }
+      // The switcher's display limit must not hide a match from playback.
+      _scores[key] = score;
+      if (autoMatchMode && score.shouldProbeImmediately) candidates.add(score);
     }
-    if (count == before) return;
     _sourceCounts[source] = count;
     _groups = null;
-    if (first != null) _enqueueAutoProbe(first.candidate);
-    if (second != null) _enqueueAutoProbe(second.candidate);
-  }
-
-  void _enqueueAutoProbe(SourceSearchResult item) {
-    final scheduler = _autoProbes;
-    if (scheduler == null ||
-        scheduler.isClosed ||
-        _autoProbeCount >= SourceMatchEngine.maxAutoProbes) {
-      return;
-    }
-    final used = _autoProbesBySource[item.source] ?? 0;
-    if (used >= SourceMatchEngine.raceProbesPerSource || !scheduler.add(item)) {
-      return;
-    }
-    _autoProbesBySource[item.source] = used + 1;
-    _autoProbeCount++;
-  }
-
-  Future<void> _runAutoProbe(int runId, SourceSearchResult item) async {
-    try {
-      final probe = await _probeForPlayback(item, _episode);
-      if (probe.isInstantPlayable) _claim(runId, item, probe.data!);
-    } catch (_) {
-      // Cancellation of this run releases the scheduler slot.
+    candidates.sort(SourceMatchEngine.compareScores);
+    for (final score in candidates) {
+      _autoProbes!.add(score.candidate);
     }
   }
 
@@ -620,33 +528,53 @@ class VideoSourceSearchController extends ChangeNotifier {
     raceMode: true,
   );
 
-  /// Player recovery: the best remaining confident candidate that plays.
-  Future<PlaybackRequest?> findNextPlayableCandidate({
-    required Set<String> excludedSources,
-    int? episodeIndex,
-  }) async {
+  /// Tries the current catalog first, then each matching catalog in score order.
+  Stream<(PlaybackRequest, SourceSearchResult?)> remainingPlaybackRoutes(
+    PlaybackRequest current,
+    Set<(String, String)> tried,
+  ) async* {
+    final episode = current.episodeIndex ?? 0;
+    Iterable<PlaybackRequest> routes(PlaybackRequest catalog) sync* {
+      if (episode < 0 || episode >= catalog.episodes.length) return;
+      final entry = catalog.episodes[episode];
+      for (final line in entry.distinctLineIndexes(catalog.lineIndex ?? 1)) {
+        if (tried.add((catalog.source, entry.lineAt(line)!))) {
+          yield catalog.copyWith(episodeIndex: episode, lineIndex: line);
+        }
+      }
+    }
+
+    for (final route in routes(current)) {
+      yield (route, null);
+    }
+    if (_disposed) return;
+    final task = _searchTask ?? startSearch();
     final runId = _runId;
+    await task;
+    if (!_alive(runId)) return;
+    final currentId =
+        current.metadata['seriesId'] ??
+        current.metadata['seriesUrl'] ??
+        current.metadata['id'];
     final ranked = [
-      for (final item in _results.values)
-        if (item.source != 'internal' && !excludedSources.contains(item.source))
-          if (_scores[item.key]! case final score
-              when score.shouldProbeImmediately)
-            score,
+      for (final score in _scores.values)
+        if (score.shouldProbeImmediately &&
+            score.candidate.source != 'internal' &&
+            !(score.candidate.source == current.source &&
+                score.candidate.id == currentId?.toString()))
+          score,
     ]..sort(SourceMatchEngine.compareScores);
     for (final score in ranked) {
-      if (!_alive(runId)) return null;
+      if (!_alive(runId)) return;
       try {
-        final probe = await _probeForPlayback(
-          score.candidate,
-          episodeIndex ?? _episode,
-        );
-        if (probe.isInstantPlayable) {
-          unawaited(persistMatchMemory(score.candidate));
-          return probe.data;
+        final probe = await _probeForPlayback(score.candidate, episode);
+        if (!_alive(runId)) return;
+        if (!probe.isInstantPlayable) continue;
+        for (final route in routes(probe.data!)) {
+          yield (route, score.candidate);
         }
       } catch (_) {}
     }
-    return null;
   }
 
   Future<void> persistMatchMemory(SourceSearchResult item) =>
@@ -756,20 +684,13 @@ class VideoSourceSearchController extends ChangeNotifier {
     bool raceMode,
   ) async {
     final parent = _operation;
-    final operation = probe._operation = SourceOperation(
-      parent: parent,
-      timeout: raceMode ? raceTimeout : candidateTimeout,
-    );
+    final operation = probe._operation = SourceOperation(parent: parent);
     probe.status = SourceProbeStatus.resolving;
     _changed();
     try {
       await operation.run(() => _resolveMedia(probe, raceMode));
     } catch (_) {
-      // Cancellation belongs to the caller; a timeout or failure marks the probe.
-      if (parent.isCancelled ||
-          (operation.isCancelled && !operation.timedOut)) {
-        rethrow;
-      }
+      if (operation.isCancelled) rethrow;
       probe
         ..status = SourceProbeStatus.failed
         ..data = null;
@@ -814,8 +735,7 @@ class VideoSourceSearchController extends ChangeNotifier {
           episodeIndex: ep,
           lineIndex: preferred,
           episodeId: token,
-          url: token,
-          httpHeaders: const {},
+          media: (url: token, httpHeaders: const {}),
         );
         probe.status = SourceProbeStatus.direct;
       } else {
@@ -824,74 +744,51 @@ class VideoSourceSearchController extends ChangeNotifier {
       return;
     }
 
-    // Preferred line first; a token shared by several lines is one route.
-    final limit = raceMode
-        ? SourceMatchEngine.maxLinesPerCandidate
-        : _manualMaxLines;
-    final lines = <(int, String)>[];
-    final seen = <String>{};
-    for (var i = 0; i <= episode.lines.length && lines.length < limit; i++) {
-      final line = i == 0 ? preferred : i;
-      if (i != 0 && line == preferred) continue;
-      if (episode.lineAt(line) case final token? when seen.add(token)) {
-        lines.add((line, token));
-      }
-    }
-
+    final lines = episode.distinctLineIndexes(preferred).iterator;
     final lineOperation = SourceOperation(parent: SourceOperation.current);
-    Object? lastError;
-    Future<bool> resolve((int, String) line) async {
-      final (index, token) = line;
-      try {
-        return await lineOperation.run(() async {
-          final media = await resolveLineMedia(
-            sourceKey: source,
-            lineToken: token,
+    Future<({int index, PlaybackMedia media})?> resolveNext() async {
+      while (!lineOperation.isCancelled && lines.moveNext()) {
+        final index = lines.current;
+        final token = episode.lineAt(index)!;
+        try {
+          final media = await lineOperation.run(
+            () => resolveLineMedia(sourceKey: source, lineToken: token),
           );
-          SourceOperation.check();
-          if (!MediaReadiness.isAcceptablePlaybackUrl(media.url)) {
-            throw StateError('线路返回不可播放地址');
+          if (MediaReadiness.isAcceptablePlaybackUrl(media.url)) {
+            return (index: index, media: media);
           }
-          if (probe.isInstantPlayable) return false;
-          data
-            ..lineIndex = index
-            ..storePrefetched(
-              episodeIndex: ep,
-              lineIndex: index,
-              episodeId: token,
-              url: media.url,
-              httpHeaders: media.httpHeaders,
-            );
-          probe
-            ..routeKey = _routeKey(source, token)
-            ..status = SourceProbeStatus.direct;
-          return true;
-        });
-      } catch (error) {
-        lastError = error;
-        return false;
+        } catch (_) {
+          // This worker can take another line while its sibling is still busy.
+        }
       }
+      return null;
     }
 
     try {
-      if (raceMode) {
-        await SourceOperation.current!.wait(
-          _firstAccepted([for (final line in lines) resolve(line)], (ok) => ok),
+      final winner = await _firstAccepted([
+        resolveNext(),
+        if (raceMode) resolveNext(),
+      ], (line) => line != null);
+      SourceOperation.check();
+      if (winner == null) throw StateError('无法解析播放地址');
+      final token = episode.lineAt(winner.index)!;
+      data
+        ..lineIndex = winner.index
+        ..storePrefetched(
+          episodeIndex: ep,
+          lineIndex: winner.index,
+          episodeId: token,
+          media: winner.media,
         );
-      } else {
-        for (final line in lines) {
-          if (await resolve(line)) break;
-          SourceOperation.check();
-        }
-      }
+      probe
+        ..routeKey = _routeKey(source, token)
+        ..status = SourceProbeStatus.direct;
     } finally {
       // The first playable line wins; its siblings stop here.
       lineOperation
         ..cancel()
         ..close();
     }
-    SourceOperation.check();
-    if (!probe.isInstantPlayable) throw lastError ?? StateError('无法解析播放地址');
   }
 
   @protected
@@ -899,19 +796,10 @@ class VideoSourceSearchController extends ChangeNotifier {
     required String sourceKey,
     required String lineToken,
   }) async {
-    final kind = MediaReadiness.classify(lineToken);
-    if (kind == MediaTokenKind.torrent) {
-      return (url: lineToken, httpHeaders: const <String, String>{});
-    }
     final adapter =
         _repository.adapterFor(sourceKey) ??
         (throw StateError('视频源不可用: $sourceKey'));
-    if (kind != MediaTokenKind.directMedia) {
-      return adapter.resolvePlaybackMedia(lineToken);
-    }
-    final media = await adapter.resolveDirectMedia(lineToken);
-    if (media.url.isEmpty) throw StateError('媒体地址不可访问');
-    return media;
+    return adapter.resolveLineMedia(lineToken);
   }
 
   String _routeKey(String source, String token) =>

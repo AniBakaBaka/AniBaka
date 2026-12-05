@@ -8,9 +8,7 @@ import 'package:baka/models/anime_schedule.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/pages/schedule/schedule_service.dart';
 import 'package:baka/widgets/anime/post_card.dart';
-import 'package:baka/widgets/common/refresh.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:url_launcher/url_launcher.dart';
@@ -30,7 +28,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
   final _scrollController = ScrollController();
   late final ScheduleService _service = widget.service ?? ScheduleService();
   List<ScheduleEntry> _entries = const [];
-  List<int> _groupSizes = const [];
+  final _simultaneous = <int, int>{};
   late DateTime _today = scheduleToday(_now());
   late DateTime _monday = _today.subtract(Duration(days: _today.weekday - 1));
   late int _selectedDay = _today.weekday - 1;
@@ -105,14 +103,12 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
               .where((entry) => contentFilter.allows(entry.post))
               .toList(growable: false)
         : entries;
-    _groupSizes = List.filled(_entries.length, 0);
-    for (var start = 0; start < _entries.length;) {
-      var end = start + 1;
-      while (end < _entries.length &&
-          _entries[end].time == _entries[start].time) {
-        end++;
-      }
-      _groupSizes[start] = end - start;
+    _simultaneous.clear();
+    var start = 0;
+    for (var end = 1; end <= _entries.length; end++) {
+      final time = _entries[start].time;
+      if (end < _entries.length && _entries[end].time == time) continue;
+      if (time != null && end - start > 1) _simultaneous[start] = end - start;
       start = end;
     }
   }
@@ -177,7 +173,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
             child: Column(
               children: [
                 _buildWeekSelector(theme),
-                if (_notice != null) _buildNotice(theme, _notice!),
+                if (_notice case final notice?) _buildNotice(theme, notice),
                 Expanded(
                   child: CallbackShortcuts(
                     bindings: {
@@ -190,10 +186,8 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
                     },
                     child: Focus(
                       autofocus: true,
-                      child: RefreshWrapper(
+                      child: RefreshIndicator(
                         onRefresh: () => _loadSchedule(force: true),
-                        onLoadMore: () async => false,
-                        showInitialIndicator: false,
                         child: GestureDetector(
                           onHorizontalDragEnd: (details) {
                             final velocity = details.primaryVelocity ?? 0;
@@ -205,9 +199,6 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
                           },
                           child: CustomScrollView(
                             controller: _scrollController,
-                            scrollCacheExtent: const ScrollCacheExtent.pixels(
-                              500,
-                            ),
                             physics: const AlwaysScrollableScrollPhysics(
                               parent: BouncingScrollPhysics(),
                             ),
@@ -227,13 +218,11 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
                                   ),
                                   sliver: SliverList.builder(
                                     itemCount: entries.length,
-                                    itemBuilder: (context, index) =>
+                                    addAutomaticKeepAlives: false,
+                                    itemBuilder: (_, index) =>
                                         _buildTimelineEntry(
-                                          entries[index],
-                                          _groupSizes[index],
-                                          index == entries.length - 1 ||
-                                              entries[index + 1].time !=
-                                                  entries[index].time,
+                                          entries,
+                                          index,
                                           theme,
                                         ),
                                   ),
@@ -432,13 +421,17 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
   );
 
   Widget _buildTimelineEntry(
-    ScheduleEntry entry,
-    int groupSize,
-    bool lastInGroup,
+    List<ScheduleEntry> entries,
+    int index,
     ThemeData theme,
   ) {
     final color = theme.colorScheme.primary;
+    final entry = entries[index];
     final time = entry.time;
+    final firstInGroup = index == 0 || entries[index - 1].time != time;
+    final lastInGroup =
+        index + 1 == entries.length || entries[index + 1].time != time;
+    final groupSize = _simultaneous[index];
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
     final narrow = MediaQuery.sizeOf(context).width < 360;
     final gutter = narrow || largeText ? 72.0 : 80.0;
@@ -459,7 +452,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
           children: [
             SizedBox(
               width: gutter,
-              child: groupSize == 0
+              child: !firstInGroup
                   ? null
                   : Padding(
                       padding: const EdgeInsets.only(top: 5, right: 10),
@@ -485,7 +478,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (time != null && groupSize > 1)
+                    if (groupSize != null)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8, top: 2),
                         child: DecoratedBox(
@@ -530,7 +523,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
             ),
           ],
         ),
-        if (groupSize > 0)
+        if (firstInGroup)
           Positioned(
             left: gutter - 4,
             top: 15,
@@ -670,7 +663,35 @@ class _ScheduleRow extends StatefulWidget {
 }
 
 class _ScheduleRowState extends State<_ScheduleRow> {
-  late final _labels = widget.service.loadEpisodeLabels(widget.entry);
+  Future<Map<String, String>>? _labels;
+  ValueNotifier<bool>? _scrolling;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_labels != null || widget.entry.bgmId == null) return;
+    _scrolling?.removeListener(_loadWhenIdle);
+    _scrolling = Scrollable.of(context).position.isScrollingNotifier;
+    if (_scrolling!.value) {
+      _scrolling!.addListener(_loadWhenIdle);
+    } else {
+      _labels = widget.service.loadEpisodeLabels(widget.entry);
+    }
+  }
+
+  void _loadWhenIdle() {
+    if (_scrolling!.value) return;
+    _scrolling!.removeListener(_loadWhenIdle);
+    setState(() {
+      _labels = widget.service.loadEpisodeLabels(widget.entry);
+    });
+  }
+
+  @override
+  void dispose() {
+    _scrolling?.removeListener(_loadWhenIdle);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -748,9 +769,10 @@ class _ScheduleRowState extends State<_ScheduleRow> {
                     builder: (context, snapshot) {
                       final label = snapshot.hasError
                           ? '章节加载失败，下拉重试'
-                          : snapshot.connectionState != ConnectionState.done
+                          : entry.bgmId != null &&
+                                snapshot.connectionState != ConnectionState.done
                           ? '正在加载章节…'
-                          : snapshot.data![entry.episodeDate ??
+                          : snapshot.data?[entry.episodeDate ??
                                     scheduleDate(entry.date)] ??
                                 (entry.date.isBefore(widget.today)
                                     ? '未查到当日章节'

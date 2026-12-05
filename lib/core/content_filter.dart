@@ -31,6 +31,47 @@ class ContentFilter extends ValueNotifier<bool> {
       : items;
 }
 
+/// Keeps the display list indexable while filtering only newly appended pages.
+class FilteredPages<T> extends ChangeNotifier
+    implements ValueListenable<List<T>> {
+  FilteredPages(this.isHidden) {
+    contentFilter.addListener(_onFilterChanged);
+  }
+
+  final bool Function(T) isHidden;
+  List<T> _items = [];
+  List<T>? _visible;
+
+  int get length => _items.length;
+
+  @override
+  List<T> get value => contentFilter.value
+      ? _visible ??= _items.where((item) => !isHidden(item)).toList()
+      : _items;
+
+  void addPage(List<T> page, {bool reset = false}) {
+    if (reset) {
+      _items = List.of(page);
+      _visible = null;
+    } else {
+      _items.addAll(page);
+      _visible?.addAll(page.where((item) => !isHidden(item)));
+    }
+    notifyListeners();
+  }
+
+  void _onFilterChanged() {
+    _visible = null;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    contentFilter.removeListener(_onFilterChanged);
+    super.dispose();
+  }
+}
+
 /// Dismissals of announcements and pinned comments. A dismissal applies to one
 /// content revision, across pages and restarts.
 class ContentVisibility extends ChangeNotifier {

@@ -6,7 +6,6 @@ import 'package:baka/widgets/common/refresh.dart';
 import 'package:baka/widgets/platform/windows/windows_home_widgets.dart';
 import 'package:baka/widgets/search/tag_filter_sheet.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 
 const _weekLabels = <String>['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const _rankLabels = <String>['总榜', '季榜', '月榜', '日榜'];
@@ -50,7 +49,6 @@ class WindowsHomePage extends StatelessWidget {
           loadMoreResetListenable: svc.filter,
           showInitialIndicator: false,
           child: CustomScrollView(
-            scrollCacheExtent: const ScrollCacheExtent.pixels(800),
             slivers: [
               _buildBanner(),
               _buildSchedule(textHeight),
@@ -237,8 +235,7 @@ class WindowsHomePage extends StatelessWidget {
     final tileWidth = (available - _feedColumnGap * (columns - 1)) / columns;
     return ValueListenableBuilder<HomeItems>(
       valueListenable: svc.feed,
-      builder: (context, rawItems, _) {
-        final items = contentFilter.visibleItems(rawItems);
+      builder: (context, items, _) {
         return SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: _gutter),
           sliver: SliverGrid(

@@ -1,129 +1,94 @@
+import 'package:baka/api/bgm.dart';
+import 'package:baka/api/post.dart';
+import 'package:baka/app/navigation.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/models/playback_request.dart';
-import 'package:baka/api/bgm.dart';
-import 'package:baka/api/post.dart';
-import 'package:baka/app/navigation.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/common/refresh.dart';
 import 'package:flutter/material.dart';
 
 class TagPage extends StatefulWidget {
+  const TagPage(this.tag, this.uid, {super.key});
+
   final String tag;
   final int uid;
-
-  const TagPage(this.tag, this.uid, {super.key});
 
   @override
   State<TagPage> createState() => _TagPageState();
 }
 
 class _TagPageState extends State<TagPage> {
-  List<Map> _items = [];
-  final _itemsRevision = ValueNotifier<int>(0);
-  int _page = 0;
-  bool _hasMore = true;
+  final _items = FilteredPages<Map<String, dynamic>>(ContentFilter.isNsfw);
+  int? _nextPage = 1;
 
-  Future<bool> _loadPage(int page) async {
+  Future<bool> _load({bool refresh = false}) async {
+    const pageSize = 15;
+    final page = refresh ? 1 : _nextPage;
+    if (page == null || (widget.tag.isEmpty && widget.uid == 0)) return false;
     try {
-      const pageSize = 15;
-      List<Map> posts = const [];
-      var received = 0;
-      if (widget.tag.isNotEmpty) {
-        final subjects = await searchBgm(
-          tags: [widget.tag],
-          limit: pageSize,
-          offset: (page - 1) * pageSize,
-        );
-        if (!mounted) return false;
-        received = subjects.length;
-        posts = convertBgmSubjectsToAppFormat(subjects, compact: true);
-      } else if (widget.uid != 0) {
-        posts = await getPost('', '', page, pageSize, uid: widget.uid);
-        received = posts.length;
-      }
-
-      if (!mounted) return posts.isNotEmpty;
-      _page = page;
-      // Use the raw page size: conversion can filter malformed subjects.
-      _hasMore = received == pageSize;
-      if (page == 1) {
-        _items = posts;
-        _itemsRevision.value++;
-      } else if (posts.isNotEmpty) {
-        _items.addAll(posts);
-        _itemsRevision.value++;
-      }
-      return _hasMore;
-    } catch (e) {
-      Log.w('Search', 'Error getting tag list: $e');
+      final byTag = widget.tag.isNotEmpty;
+      final raw = byTag
+          ? await searchBgm(
+              tags: [widget.tag],
+              limit: pageSize,
+              offset: (page - 1) * pageSize,
+            )
+          : await getPost('', '', page, pageSize, uid: widget.uid);
+      if (!mounted) return false;
+      _items.addPage(
+        byTag ? convertBgmSubjectsToAppFormat(raw, compact: true) : raw,
+        reset: page == 1,
+      );
+      _nextPage = raw.length == pageSize ? page + 1 : null;
+      return _nextPage != null;
+    } catch (error) {
+      Log.w('Search', '加载条目失败: $error');
       return false;
     }
   }
 
-  Future<void> _refresh() async {
-    await _loadPage(1);
-  }
-
-  Future<bool> _loadMore() =>
-      _hasMore ? _loadPage(_page + 1) : Future<bool>.value(false);
-
   @override
   void dispose() {
-    _items = const [];
-    _itemsRevision.dispose();
+    _items.dispose();
     super.dispose();
   }
-
-  void _openBgmSubject(Map data) => NavigationService.toPlayback(
-    context,
-    PlaybackRequest.fromMap(<String, dynamic>{
-      'title': data['title'],
-      'bgmId': data['bgmId'],
-      if (data['bgmImageUrl'] != null) 'bgmImageUrl': data['bgmImageUrl'],
-      if (data['score'] != null) 'score': data['score'],
-    }),
-    autoMatch: false,
-  );
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          widget.tag.isEmpty ? '用户上传' : widget.tag,
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-      ),
+      appBar: AppBar(title: Text(widget.tag.isEmpty ? '用户上传' : widget.tag)),
       body: RefreshWrapper(
-        onRefresh: _refresh,
-        onLoadMore: _loadMore,
-        child: ListenableBuilder(
-          listenable: Listenable.merge([_itemsRevision, contentFilter]),
-          builder: (context, _) {
-            final items = contentFilter.visibleItems(_items);
-            return GridView.builder(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(10),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: 0.58,
-              ),
-              itemCount: items.length,
-              itemBuilder: (_, index) {
-                final data = items[index];
-                return PostCard(
-                  data,
-                  onTap: widget.tag.isEmpty
-                      ? null
-                      : () => _openBgmSubject(data),
-                );
-              },
-            );
-          },
+        onRefresh: () => _load(refresh: true),
+        onLoadMore: _load,
+        child: ValueListenableBuilder(
+          valueListenable: _items,
+          builder: (context, items, _) => GridView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(10),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 0.58,
+            ),
+            addAutomaticKeepAlives: false,
+            itemCount: items.length,
+            itemBuilder: (context, index) {
+              final item = items[index];
+              return PostCard(
+                item,
+                onTap: widget.tag.isEmpty
+                    ? null
+                    : () => NavigationService.toPlayback(
+                        context,
+                        PlaybackRequest.fromMap(item),
+                        autoMatch: false,
+                      ),
+              );
+            },
+          ),
         ),
       ),
     );

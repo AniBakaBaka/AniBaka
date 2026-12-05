@@ -6,6 +6,7 @@ import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/baka_player/controller.dart';
 import 'package:baka/widgets/player/settings_panel.dart';
 import 'package:baka/widgets/player/skip_segments_panel.dart';
+import 'package:baka/widgets/settings/settings_widgets.dart';
 
 class PlayerSettingsPage extends StatelessWidget {
   const PlayerSettingsPage({required this.controller, super.key});
@@ -19,9 +20,6 @@ class PlayerSettingsPage extends StatelessWidget {
     context,
     PlayerSettingsPage(controller: controller),
   );
-
-  void _set(PlaybackPreferences next, {bool persist = true}) =>
-      controller.updatePreferences(next, persist: persist);
 
   @override
   Widget build(BuildContext context) {
@@ -39,25 +37,33 @@ class PlayerSettingsPage extends StatelessWidget {
                 PanelSwitchTile(
                   title: '记住播放位置',
                   value: p.rememberLastPosition,
-                  onChanged: (v) => _set(p.copyWith(rememberLastPosition: v)),
+                  onChanged: (v) => controller.updatePreferences(
+                    p.copyWith(rememberLastPosition: v),
+                  ),
                 ),
                 const PanelDivider(),
                 PanelSwitchTile(
                   title: '自动全屏',
                   value: p.autoFullscreen,
-                  onChanged: (v) => _set(p.copyWith(autoFullscreen: v)),
+                  onChanged: (v) => controller.updatePreferences(
+                    p.copyWith(autoFullscreen: v),
+                  ),
                 ),
                 const PanelDivider(),
                 PanelSwitchTile(
                   title: '显示系统时间',
                   value: p.showSystemTime,
-                  onChanged: (v) => _set(p.copyWith(showSystemTime: v)),
+                  onChanged: (v) => controller.updatePreferences(
+                    p.copyWith(showSystemTime: v),
+                  ),
                 ),
                 const PanelDivider(),
                 PanelSwitchTile(
                   title: '显示下一集按钮',
                   value: p.showNextEpisodeButton,
-                  onChanged: (v) => _set(p.copyWith(showNextEpisodeButton: v)),
+                  onChanged: (v) => controller.updatePreferences(
+                    p.copyWith(showNextEpisodeButton: v),
+                  ),
                 ),
               ],
             ),
@@ -68,7 +74,9 @@ class PlayerSettingsPage extends StatelessWidget {
                 PanelSwitchTile(
                   title: '自动跳过',
                   value: p.enableSkipOpEd,
-                  onChanged: (v) => _set(p.copyWith(enableSkipOpEd: v)),
+                  onChanged: (v) => controller.updatePreferences(
+                    p.copyWith(enableSkipOpEd: v),
+                  ),
                 ),
                 const PanelDivider(),
                 FilledButton.tonal(
@@ -86,22 +94,24 @@ class PlayerSettingsPage extends StatelessWidget {
             const PanelSectionTitle('手势'),
             PanelSettingsGroup(
               children: [
-                PanelSliderTile(
+                SettingsSliderTile(
                   title: '长按倍速',
                   value: p.longPressSpeed,
-                  valueLabel: '${p.longPressSpeed}x',
+                  formatLabel: (v) => '${v}x',
                   min: 1.5,
                   max: 5,
                   divisions: 7,
-                  onChanged: (v) =>
-                      _set(p.copyWith(longPressSpeed: v), persist: false),
-                  onChangeEnd: (v) => _set(p.copyWith(longPressSpeed: v)),
+                  onChanged: (v) => controller.updatePreferences(
+                    p.copyWith(longPressSpeed: v),
+                  ),
                 ),
                 const PanelDivider(),
                 PanelSwitchTile(
                   title: '双击',
                   value: p.enableDoubleTap,
-                  onChanged: (v) => _set(p.copyWith(enableDoubleTap: v)),
+                  onChanged: (v) => controller.updatePreferences(
+                    p.copyWith(enableDoubleTap: v),
+                  ),
                 ),
                 if (p.enableDoubleTap) ...[
                   const PanelDivider(),
@@ -109,22 +119,21 @@ class PlayerSettingsPage extends StatelessWidget {
                     title: '双击动作',
                     value: p.doubleTapAction,
                     options: PlaybackSettingsService.doubleTapActionLabels,
-                    onChanged: (v) => _set(p.copyWith(doubleTapAction: v)),
+                    onChanged: (v) => controller.updatePreferences(
+                      p.copyWith(doubleTapAction: v),
+                    ),
                   ),
                   const PanelDivider(),
-                  PanelSliderTile(
+                  SettingsSliderTile(
                     title: '快进时长',
                     value: p.doubleTapSeekDuration.toDouble(),
-                    valueLabel: '${p.doubleTapSeekDuration}秒',
+                    formatLabel: (v) => '${v.round()}秒',
                     min: 5,
                     max: 60,
                     divisions: 11,
-                    onChanged: (v) => _set(
+                    onChanged: (v) => controller.updatePreferences(
                       p.copyWith(doubleTapSeekDuration: v.round()),
-                      persist: false,
                     ),
-                    onChangeEnd: (v) =>
-                        _set(p.copyWith(doubleTapSeekDuration: v.round())),
                   ),
                 ],
               ],
@@ -136,14 +145,16 @@ class PlayerSettingsPage extends StatelessWidget {
                 PanelSwitchTile(
                   title: 'HLS 视频去广告',
                   value: p.filterHlsAds,
-                  onChanged: (v) => _set(p.copyWith(filterHlsAds: v)),
+                  onChanged: (v) =>
+                      controller.updatePreferences(p.copyWith(filterHlsAds: v)),
                 ),
                 const PanelDivider(),
                 PanelSelectTile(
                   title: '硬件解码',
                   value: p.hwdecMode,
                   options: PlaybackSettingsService.hwdecModeLabelsForPlatform,
-                  onChanged: (v) => _set(p.copyWith(hwdecMode: v)),
+                  onChanged: (v) =>
+                      controller.updatePreferences(p.copyWith(hwdecMode: v)),
                 ),
                 const PanelDivider(),
                 PanelSelectTile(
@@ -151,7 +162,9 @@ class PlayerSettingsPage extends StatelessWidget {
                   value: p.videoRenderer,
                   options:
                       PlaybackSettingsService.videoRendererLabelsForPlatform,
-                  onChanged: (v) => _set(p.copyWith(videoRenderer: v)),
+                  onChanged: (v) => controller.updatePreferences(
+                    p.copyWith(videoRenderer: v),
+                  ),
                 ),
               ],
             ),

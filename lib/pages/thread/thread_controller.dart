@@ -1,7 +1,7 @@
-import 'package:baka/core/app_logger.dart';
 import 'dart:async';
 
 import 'package:baka/api/post.dart';
+import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:flutter/foundation.dart';
 
@@ -14,18 +14,17 @@ class ThreadController extends ChangeNotifier {
   final int pid;
   List<Map> comments = [];
   final _seenIds = <int>{};
-  int _page = 0;
-  int _requestPage = 1;
+  int _nextPage = 1;
   bool hasMore = true;
   Object? error;
   Completer<void>? _abort;
   Future<void>? _task;
   bool _disposed = false;
 
-  bool get isRefreshing => _task != null && _requestPage == 1;
-  bool get isLoadingMore => _task != null && _requestPage > 1;
+  bool get isRefreshing => _task != null && _nextPage == 1;
+  bool get isLoadingMore => _task != null && _nextPage > 1;
   bool get canLoadMore =>
-      _page > 0 && _task == null && hasMore && error == null;
+      _nextPage > 1 && _task == null && hasMore && error == null;
 
   Future<void> load({bool refresh = false}) {
     if (_disposed) return Future.value();
@@ -34,9 +33,9 @@ class ThreadController extends ChangeNotifier {
 
     _abort?.complete();
     final abort = _abort = Completer<void>();
-    _requestPage = refresh ? 1 : (error != null ? _requestPage : _page + 1);
+    if (refresh) _nextPage = 1;
     error = null;
-    final task = _task = _load(_requestPage, abort);
+    final task = _task = _load(_nextPage, abort);
     notifyListeners();
     return task;
   }
@@ -52,10 +51,9 @@ class ThreadController extends ChangeNotifier {
             AppStorage.threadCommentsBox,
             ttl: const Duration(hours: 1),
           );
-          if (_page == 0) {
+          if (comments.isEmpty) {
             final cached = cache.read('raw_comments_$pid', allowExpired: true);
             if (cached is List && cached.isNotEmpty) {
-              // Cache is display-only until page one replaces it; no copy needed.
               comments = cached.cast<Map>();
               notifyListeners();
             }
@@ -86,20 +84,16 @@ class ThreadController extends ChangeNotifier {
           if (_seenIds.add(comment['id'] as int)) comments.add(comment);
         }
       }
-      _page = page;
-      // The API groups replies after pagination and exposes no total/has_more.
-      // Keep the legacy length heuristic until the server supplies that contract.
+      _nextPage = page + 1;
       hasMore = result.length >= pageSize;
       if (cache != null) {
-        try {
-          // Keep only page one in Hive; later appends must not grow the cache.
-          await cache.write(
-            'raw_comments_$pid',
-            List<Map>.of(result, growable: false),
-          );
-        } catch (error) {
-          Log.w('Thread', '保存评论缓存失败: $error');
-        }
+        unawaited(
+          cache
+              .write('raw_comments_$pid', List<Map>.of(result))
+              .catchError(
+                (Object error) => Log.w('Thread', '保存评论缓存失败: $error'),
+              ),
+        );
       }
     } catch (failure) {
       if (abort == _abort) error = failure;

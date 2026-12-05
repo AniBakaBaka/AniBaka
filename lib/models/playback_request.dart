@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'package:baka/models/playback_episode.dart';
 import 'package:baka/utils/json_values.dart';
 
+typedef PlaybackMedia = ({String url, Map<String, String> httpHeaders});
+
 /// Shared handoff between matching, navigation and a playback session.
 /// Each consumer owns its selection; immutable catalogs are shared. Legacy
 /// fields are decoded only at the old page boundary, never written back.
@@ -46,8 +48,8 @@ class PlaybackRequest {
     final legacyCloud =
         source.isEmpty && bgmId > 0 && toInt(data['id']) == bgmId;
     return PlaybackRequest.fromMap(data, source: legacyCloud ? 'bgm' : source)
-      ..episodeIndex = data['index'] as int?
-      ..lineIndex = data['url'] as int?;
+      ..episodeIndex = toInt(data['index'])
+      ..lineIndex = toInt(data['url']);
   }
 
   static const _typedKeys = {
@@ -107,16 +109,14 @@ class PlaybackRequest {
     required int episodeIndex,
     required int lineIndex,
     required String episodeId,
-    required String url,
-    required Map<String, String> httpHeaders,
+    required PlaybackMedia media,
   }) {
     prefetched = PrefetchedMedia(
       source: source,
       episodeIndex: episodeIndex,
       lineIndex: lineIndex,
       episodeId: episodeId,
-      url: url,
-      httpHeaders: httpHeaders,
+      media: media,
       resolvedAt: DateTime.now().millisecondsSinceEpoch,
     );
   }
@@ -128,20 +128,19 @@ class PrefetchedMedia {
     required this.episodeIndex,
     required this.lineIndex,
     required this.episodeId,
-    required this.url,
-    required this.httpHeaders,
+    required this.media,
     required this.resolvedAt,
   });
-  final String source, episodeId, url;
+  final String source, episodeId;
   final int episodeIndex, lineIndex, resolvedAt;
-  final Map<String, String> httpHeaders;
+  final PlaybackMedia media;
 
   bool matches(String sourceKey, int episode, int line, String id, int now) =>
       source == sourceKey &&
       episodeIndex == episode &&
       lineIndex == line &&
       episodeId == id &&
-      url.isNotEmpty &&
+      media.url.isNotEmpty &&
       now >= resolvedAt &&
       now - resolvedAt <= const Duration(minutes: 10).inMilliseconds;
 }

@@ -1,5 +1,4 @@
 import 'package:baka/core/app_logger.dart';
-import 'package:baka/core/content_filter.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:flutter/material.dart';
@@ -12,7 +11,6 @@ import 'package:baka/models/playback_request.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 import 'package:baka/widgets/anime/post_card.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
 
 class TvSearchPage extends StatefulWidget {
   final String? initialKeyword;
@@ -23,35 +21,14 @@ class TvSearchPage extends StatefulWidget {
 }
 
 class _TvSearchPageState extends State<TvSearchPage> {
-  late final AnimeSearchController _svc;
-  final _searchController = TextEditingController();
+  late final _svc = AnimeSearchController(
+    initialKeyword: widget.initialKeyword,
+  );
   final _searchBoxFocusNode = FocusNode();
   final _textFieldFocusNode = FocusNode();
-  late final _resultChanges = Listenable.merge([
-    _svc.isLoadingNotifier,
-    _svc.resultsNotifier,
-    contentFilter,
-  ]);
-
-  @override
-  void initState() {
-    super.initState();
-    _svc = AnimeSearchController();
-    _initSearch();
-  }
-
-  Future<void> _initSearch() async {
-    await _svc.init(initialKeyword: widget.initialKeyword);
-    if (!mounted) return;
-    if (widget.initialKeyword != null) {
-      _searchController.text = _svc.keywordNotifier.value;
-      await _svc.search(_svc.keywordNotifier.value);
-    }
-  }
 
   @override
   void dispose() {
-    _searchController.dispose();
     _searchBoxFocusNode.dispose();
     _textFieldFocusNode.dispose();
     _svc.dispose();
@@ -144,7 +121,7 @@ class _TvSearchPageState extends State<TvSearchPage> {
                             const SizedBox(width: 12),
                             Expanded(
                               child: TextField(
-                                controller: _searchController,
+                                controller: _svc.input,
                                 focusNode: _textFieldFocusNode,
                                 style: TextStyle(
                                   color: context.tvTextColor,
@@ -162,23 +139,23 @@ class _TvSearchPageState extends State<TvSearchPage> {
                                 ),
                                 onTap: _activateSearchField,
                                 onEditingComplete: _finishSearchEditing,
-                                onSubmitted: (v) {
-                                  _svc.search(v);
+                                onSubmitted: (_) {
+                                  _svc.submit();
                                   _finishSearchEditing();
                                 },
                                 textInputAction: TextInputAction.search,
                               ),
                             ),
                             ValueListenableBuilder<TextEditingValue>(
-                              valueListenable: _searchController,
+                              valueListenable: _svc.input,
                               builder: (_, value, _) {
                                 if (value.text.isEmpty) {
                                   return const SizedBox.shrink();
                                 }
                                 return TvFocusable(
                                   onPressed: () {
-                                    _searchController.clear();
-                                    _svc.resetSearch();
+                                    _svc.input.clear();
+                                    _svc.submit();
                                   },
                                   borderRadius: BorderRadius.circular(12),
                                   enableScale: false,
@@ -210,10 +187,7 @@ class _TvSearchPageState extends State<TvSearchPage> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    ValueListenableBuilder<List<String>>(
-                      valueListenable: _svc.sourceLabelsNotifier,
-                      builder: (_, labels, _) => _buildSourceChips(labels),
-                    ),
+                    _buildSourceChips(),
 
                     const SizedBox(height: 24),
                     Expanded(child: _buildRecentHistoryView()),
@@ -226,14 +200,11 @@ class _TvSearchPageState extends State<TvSearchPage> {
 
             Expanded(
               flex: 6,
-              child: ValueListenableBuilder<bool>(
-                valueListenable: _svc.showResultsNotifier,
-                builder: (_, showResults, _) {
-                  if (!showResults) {
-                    return _buildPlaceholderView();
-                  }
-                  return _buildResultsArea();
-                },
+              child: ValueListenableBuilder(
+                valueListenable: _svc.status,
+                builder: (_, status, _) => status == SearchStatus.history
+                    ? _buildPlaceholderView()
+                    : _buildResultsArea(status == SearchStatus.loading),
               ),
             ),
           ],
@@ -242,28 +213,21 @@ class _TvSearchPageState extends State<TvSearchPage> {
     );
   }
 
-  Widget _buildSourceChips(List<String> sources) {
+  Widget _buildSourceChips() {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      child: ValueListenableBuilder<int>(
-        valueListenable: _svc.selectedSourceIndexNotifier,
-        builder: (_, selectedIndex, _) => Row(
+      child: ValueListenableBuilder(
+        valueListenable: _svc.sources,
+        builder: (_, sources, _) => Row(
           children: [
-            for (var index = 0; index < sources.length; index++)
+            for (var index = 0; index < sources.items.length; index++)
               Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: TvFocusableChip(
-                  label: sources[index],
-                  isSelected: selectedIndex == index,
+                  label: sources.items[index].label,
+                  isSelected: sources.selected == index,
                   fontSize: 13,
-                  onPressed: () {
-                    if (_svc.selectedSourceIndexNotifier.value != index) {
-                      _svc.selectedSourceIndexNotifier.value = index;
-                      if (_svc.keywordNotifier.value.trim().isNotEmpty) {
-                        _svc.search(_svc.keywordNotifier.value);
-                      }
-                    }
-                  },
+                  onPressed: () => _svc.selectSource(index),
                 ),
               ),
           ],
@@ -274,7 +238,7 @@ class _TvSearchPageState extends State<TvSearchPage> {
 
   Widget _buildRecentHistoryView() {
     return ValueListenableBuilder<List<String>>(
-      valueListenable: _svc.searchHistoryNotifier,
+      valueListenable: _svc.history,
       builder: (_, history, _) {
         if (history.isEmpty) return const SizedBox.shrink();
         return Column(
@@ -292,7 +256,7 @@ class _TvSearchPageState extends State<TvSearchPage> {
                 ),
                 const Spacer(),
                 TvFocusable(
-                  onPressed: () => _svc.clearSearchHistory(),
+                  onPressed: _svc.clearHistory,
                   borderRadius: BorderRadius.circular(12),
                   enableScale: false,
                   enableGlow: false,
@@ -320,8 +284,8 @@ class _TvSearchPageState extends State<TvSearchPage> {
                         label: item,
                         fontSize: 13,
                         onPressed: () {
-                          _searchController.text = item;
-                          _svc.search(item);
+                          _svc.input.text = item;
+                          _svc.submit();
                         },
                       ),
                   ],
@@ -359,32 +323,12 @@ class _TvSearchPageState extends State<TvSearchPage> {
     );
   }
 
-  Widget _buildResultsArea() {
-    return ListenableBuilder(
-      listenable: _resultChanges,
-      builder: (context, _) {
-        final isLoading = _svc.isLoadingNotifier.value;
-        final results = contentFilter.visibleItems(_svc.resultsNotifier.value);
+  Widget _buildResultsArea(bool isLoading) {
+    return ValueListenableBuilder(
+      valueListenable: _svc.results,
+      builder: (context, results, _) {
         if (isLoading && results.isEmpty) {
-          return AppSkeletonizer(
-            enabled: true,
-            child: GridView.builder(
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 4,
-                childAspectRatio: 0.55,
-                crossAxisSpacing: 16,
-                mainAxisSpacing: 24,
-              ),
-              itemCount: 8,
-              itemBuilder: (context, index) => Container(
-                decoration: BoxDecoration(
-                  color: Colors.white10,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-          );
+          return const Center(child: Text('正在搜索…'));
         }
 
         if (results.isEmpty) {
@@ -422,9 +366,8 @@ class _TvSearchPageState extends State<TvSearchPage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (isLoading) const LinearProgressIndicator(),
             Text(
-              '搜索结果 (${results.length})',
+              isLoading ? '已找到 ${results.length} 项，正在搜索其他源…' : '搜索结果 (${results.length})',
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,

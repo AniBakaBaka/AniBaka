@@ -113,24 +113,22 @@ void main() {
     expect(controller.calls.length, 1);
   });
 
-  test('deadline cancels work and never adopts a late result', () async {
+  test('a transport timeout settles the failed line', () async {
     repository.data = catalog([
       ['slow'],
     ]);
-    final controller = _Controller(timeout: const Duration(milliseconds: 30))
-      ..pending['slow'] = Completer<String>();
+    final controller = _Controller()..pending['slow'] = Completer<String>();
     addTearDown(controller.dispose);
-    final probe = await controller.ensureCandidatePlayable(
+    final work = controller.ensureCandidatePlayable(
       result(),
       episodeIndex: 0,
       preferredLine: 1,
       raceMode: true,
     );
-    expect(probe.status, SourceProbeStatus.failed);
-    expect(probe.isReady, isFalse);
+    await controller.started.future;
+    controller.pending['slow']!.completeError(TimeoutException('media'));
+    final probe = await work;
     expect(controller.operations.single.isCancelled, isTrue);
-    controller.pending['slow']!.complete('https://fixture.test/late.mp4');
-    await Future<void>.delayed(Duration.zero);
     expect(probe.status, SourceProbeStatus.failed);
     expect(probe.data, isNull);
   });
@@ -270,19 +268,20 @@ void main() {
     },
   );
 
-  test('candidate deadline cancels a pending catalog too', () async {
+  test('a catalog timeout fails the candidate without probing media', () async {
     repository.catalogGate = Completer<void>();
-    final controller = _Controller(timeout: const Duration(milliseconds: 30));
+    final controller = _Controller();
     addTearDown(controller.dispose);
-    final probe = await controller.ensureCandidatePlayable(
+    final work = controller.ensureCandidatePlayable(
       result(),
       episodeIndex: 0,
       preferredLine: 1,
     );
-    expect(probe.status, SourceProbeStatus.failed);
+    await repository.catalogStarted.future;
+    repository.catalogGate!.completeError(TimeoutException('catalog'));
+    expect((await work).status, SourceProbeStatus.failed);
     expect(repository.catalogOperation!.isCancelled, isTrue);
     expect(controller.calls, isEmpty);
-    repository.catalogGate!.complete();
   });
 
   test('immediate retry survives cleanup from a cancelled probe', () async {
@@ -321,7 +320,7 @@ void main() {
     );
     controller.pending['slow']!.complete('https://fixture.test/second.mp4');
     expect(
-      (await second).data!.prefetched!.url,
+      (await second).data!.prefetched!.media.url,
       'https://fixture.test/second.mp4',
     );
   });
@@ -439,6 +438,69 @@ void main() {
     expect(controller.progressingSources, isEmpty);
   });
 
+  testWidgets('fast failures cannot cancel a slower playable source', (
+    tester,
+  ) async {
+    final sources = AdapterRegistry.builtinSources.take(3).toList();
+    (sourceCatalog as _Catalog).sources = sources;
+    final lateSearch = Completer<List<SourceSearchResult>>();
+    repository.searcher = (source, _) async {
+      if (source == sources.first.key) throw StateError('offline');
+      if (source == sources.last.key) return lateSearch.future;
+      return [result('dead', source)];
+    };
+    repository.catalogFor = (item) => catalog([
+      [item.id],
+    ]);
+    final matches = <PlaybackRequest>[];
+    var failures = 0;
+    final controller =
+        _Controller(
+            autoMatch: true,
+            onMatch: matches.add,
+            onMatchFailed: () => failures++,
+          )
+          ..fail.add('dead')
+          ..pending['slow'] = Completer<String>();
+    addTearDown(controller.dispose);
+    addTearDown(() => MatchMemoryService.remove(title: 'Example'));
+
+    final search = controller.startSearch();
+    await tester.pump();
+    expect(controller.calls, ['dead']);
+    await tester.pump(const Duration(seconds: 20));
+    expect(failures, 0);
+    lateSearch.complete([result('slow', sources.last.key)]);
+    await tester.pump();
+    expect(controller.calls, ['dead', 'slow']);
+    await tester.pump(const Duration(seconds: 20));
+    expect(controller.isSearching, isTrue);
+    controller.pending['slow']!.complete('https://fixture.test/slow.mp4');
+    await search;
+    expect(matches.single.prefetched!.episodeId, 'slow');
+    expect(failures, 0);
+  });
+
+  test('a later matching entry and its later lines remain eligible', () async {
+    repository.searcher = (source, _) async => [
+      for (var i = 0; i < 21; i++) result('entry$i', source),
+    ];
+    repository.catalogFor = (item) => catalog([
+      if (item.id == 'entry20') ['slow', 'slow', '', 'broken', 'valid'] else [],
+    ]);
+    final matches = <PlaybackRequest>[];
+    final controller = _Controller(autoMatch: true, onMatch: matches.add)
+      ..pending['slow'] = Completer<String>()
+      ..fail.add('broken');
+    addTearDown(controller.dispose);
+    addTearDown(() => MatchMemoryService.remove(title: 'Example'));
+    await controller.startSearch();
+    expect(matches.single.lineIndex, 5);
+    expect(matches.single.prefetched!.episodeId, 'valid');
+    expect(controller.calls, ['slow', 'broken', 'valid']);
+    expect(controller.operations.first.isCancelled, isTrue);
+  });
+
   test('short-title search only probes the actual work', () async {
     repository.searcher = (source, _) async => [
       SourceSearchResult(
@@ -549,11 +611,66 @@ void main() {
 
     expect(controller.results, hasLength(1));
     expect(
-      await controller.findNextPlayableCandidate(excludedSources: {}),
-      isNull,
+      await controller.remainingPlaybackRoutes(catalog([]), {}).toList(),
+      isEmpty,
     );
     expect(repository.loads, 0);
   });
+
+  testWidgets('recovery waits for sources still searching in the switcher', (
+    tester,
+  ) async {
+    final sources = AdapterRegistry.builtinSources.take(2).toList();
+    (sourceCatalog as _Catalog).sources = sources;
+    final lateRows = Completer<List<SourceSearchResult>>();
+    repository.searcher = (source, _) async => source == sources.first.key
+        ? [result('dead', source)]
+        : lateRows.future;
+    repository.catalogFor = (item) => catalog([
+      [item.id],
+    ], source: item.source);
+    final controller = _Controller()..fail.add('dead');
+    addTearDown(controller.dispose);
+    final search = controller.startSearch();
+    await tester.pump();
+    expect(controller.results.single.id, 'dead');
+    final recovery = controller.remainingPlaybackRoutes(catalog([]), {}).first;
+    lateRows.complete([result('good', sources.last.key)]);
+    await search;
+    expect((await recovery).$1.prefetched!.episodeId, 'good');
+    expect(repository.searchOperations.length, 2);
+  });
+
+  test(
+    'recovery exhausts earlier lines and other entries on the same source',
+    () async {
+      final source = AdapterRegistry.builtinSources.first.key;
+      repository.searcher = (_, _) async => [
+        result('old', source),
+        result('next', source),
+      ];
+      repository.catalogFor = (_) => catalog([
+        ['next-fast', 'next-backup'],
+      ], source: source);
+      final controller = _Controller();
+      addTearDown(controller.dispose);
+      final current = catalog(
+        [
+          ['earlier', '', 'dead', 'earlier'],
+        ],
+        source: source,
+      ).copyWith(lineIndex: 3, metadataUpdates: {'seriesId': 'old'});
+      final tried = {(source, 'dead')};
+      final routes = controller.remainingPlaybackRoutes(current, tried);
+      final tokens = <String>[];
+      await for (final (route, _) in routes) {
+        tokens.add(route.episodes.single.lineAt(route.lineIndex!)!);
+        if (tokens.length == 1) expect(repository.loads, 0);
+      }
+      expect(tokens, ['earlier', 'next-fast', 'next-backup']);
+      expect(repository.loads, 1);
+    },
+  );
 
   test('manual selection cancels automatic work before it can claim', () async {
     repository.data = catalog([
@@ -598,10 +715,9 @@ void main() {
 
 class _Catalog extends SourceCatalog {
   _Catalog() : super(Instances.sp);
+  List<AdapterDescriptor> sources = [AdapterRegistry.builtinSources.first];
   @override
-  List<AdapterDescriptor> get quickSearchSources => [
-    AdapterRegistry.builtinSources.first,
-  ];
+  List<AdapterDescriptor> get quickSearchSources => sources;
 }
 
 class _Repository extends SourceAdapterService {
@@ -645,23 +761,17 @@ class _Repository extends SourceAdapterService {
 
 class _Controller extends VideoSourceSearchController {
   _Controller({
-    this.timeout = const Duration(seconds: 15),
     String title = 'Example',
     super.seedData,
     bool autoMatch = false,
     void Function(PlaybackRequest)? onMatch,
     super.onMatchFailed,
   }) : super(title: title, autoMatchMode: autoMatch, onMatchFound: onMatch);
-  final Duration timeout;
   final pending = <String, Completer<String>>{};
   final calls = <String>[];
   final fail = <String>{};
   final operations = <SourceOperation>[];
   final started = Completer<void>();
-  @override
-  Duration get candidateTimeout => timeout;
-  @override
-  Duration get raceTimeout => timeout;
   @override
   Future<({String url, Map<String, String> httpHeaders})> resolveLineMedia({
     required String sourceKey,

@@ -9,6 +9,7 @@ import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_interpreter.dart';
 import 'package:baka/source/engine/recipes.dart';
 import 'package:baka/source/engine/rule_validator.dart';
+import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/runtime/request_scheduler.dart';
@@ -170,6 +171,19 @@ String _release(
     '${image.isEmpty ? '' : '<img src="$image">'}</li>';
 
 void main() {
+  test('catalog keeps line positions when a later line fills a gap', () {
+    final catalog = PlaybackCatalog.fromSources([
+      Source([Episode('a', 0, 'One'), Episode('c', 1000000, 'Special')]),
+      Source([Episode('b', 1, 'Two'), Episode('d', 0, 'Alternate')]),
+    ]);
+    expect(catalog.episodes.map((e) => e.title), ['One', 'Two', 'Special']);
+    expect(catalog.episodes.map((e) => e.lines), [
+      ['a', 'd'],
+      ['', 'b'],
+      ['c', ''],
+    ]);
+  });
+
   group('JSON and MacCMS output', () {
     const interpreter = PipelineInterpreter();
     final host = FakeHost(const {});
@@ -405,9 +419,10 @@ void main() {
     test(
       'filters releases and preserves numbered selection and sparse indexes',
       () {
-        final sources = TorrentRecordParser.parseSources(
-          html:
-              '<ul>${[_release('/low', '[A] Anime [02] 720'), _release('/high', '[A] Anime [02] 1080'), _release('/tie', '[A] Anime [02] 1080'), _release('/five', '[A] Anime [05] 720'), _release('/zero', '[A] Anime [00]'), _release('/fraction', '[A] Anime [02.5]'), _release('/batch', '[A] Anime [03] Batch'), _release('/other', '[A] Other [03]'), _release('/missing', '[A] Anime [Special]'), _release('', '[A] Anime [04]'), _release('/b-five', '[B] Anime [05]')].join()}</ul>',
+        final sources = TorrentRecordParser(
+          document: html.parse(
+            '<ul>${[_release('/low', '[A] Anime [02] 720'), _release('/high', '[A] Anime [02] 1080'), _release('/tie', '[A] Anime [02] 1080'), _release('/five', '[A] Anime [05] 720'), _release('/zero', '[A] Anime [00]'), _release('/fraction', '[A] Anime [02.5]'), _release('/batch', '[A] Anime [03] Batch'), _release('/other', '[A] Other [03]'), _release('/missing', '[A] Anime [Special]'), _release('', '[A] Anime [04]'), _release('/b-five', '[B] Anime [05]')].join()}</ul>',
+          ),
           params: _torrentParams({
             'episodeIndexMode': 'number',
             'expectedAnimeNameQuery': 'keyword',
@@ -417,8 +432,7 @@ void main() {
             'episodeNameTemplate': '第{episode:raw}话{sizeSuffix:raw}',
           }),
           baseUrl: _baseUrl,
-          contextUrl: '$_baseUrl/?keyword=Anime',
-        );
+        ).parseSources(contextUrl: '$_baseUrl/?keyword=Anime');
         expect(sources.map((s) => s.sourceName), ['A', 'B']);
         expect(sources.first.episodes.map((e) => e.episode), [1, 4]);
         expect(sources.first.episodes.map((e) => e.episodeId), [
@@ -434,11 +448,11 @@ void main() {
       final content =
           '<ul>${[_release('/three', '[A] Anime [03]'), _release('/one', '[A] Anime [01]'), _release('/one-again', '[A] Anime [01]'), _release('/special', '[A] Anime [Special]')].join()}</ul>';
       for (final descending in [false, true]) {
-        final episodes = TorrentRecordParser.parseSources(
-          html: content,
+        final episodes = TorrentRecordParser(
+          document: html.parse(content),
           params: _torrentParams({'sortDescending': descending}),
           baseUrl: _baseUrl,
-        ).single.episodes;
+        ).parseSources().single.episodes;
         expect(
           episodes.map((e) => e.episodeId),
           (descending
@@ -456,15 +470,15 @@ void main() {
         final content =
             '<ul>${[_release('/two', '[A] Anime [02]'), _release('/fraction', '[A] Anime [02.5]')].join()}</ul>';
         for (final descending in [false, true]) {
-          final source = TorrentRecordParser.parseSources(
-            html: content,
+          final source = TorrentRecordParser(
+            document: html.parse(content),
             params: _torrentParams({
               'episodeIndexMode': 'number',
               'allowFractionalEpisode': true,
               'sortDescending': descending,
             }),
             baseUrl: _baseUrl,
-          ).single;
+          ).parseSources().single;
           expect(source.episodes.single.episode, 1);
           expect(
             source.episodes.single.episodeId,
@@ -477,14 +491,14 @@ void main() {
     test(
       'container labels and declared resource alternatives retain exact-source magnets',
       () {
-        final sources = TorrentRecordParser.parseSources(
-          html: '''<nav><b>Group A</b><b>Group B</b></nav>
+        final sources = TorrentRecordParser(
+          document: html.parse('''<nav><b>Group A</b><b>Group B</b></nav>
           <section><ul><li><span>[A] Anime [02]</span>
             <input data-magnet="magnet:?xt=urn:btih:a">
             <a href="/a.torrent">torrent</a></li></ul></section>
           <section><ul><li><span>[B] Anime [05]</span>
             <a href="magnet:?xt=urn:btih:b&amp;xs=https%3A%2F%2Fexample.com%2Fb.torrent">magnet</a>
-            <a href="/b.torrent">torrent</a></li></ul></section>''',
+            <a href="/b.torrent">torrent</a></li></ul></section>'''),
           params: _torrentParams({
             'sourceContainerSelectors': ['.missing', 'section'],
             'sourceLabelSelector': 'nav b',
@@ -499,7 +513,7 @@ void main() {
             'episodeIndexMode': 'number',
           }),
           baseUrl: _baseUrl,
-        );
+        ).parseSources();
         expect(sources.map((s) => s.sourceName), ['Group A', 'Group B']);
         expect(sources.map((s) => s.episodes.single.episode), [1, 4]);
         for (final source in sources) {
@@ -511,12 +525,13 @@ void main() {
     );
 
     test('source order follows the first accepted release', () {
-      final sources = TorrentRecordParser.parseSources(
-        html:
-            '<ul>${[_release('/excluded', '[A] Anime [01] Batch'), _release('/b', '[B] Anime [01]'), _release('/a', '[A] Anime [02]')].join()}</ul>',
+      final sources = TorrentRecordParser(
+        document: html.parse(
+          '<ul>${[_release('/excluded', '[A] Anime [01] Batch'), _release('/b', '[B] Anime [01]'), _release('/a', '[A] Anime [02]')].join()}</ul>',
+        ),
         params: _torrentParams(),
         baseUrl: _baseUrl,
-      );
+      ).parseSources();
       expect(sources.map((source) => source.sourceName), ['B', 'A']);
     });
 
@@ -525,11 +540,11 @@ void main() {
       () {
         final content = '<ul>${_release('/one', '[A] Anime [01]')}</ul>';
         expect(
-          TorrentRecordParser.parseSeries(
-            html: content,
+          TorrentRecordParser(
+            document: html.parse(content),
             params: _torrentParams({'rowSelector': '.missing'}),
             baseUrl: _baseUrl,
-          ),
+          ).parseSeries(),
           isEmpty,
         );
         for (final params in [
@@ -547,24 +562,24 @@ void main() {
           },
         ]) {
           expect(
-            () => TorrentRecordParser.parseSeries(
-              html: content,
+            () => TorrentRecordParser(
+              document: html.parse(content),
               params: _torrentParams(params),
               baseUrl: _baseUrl,
-            ),
+            ).parseSeries().toList(),
             throwsFormatException,
           );
         }
         expect(
-          () => TorrentRecordParser.parseSeries(
-            html: content,
+          () => TorrentRecordParser(
+            document: html.parse(content),
             params: _torrentParams({
               'episodePatterns': [
                 {'pattern': r'\[(\d+)\]', 'group': 2},
               ],
             }),
             baseUrl: _baseUrl,
-          ),
+          ).parseSeries().toList(),
           throwsRangeError,
         );
       },
@@ -758,18 +773,18 @@ void main() {
             const PipelineStep('query', {'name': 'url', 'input': '{url:raw}'}),
           ],
         ]) {
-          final result = await interp.runPlay(
+          final result = (await interp.runPlayMedia(
             _pipelineRule(play: [...steps, const PipelineStep('videoUrl', {})]),
             FakeHost({}),
             '/episode',
-          );
+          )).url;
           expect(result, direct);
         }
       },
     );
 
     test('video URL extraction failure advances the declared branch', () async {
-      final result = await interp.runPlay(
+      final result = (await interp.runPlayMedia(
         _pipelineRule(
           play: const [
             PipelineStep('template', {'value': '<html>No media</html>'}),
@@ -783,7 +798,7 @@ void main() {
         ),
         FakeHost({}),
         '/episode',
-      );
+      )).url;
       expect(result, 'https://media.test/1.mp4');
     });
 
@@ -797,7 +812,7 @@ void main() {
           return html;
         }),
       );
-      await interp.runPlay(
+      await interp.runPlayMedia(
         _pipelineRule(
           play: const [
             PipelineStep('sniff', {
@@ -912,7 +927,7 @@ void main() {
         ],
       });
 
-      final url = await interp.runPlay(rule, host, '/play/1');
+      final url = (await interp.runPlayMedia(rule, host, '/play/1')).url;
       expect(url, 'https://cdn.example.com/v.m3u8');
     });
 
@@ -965,11 +980,11 @@ void main() {
         ],
       });
 
-      final currentUrl = await interp.runPlay(
+      final currentUrl = (await interp.runPlayMedia(
         rule,
         host,
         '/video/1600/play?source=1&episode=2',
-      );
+      )).url;
       expect(currentUrl, 'https://cdn.example.com/current.m3u8');
     });
 
@@ -1149,7 +1164,7 @@ void main() {
           },
         ],
       });
-      final out = await interp.runPlay(rule, host, '123456');
+      final out = (await interp.runPlayMedia(rule, host, '123456')).url;
       expect(out, 'https://example.com/123456');
     });
 
@@ -1219,7 +1234,7 @@ void main() {
         ],
       });
 
-      final url = await interp.runPlay(rule, host, '/player');
+      final url = (await interp.runPlayMedia(rule, host, '/player')).url;
       expect(url, direct);
     });
 
@@ -1257,7 +1272,7 @@ void main() {
           api: jsonEncode({'code': 200, 'ext': 'mp4', 'url': direct}),
         });
 
-        expect(await interp.runPlay(rule, host, episode), direct);
+        expect((await interp.runPlayMedia(rule, host, episode)).url, direct);
         expect(host.fetched, [episode, player, api]);
         final request = host.requests.last;
         expect(request.method, 'POST');
@@ -1290,9 +1305,9 @@ void main() {
       });
       final host = FakeHost(const {});
       final input = base64.encode([...iv.bytes, ...cipher.bytes]);
-      expect(await interp.runPlay(rule, host, input), plain);
+      expect((await interp.runPlayMedia(rule, host, input)).url, plain);
       expect(
-        await interp.runPlay(rule, host, base64.encode(iv.bytes)),
+        (await interp.runPlayMedia(rule, host, base64.encode(iv.bytes))).url,
         isEmpty,
       );
     });
@@ -1333,7 +1348,7 @@ void main() {
           },
         ],
       });
-      final out = await interp.runPlay(rule, host, plain);
+      final out = (await interp.runPlayMedia(rule, host, plain)).url;
       expect(out, plain);
     });
 
@@ -1560,7 +1575,7 @@ void main() {
           {'op': 'template', 'value': 'https://example.com/{decoded}'},
         ]);
         expect(
-          await interp.runPlay(rule, FakeHost({}), 'a+b%2Bc'),
+          (await interp.runPlayMedia(rule, FakeHost({}), 'a+b%2Bc')).url,
           form
               ? 'https://example.com/a%20b%2Bc'
               : 'https://example.com/a%2Bb%2Bc',
@@ -1580,7 +1595,7 @@ void main() {
         },
       ]);
       expect(
-        await interp.runPlay(fallback, FakeHost({}), '%broken'),
+        (await interp.runPlayMedia(fallback, FakeHost({}), '%broken')).url,
         'https://example.com/fallback.mp4',
       );
     });
@@ -1706,7 +1721,7 @@ void main() {
       });
 
       expect(
-        await interp.runPlay(rule, host, '/unused'),
+        (await interp.runPlayMedia(rule, host, '/unused')).url,
         'https://cdn.example.com/nested.mp4',
       );
     });
@@ -1750,6 +1765,30 @@ void main() {
       expect(media.mediaHeaders, isEmpty);
       expect(media.cookieNames, isEmpty);
       expect(media.cookiePrefixes, isEmpty);
+    });
+
+    test('内层分支成功后写入的变量随外层分支一起回退', () async {
+      final rule = _pipelineRule(
+        play: const [
+          PipelineStep('setVar', {'name': 'id', 'value': 'original'}),
+          PipelineStep.first([
+            [
+              PipelineStep.first([
+                [
+                  PipelineStep('template', {'value': 'selected'}),
+                ],
+              ]),
+              PipelineStep('setVar', {'name': 'id', 'value': 'discarded'}),
+              PipelineStep('template', {'value': ''}),
+            ],
+            [
+              PipelineStep('template', {'value': '/{id:raw}'}),
+            ],
+          ]),
+        ],
+      );
+      final media = await interp.runPlayMedia(rule, FakeHost({}), '/watch');
+      expect(media.url, 'https://example.com/original');
     });
 
     test('setMediaHeaders 保留未声明 Cookie 选择器，空列表显式清除', () async {
@@ -1838,7 +1877,7 @@ void main() {
       );
       expect(roundTrip.play[1].branches, hasLength(2));
       expect(
-        await interp.runPlay(rule, host, '/watch'),
+        (await interp.runPlayMedia(rule, host, '/watch')).url,
         'https://cdn.example.com/v.m3u8',
       );
     });
@@ -1928,14 +1967,14 @@ void main() {
     const interpreter = PipelineInterpreter();
 
     test('replace normalizes escaped parser URL', () async {
-      final result = await interpreter.runPlay(
+      final result = (await interpreter.runPlayMedia(
         _rule([
           {'op': 'template', 'value': r'https:\/\/player.example.com\/parse'},
           {'op': 'replace', 'pattern': r'\/', 'replacement': '/'},
         ]),
         FakeHost(const {}),
         '/unused',
-      );
+      )).url;
 
       expect(result, 'https://player.example.com/parse');
     });
@@ -1969,14 +2008,14 @@ void main() {
           'charsetSelector': 'meta[charset]',
         },
       ]) {
-        final result = await interpreter.runPlay(
+        final result = (await interpreter.runPlayMedia(
           _rule([
             {'op': 'follow'},
             decryptStep,
           ]),
           host,
           '/player',
-        );
+        )).url;
         expect(result, direct);
       }
 
@@ -1986,14 +2025,14 @@ void main() {
             '<meta name=viewport id=now_$viewportId>'
             '<script>var config = {"url":"$cipher"};</script>',
       });
-      final unquotedResult = await interpreter.runPlay(
+      final unquotedResult = (await interpreter.runPlayMedia(
         _rule([
           {'op': 'follow'},
           {'op': 'playerDecrypt', 'salt': salt},
         ]),
         unquotedHost,
         '/player',
-      );
+      )).url;
       expect(unquotedResult, direct);
     });
 
@@ -2014,7 +2053,7 @@ void main() {
           return html;
         }),
       );
-      final result = await interpreter.runPlay(
+      final result = (await interpreter.runPlayMedia(
         _rule([
           {'op': 'template', 'value': 'https://example.com/rendered'},
           {
@@ -2030,7 +2069,7 @@ void main() {
         ]),
         host,
         '/unused',
-      );
+      )).url;
 
       expect(result, 'https://cdn.example.com/ready.mp4');
     });
@@ -2056,7 +2095,7 @@ void main() {
         );
         expect(RuleValidator.validate(source).isValid, isTrue);
         expect(
-          await interpreter.runPlay(source, FakeHost({}), 'episode'),
+          (await interpreter.runPlayMedia(source, FakeHost({}), 'episode')).url,
           'https://example.com/1234',
         );
         expect(
@@ -2069,7 +2108,7 @@ void main() {
       },
     );
     test('WebView readiness preserves exact numeric quantifiers', () async {
-      await interpreter.runPlay(
+      await interpreter.runPlayMedia(
         _pipelineRule(
           play: const [
             PipelineStep('sniff', {

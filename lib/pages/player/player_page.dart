@@ -85,7 +85,7 @@ class _PlayerPageState extends State<PlayerPage>
   final _followed = ValueNotifier(false);
   final _showDetail = ValueNotifier(false);
   final _sortAscending = ValueNotifier(true);
-  final _failedSources = <String>{};
+  var _failedRoutes = <(String, String)>{};
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
   /// Recovery must not inherit the cancellation context of the failed open.
@@ -115,6 +115,8 @@ class _PlayerPageState extends State<PlayerPage>
 
   bool get _hidden => contentFilter.value && _content.isNsfw;
   bool get _hasNext => _content.currPlayIndex + 1 < _content.videoList.length;
+  VideoSourceSearchController get _manualSearch => _sourceSearch ??=
+      VideoSourceSearchController(seedData: _content.detailData);
   bool _isStale(int id) => !mounted || id != _generation;
 
   void _refresh() {
@@ -135,6 +137,7 @@ class _PlayerPageState extends State<PlayerPage>
     ctr.core.addListener(_onCoreChanged);
     ctr.onHlsAdFilterChanged = _reloadHlsFilter;
     unawaited(_loadFollowState());
+    if (!_hidden) unawaited(_loadBgmMeta());
     if (!_content.isLocalSource &&
         (widget.autoMatch || _content.needsSourceMatch)) {
       _startAutoMatch();
@@ -217,10 +220,13 @@ class _PlayerPageState extends State<PlayerPage>
   void _onContentFilterChanged() {
     if (_hidden) {
       ++_generation;
+      _failedRoutes = {};
+      _recovering = false;
       _operation?.cancel();
       _releaseAutoMatch();
       unawaited(ctr.pause());
     } else if (_content.isNsfw && !_inited) {
+      unawaited(_loadBgmMeta());
       unawaited(_loadInitialData());
     }
     _refresh();
@@ -265,15 +271,12 @@ class _PlayerPageState extends State<PlayerPage>
         _fail(error);
       }),
     );
-    unawaited(_loadBgmMeta());
   }
 
   void _releaseAutoMatch() {
     final search = _autoMatch;
     _autoMatch = null;
-    search
-      ?..cancelSearch()
-      ..dispose();
+    search?.dispose();
   }
 
   /// Display metadata only; matching and opening run in parallel.
@@ -293,7 +296,6 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _loadInitialData({bool allowSourceMatch = true}) async {
     if (_hidden) return;
     final id = _generation;
-    unawaited(_loadBgmMeta());
     var ready = false;
     Object? error;
     try {
@@ -563,6 +565,8 @@ class _PlayerPageState extends State<PlayerPage>
       return;
     }
     _recovering = true;
+    final tried = _failedRoutes;
+    bool current() => mounted && identical(tried, _failedRoutes);
     bool playing() => _opened && !ctr.core.value.failed;
     try {
       final refreshKey =
@@ -571,14 +575,13 @@ class _PlayerPageState extends State<PlayerPage>
           _castUrl.isNotEmpty &&
           _refreshedMediaKey != refreshKey) {
         _refreshedMediaKey = refreshKey;
-        (await content.prepareAdapterSource()).invalidatePlaybackMedia(
-          content.currentEpisodeId,
-        );
+        content.sources
+            .adapterFor(content.request.source)
+            ?.invalidatePlaybackMedia(content.currentEpisodeId);
         content.clearPrefetchedPlaybackMedia();
         await _open(_generation);
-        if (playing()) return;
+        if (!current() || playing()) return;
       }
-      _markSourceFailed();
       // A remembered dead match or prefetch must not be hit again.
       content.clearPrefetchedPlaybackMedia();
       if (content.title.isNotEmpty) {
@@ -588,60 +591,48 @@ class _PlayerPageState extends State<PlayerPage>
         );
       }
 
-      final startLine = content.currUrl;
-      final lines = [
-        ...?content.currentVideoItem?.availableLineIndexes.where(
-          (line) => line > startLine,
-        ),
-      ];
-      for (final line in lines) {
-        if (!mounted) return;
-        showSnackBar('当前线路播放异常，正在自动为您切换线路 $line...');
-        await _changeLine(line);
-        if (playing()) return;
-        content.clearPrefetchedPlaybackMedia();
-        content.stopAdapterPlaybackKeepAlive();
-      }
-
-      final search = _sourceSearch ??= _newSourceSearch(content.detailData);
-      if (search.results.isEmpty) await search.startSearch();
-      while (mounted) {
-        final next = await search.findNextPlayableCandidate(
-          excludedSources: _failedSources,
-          episodeIndex: content.currPlayIndex,
-        );
-        if (!mounted) return;
-        if (next == null) break;
+      if (!current()) return;
+      tried.add((content.request.source, content.currentEpisodeId));
+      final search = _manualSearch;
+      await for (final (next, origin) in search.remainingPlaybackRoutes(
+        content.request,
+        tried,
+      )) {
+        if (!current()) return;
+        final sameCatalog =
+            identical(next.episodes, content.videoList) &&
+            next.source == content.request.source;
         showSnackBar(
-          '当前视频源播放失败，已自动为您切换至：'
-          '${next.metadata['sourceDisplayName'] ?? next.source}',
+          sameCatalog
+              ? '当前线路播放异常，正在切换至线路 ${next.lineIndex}'
+              : '当前视频源播放失败，正在切换至：${next.metadata['sourceDisplayName'] ?? next.source}',
         );
-        await _adopt(next);
-        if (playing()) return;
-        _markSourceFailed();
-        content.clearPrefetchedPlaybackMedia();
-        content.stopAdapterPlaybackKeepAlive();
+        await _replacePlayback(() {
+          if (sameCatalog) {
+            content.applySelection((
+              episodeIndex: next.episodeIndex!,
+              lineIndex: next.lineIndex!,
+            ));
+          } else {
+            content.adoptPlaybackRequest(next);
+          }
+        }, recovering: true);
+        if (!current()) return;
+        if (playing()) {
+          if (origin != null) unawaited(search.persistMatchMemory(origin));
+          return;
+        }
       }
+      if (!current()) return;
       showSnackBar('所有可用匹配源均播放失败，请点击源名称手动搜索选择', isError: true);
       _fail(_lastError ?? error);
     } catch (e) {
+      if (!current()) return;
       Log.w('Player', '自动换源失败: $e');
       _fail(e);
     } finally {
-      _recovering = false;
+      if (current()) _recovering = false;
     }
-  }
-
-  static VideoSourceSearchController _newSourceSearch(
-    Map<String, dynamic> seedData,
-  ) =>
-      VideoSourceSearchController.takeCachedFor(seedData: seedData) ??
-      VideoSourceSearchController(seedData: seedData);
-
-  /// Search candidates are excluded by source key.
-  void _markSourceFailed() {
-    final source = _content.request.source;
-    if (source.isNotEmpty) _failedSources.add(source);
   }
 
   void _fail(Object error) {
@@ -691,7 +682,8 @@ class _PlayerPageState extends State<PlayerPage>
     );
     if (!mounted || saved != true) return;
     _failure = null;
-    _failedSources.clear();
+    _failedRoutes = {};
+    _recovering = false;
     _refresh();
     if (repairing) {
       await _open(++_generation);
@@ -701,7 +693,14 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   /// Every media replacement: save, swap the selection, stop, open, publish.
-  Future<void> _replacePlayback(VoidCallback apply) async {
+  Future<void> _replacePlayback(
+    VoidCallback apply, {
+    bool recovering = false,
+  }) async {
+    if (!recovering) {
+      _failedRoutes = {};
+      _recovering = false;
+    }
     _operation?.cancel();
     final id = ++_generation;
     await _flushProgress();
@@ -710,6 +709,7 @@ class _PlayerPageState extends State<PlayerPage>
     apply();
     _refresh();
     await ctr.stop();
+    if (_isStale(id)) return;
     _content.stopAdapterPlaybackKeepAlive();
     await _open(id);
     if (!_isStale(id)) _party.publishCurrentMedia();
@@ -747,7 +747,7 @@ class _PlayerPageState extends State<PlayerPage>
       currentEpisodeIndex: content.currPlayIndex,
       currentLineIndex: content.currUrl,
       currentSource: content.request.source,
-      searchController: _sourceSearch ??= _newSourceSearch(seedData),
+      searchController: _manualSearch,
     );
     if (!mounted || selection == null) return;
     final line = selection.lineIndex ?? content.currUrl;
@@ -778,7 +778,7 @@ class _PlayerPageState extends State<PlayerPage>
       sourceNames: downloadMode ? null : content.sourceNames,
       onLineChanged: downloadMode ? null : _changeLine,
     );
-    if (index != null) unawaited(_switchEpisode(index));
+    if (mounted && index != null) await _switchEpisode(index);
   }
 
   void _showCast() {
@@ -845,8 +845,12 @@ class _PlayerPageState extends State<PlayerPage>
           ? TvAnimeDetailPlaceholder(
               data: content.detailData,
               episodes: content.videoList,
+              episodeIndex: content.request.episodeIndex,
             )
-          : AnimeDetailPlaceholder(data: content.detailData);
+          : AnimeDetailPlaceholder(
+              data: content.detailData,
+              episodeIndex: content.request.episodeIndex,
+            );
     }
     if (Instances.isTV) {
       return TvPlayerLayout(
@@ -1026,53 +1030,31 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   Widget _buildMobileLayout(BuildContext context) {
-    // 外层 ValueListenableBuilder 仅在 _showDetail 变化时重建 PopScope，
-    // Scaffold 子树以 child 形式被缓存，避免重复构建。
     return ValueListenableBuilder<bool>(
       valueListenable: _showDetail,
-      builder: (context, showDetail, child) => PopScope(
+      child: AspectRatio(aspectRatio: 16 / 9, child: _buildMobilePlayer()),
+      builder: (context, showDetail, player) => PopScope(
         canPop: !showDetail,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) _showDetail.value = false;
         },
-        child: child!,
-      ),
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        body: SafeArea(
-          bottom: false,
-          child: Column(
-            children: [
-              AspectRatio(aspectRatio: 16 / 9, child: _buildMobilePlayer()),
-              Expanded(
-                child: ColoredBox(
-                  color: Theme.of(context).scaffoldBackgroundColor,
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: _showDetail,
-                    builder: (context, showDetail, _) => AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 300),
-                      switchInCurve: Curves.easeOut,
-                      switchOutCurve: Curves.easeIn,
-                      transitionBuilder: (child, animation) => SlideTransition(
-                        position: Tween<Offset>(
-                          begin: Offset(
-                            child.key == const ValueKey('BgmDetail')
-                                ? 0.05
-                                : -0.05,
-                            0,
-                          ),
-                          end: Offset.zero,
-                        ).animate(animation),
-                        child: FadeTransition(opacity: animation, child: child),
-                      ),
-                      child: showDetail
-                          ? _buildDetailPanel()
-                          : _buildTabs(context),
-                    ),
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: SafeArea(
+            bottom: false,
+            child: Column(
+              children: [
+                player!,
+                Expanded(
+                  child: ColoredBox(
+                    color: Theme.of(context).scaffoldBackgroundColor,
+                    child: showDetail
+                        ? _buildDetailPanel()
+                        : _buildTabs(context),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1084,7 +1066,6 @@ class _PlayerPageState extends State<PlayerPage>
     final raw = _content.data['content'] as String?;
     final cut = raw?.indexOf('>') ?? -1;
     return GestureDetector(
-      key: const ValueKey('BgmDetail'),
       onHorizontalDragEnd: (details) {
         if ((details.primaryVelocity ?? 0) > 300) _showDetail.value = false;
       },
@@ -1102,7 +1083,6 @@ class _PlayerPageState extends State<PlayerPage>
   Widget _buildTabs(BuildContext context) {
     final primary = Theme.of(context).colorScheme.primary;
     return Column(
-      key: const ValueKey('Tabs'),
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),

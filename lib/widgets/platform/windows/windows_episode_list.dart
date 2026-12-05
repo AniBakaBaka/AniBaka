@@ -3,7 +3,7 @@ import 'package:baka/theme.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:flutter/material.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/models/playback_episode.dart';
 import 'package:baka/widgets/platform/windows/windows_line_selector.dart';
 import 'package:baka/api/anibaka_api.dart';
@@ -42,33 +42,15 @@ class WindowsEpisodeList extends StatefulWidget {
 
 class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
   final TextEditingController _searchController = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
   bool _ascending = true;
   bool _isGridView = false;
   bool _isEpisodesExpanded = true;
-  List<int>? _filteredList;
+  ({String query, List<PlaybackEpisode> catalog, List<int> matches})? _filter;
 
   @override
   void dispose() {
     _searchController.dispose();
-    _scrollController.dispose();
     super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(WindowsEpisodeList oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_filteredList != null) _filteredList = _buildFilteredList();
-  }
-
-  List<int>? _buildFilteredList() {
-    final query = _searchController.text;
-    if (query.trim().isEmpty) return null;
-    return PlaybackEpisodeCatalog.filterIndexes(
-      widget.content.videoList,
-      searchQuery: query,
-      ascending: true,
-    );
   }
 
   @override
@@ -80,11 +62,27 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     final source = trimmed(content.sourceName) ?? '切换播放源';
     final line = trimmed(content.lineName);
     final danmaku = widget.danmakuController;
-    final itemCount = _filteredList?.length ?? videoList.length;
+    final query = _searchController.text.trim();
+    if (query.isEmpty) {
+      _filter = null;
+    } else if (_filter?.query != query ||
+        !identical(_filter?.catalog, videoList)) {
+      _filter = (
+        query: query,
+        catalog: videoList,
+        matches: PlaybackEpisodeCatalog.filterIndexes(
+          videoList,
+          ascending: true,
+          searchQuery: query,
+        ),
+      );
+    }
+    final matches = _filter?.matches;
+    final itemCount = matches?.length ?? videoList.length;
     final episodes = SliverChildBuilderDelegate(
       (context, index) {
         final position = _ascending ? index : itemCount - 1 - index;
-        final i = _filteredList?[position] ?? position;
+        final i = matches?[position] ?? position;
         final item = videoList[i];
         final isPlaying = i == currentIndex;
         if (_isGridView) {
@@ -94,9 +92,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
             child: InkWell(
               onTap: () => widget.onEpisodeSelected(i),
               borderRadius: BorderRadius.circular(6),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                curve: Curves.easeOutCubic,
+              child: Container(
                 decoration: BoxDecoration(
                   color: isPlaying
                       ? primaryColor.withValues(alpha: 0.18)
@@ -133,7 +129,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     );
 
     return CustomScrollView(
-      controller: _scrollController,
+      primary: false,
       physics: const ClampingScrollPhysics(),
       slivers: [
         SliverToBoxAdapter(
@@ -377,8 +373,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                   ),
                   child: TextField(
                     controller: _searchController,
-                    onChanged: (_) =>
-                        setState(() => _filteredList = _buildFilteredList()),
+                    onChanged: (_) => setState(() {}),
                     textAlignVertical: TextAlignVertical.center,
                     decoration: InputDecoration(
                       isDense: true,
@@ -404,8 +399,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                                 size: 14,
                               ),
                               onPressed: () {
-                                _searchController.clear();
-                                setState(() => _filteredList = null);
+                                setState(_searchController.clear);
                               },
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(
@@ -484,7 +478,13 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
           )
         : null;
     if (stillFuture == null) {
-      return _buildEpisodeRowContent(index, item, isPlaying, primaryColor, null);
+      return _buildEpisodeRowContent(
+        index,
+        item,
+        isPlaying,
+        primaryColor,
+        null,
+      );
     }
     return FutureBuilder<Map<String, dynamic>?>(
       future: stillFuture,
@@ -534,10 +534,8 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
       child: Icon(Icons.movie_outlined, size: 22, color: Colors.white24),
     );
 
-    return AnimatedContainer(
+    return Container(
       key: ValueKey((content.bgmInfo.subjectId, index)),
-      duration: const Duration(milliseconds: 160),
-      curve: Curves.easeOutCubic,
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(8),
@@ -573,18 +571,11 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                           fit: StackFit.expand,
                           children: [
                             if (stillUrl.isNotEmpty)
-                              CachedNetworkImage(
-                                memCacheWidth: 260,
-                                imageUrl: stillUrl,
-                                fit: BoxFit.cover,
-                                fadeInDuration: const Duration(
-                                  milliseconds: 150,
-                                ),
-                                fadeOutDuration: const Duration(
-                                  milliseconds: 150,
-                                ),
-                                placeholder: (_, _) => placeholder,
-                                errorWidget: (_, _, _) => placeholder,
+                              buildNetworkImage(
+                                stillUrl,
+                                126,
+                                71,
+                                cacheWidth: 260,
                               )
                             else
                               placeholder,

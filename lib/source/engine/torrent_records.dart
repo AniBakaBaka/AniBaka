@@ -1,6 +1,5 @@
 import 'package:baka/source/engine/rule_language_spec.dart';
 import 'package:html/dom.dart';
-import 'package:html/parser.dart' as html_parser;
 
 import 'package:baka/source/models/series.dart';
 import 'package:baka/source/models/source.dart';
@@ -11,7 +10,6 @@ class _TorrentReleaseRecord {
     required this.title,
     required this.resourceId,
     required this.animeName,
-    required this.fansub,
     required this.sourceName,
     required this.size,
     required this.image,
@@ -23,7 +21,6 @@ class _TorrentReleaseRecord {
   final String title;
   final String resourceId;
   final String animeName;
-  final String fansub;
   final String sourceName;
   final String size;
   final String image;
@@ -41,9 +38,32 @@ class _SeriesSummary {
   int count = 0;
 }
 
+class _ReleaseGroup {
+  _ReleaseGroup(this.name);
+
+  final String name;
+  final records = <_TorrentReleaseRecord>[];
+  late final positions = <int, int>{};
+}
+
 /// Rule-configured parser used by the `torrentRecords` pipeline operation.
 class TorrentRecordParser {
-  TorrentRecordParser._();
+  TorrentRecordParser({
+    required this._document,
+    required Map<String, dynamic> params,
+    required String baseUrl,
+  }) : _baseUrl = baseUrl,
+       _base = Uri.tryParse(baseUrl),
+       _config = _configCache[params] ??= _TorrentRecordConfig(params);
+
+  final Document _document;
+  final String _baseUrl;
+  late final _templateBaseUrl = _baseUrl.replaceFirst(
+    _trailingSlashPattern,
+    '',
+  );
+  final Uri? _base;
+  final _TorrentRecordConfig _config;
 
   static final Expando<_TorrentRecordConfig> _configCache =
       Expando<_TorrentRecordConfig>('torrent-record-config');
@@ -57,25 +77,9 @@ class TorrentRecordParser {
     r'^([a-zA-Z][\w-]*)?:nth-child\((\d+)\)$',
   );
 
-  static _TorrentRecordConfig _configFor(Map<String, dynamic> params) =>
-      _configCache[params] ??= _TorrentRecordConfig(params);
-
-  static List<Series> parseSeries({
-    required String html,
-    required Map<String, dynamic> params,
-    required String baseUrl,
-  }) {
-    if (html.trim().isEmpty) return const <Series>[];
-    final config = _configFor(params);
-    final document = html_parser.parse(html);
-    final base = Uri.tryParse(baseUrl);
-    final rows = _selectRows(document, config.rowSelectors);
-    final records = _recordsFromRows(
-      rows,
-      config: config,
-      baseUrl: baseUrl,
-      base: base,
-    );
+  Iterable<Series> parseSeries() sync* {
+    final rows = _selectRows(_document.querySelectorAll, _config.rowSelectors);
+    final records = _recordsFromRows(rows);
 
     final grouped = <String, _SeriesSummary>{};
     for (final record in records) {
@@ -86,228 +90,189 @@ class TorrentRecordParser {
       if (key.isEmpty) continue;
       final group = grouped.putIfAbsent(key, () => _SeriesSummary(record));
       group.count++;
-      if (record.fansub.isNotEmpty) group.fansubs.add(record.fansub);
+      if (record.sourceName.isNotEmpty) group.fansubs.add(record.sourceName);
       if (group.image.isEmpty && record.image.isNotEmpty) {
         group.image = record.image;
       }
     }
 
-    final results = <Series>[];
     for (final group in grouped.values) {
       final first = group.first;
       final name = first.animeName.isNotEmpty ? first.animeName : first.title;
-      final id = config.seriesIdTemplate.isEmpty
+      final id = _config.seriesIdTemplate.isEmpty
           ? first.resourceId
           : _render(
-              config.seriesIdTemplate,
+              _config.seriesIdTemplate,
               first,
-              baseUrl,
               animeName: name,
               count: group.count,
               fansubs: group.fansubs,
             );
       if (id.trim().isEmpty) continue;
-      final description = config.descriptionTemplate.isEmpty
+      final description = _config.descriptionTemplate.isEmpty
           ? ''
           : _render(
-              config.descriptionTemplate,
+              _config.descriptionTemplate,
               first,
-              baseUrl,
               animeName: name,
               count: group.count,
               fansubs: group.fansubs,
             );
-      results.add(
-        Series(
-          _absolute(id, baseUrl, base),
-          name,
-          description: description.isEmpty ? null : description,
-          image: group.image.isEmpty ? null : group.image,
-        ),
+      yield Series(
+        _absolute(id),
+        name,
+        description: description.isEmpty ? null : description,
+        image: group.image.isEmpty ? null : group.image,
       );
     }
-    return results;
   }
 
-  static List<Source> parseSources({
-    required String html,
-    required Map<String, dynamic> params,
-    required String baseUrl,
-    String contextUrl = '',
-  }) {
-    if (html.trim().isEmpty) return const <Source>[];
-    final config = _configFor(params);
-    final document = html_parser.parse(html);
-    final base = Uri.tryParse(baseUrl);
-    final expectedAnimeKey = _normalizeKey(
-      _expectedAnimeName(config, contextUrl: contextUrl),
+  Iterable<Source> parseSources({String contextUrl = ''}) sync* {
+    final expectedKey = _normalizeKey(_expectedAnimeName(contextUrl));
+    final containers = _selectRows(
+      _document.querySelectorAll,
+      _config.sourceContainerSelectors,
     );
-
-    final containers = _selectRows(document, config.sourceContainerSelectors);
     if (containers.isNotEmpty) {
-      final labels = _selectRows(document, config.sourceLabelSelectors);
-      final results = <Source>[];
+      final labels = _selectRows(
+        _document.querySelectorAll,
+        _config.sourceLabelSelectors,
+      );
       for (var i = 0; i < containers.length; i++) {
         final label = i < labels.length
-            ? _elementValue(labels[i], config.sourceLabelAttrs)
+            ? _elementValue(labels[i], _config.sourceLabelAttrs)
             : '';
-        final rows = _selectRows(containers[i], config.rowSelectors);
-        final records = _recordsFromRows(
+        final group = _ReleaseGroup(
+          label.isEmpty ? _config.unknownSourceName : label,
+        );
+        final rows = _selectRows(
+          containers[i].querySelectorAll,
+          _config.rowSelectors,
+        );
+        for (final record in _recordsFromRows(
           rows,
-          config: config,
-          baseUrl: baseUrl,
-          base: base,
-          forcedSourceName: label,
-          forSources: true,
-          expectedAnimeKey: expectedAnimeKey,
-        );
-        final source = _buildSource(
-          records,
-          sourceName: label.isEmpty ? config.unknownSourceName : label,
-          config: config,
-          baseUrl: baseUrl,
-        );
-        if (source != null) results.add(source);
+          label: label,
+          expectedKey: expectedKey,
+        )) {
+          _addRelease(group, record);
+        }
+        if (group.records.isNotEmpty) yield _buildSource(group);
       }
-      return results;
+      return;
     }
 
-    final rows = _selectRows(document, config.rowSelectors);
-    final records = _recordsFromRows(
-      rows,
-      config: config,
-      baseUrl: baseUrl,
-      base: base,
-      forSources: true,
-      expectedAnimeKey: expectedAnimeKey,
-    );
-    final grouped = <String, List<_TorrentReleaseRecord>>{};
-    for (final record in records) {
-      final name = record.sourceName.isNotEmpty
-          ? record.sourceName
-          : config.unknownSourceName;
-      final key = _normalizeKey(name);
-      (grouped[key] ??= <_TorrentReleaseRecord>[]).add(record);
-    }
-
-    final results = <Source>[];
-    for (final records in grouped.values) {
-      final name = records.first.sourceName;
-      final source = _buildSource(
-        records,
-        sourceName: name.isEmpty ? config.unknownSourceName : name,
-        config: config,
-        baseUrl: baseUrl,
+    final groups = <String, _ReleaseGroup>{};
+    final rows = _selectRows(_document.querySelectorAll, _config.rowSelectors);
+    for (final record in _recordsFromRows(rows, expectedKey: expectedKey)) {
+      final name = record.sourceName.isEmpty
+          ? _config.unknownSourceName
+          : record.sourceName;
+      final group = groups.putIfAbsent(
+        _normalizeKey(name),
+        () => _ReleaseGroup(name),
       );
-      if (source != null) results.add(source);
+      _addRelease(group, record);
     }
-    return results;
+    for (final group in groups.values) {
+      yield _buildSource(group);
+    }
   }
 
-  static List<Element> _selectRows(dynamic root, List<String> selectors) {
+  static List<Element> _selectRows(
+    List<Element> Function(String) select,
+    List<String> selectors,
+  ) {
     for (final selector in selectors) {
-      final elements = root.querySelectorAll(selector) as List<Element>;
+      final elements = select(selector);
       if (elements.isNotEmpty) return elements;
     }
     return const <Element>[];
   }
 
-  static Iterable<_TorrentReleaseRecord> _recordsFromRows(
+  Iterable<_TorrentReleaseRecord> _recordsFromRows(
     List<Element> rows, {
-    required _TorrentRecordConfig config,
-    required String baseUrl,
-    required Uri? base,
-    String forcedSourceName = '',
-    bool forSources = false,
-    String expectedAnimeKey = '',
+    String label = '',
+    String? expectedKey,
   }) sync* {
-    final numbered = forSources && config.episodeIndexMode == 'number';
+    final forSources = expectedKey != null;
+    final numbered = forSources && _config.numberedEpisodes;
     for (var i = 0; i < rows.length; i++) {
       final row = rows[i];
-      final title = _firstValue(row, config.titleSelectors, config.titleAttrs);
+      final title = _firstValue(
+        row,
+        _config.titleSelectors,
+        _config.titleAttrs,
+      );
       if (title.isEmpty) continue;
-      if (config.excludePatterns.any(
+      if (_config.excludePatterns.any(
         (pattern) => pattern.regExp.hasMatch(title),
       )) {
         continue;
       }
       double? episode;
-      for (final pattern in config.episodePatterns) {
+      for (final pattern in _config.episodePatterns) {
         final match = pattern.regExp.firstMatch(title);
         if (match == null) continue;
         episode = double.tryParse(pattern.group(match));
         if (episode != null) break;
       }
       if (episode == null) {
-        if (numbered || config.requireEpisodeNumber) continue;
+        if (numbered || _config.requireEpisodeNumber) continue;
       } else if (numbered &&
           (episode <= 0 ||
-              (!config.allowFractionalEpisode &&
+              (!_config.allowFractionalEpisode &&
                   episode != episode.truncate()))) {
         continue;
       }
-      final animeName = _animeName(title, episode, config);
-      if (expectedAnimeKey.isNotEmpty &&
-          _normalizeKey(animeName) != expectedAnimeKey) {
+      final animeName = _animeName(title, episode);
+      if (expectedKey != null &&
+          expectedKey.isNotEmpty &&
+          _normalizeKey(animeName) != expectedKey) {
         continue;
       }
-      final rawId = _firstValue(row, config.idSelectors, config.idAttrs);
-      if ((forSources || config.requireResource) && rawId.isEmpty) continue;
+      final rawId = _firstValue(row, _config.idSelectors, _config.idAttrs);
+      if ((forSources || _config.requireResource) && rawId.isEmpty) continue;
       final exactSource = _firstValue(
         row,
-        config.exactSourceSelectors,
-        config.exactSourceAttrs,
+        _config.exactSourceSelectors,
+        _config.exactSourceAttrs,
       );
-      final resourceId = _attachExactSource(
-        rawId,
-        exactSource: exactSource,
-        baseUrl: baseUrl,
-        base: base,
-      );
-      final explicitSourceName = forcedSourceName.isNotEmpty
-          ? forcedSourceName
+      final resourceId = _attachExactSource(rawId, exactSource: exactSource);
+      var sourceName = label.isNotEmpty
+          ? label
           : _firstValue(
               row,
-              config.sourceNameSelectors,
-              config.sourceNameAttrs,
+              _config.sourceNameSelectors,
+              _config.sourceNameAttrs,
             );
-      final size = _firstValue(row, config.sizeSelectors, config.sizeAttrs);
+      final size = _firstValue(row, _config.sizeSelectors, _config.sizeAttrs);
       final rawImage = forSources
           ? ''
-          : _firstValue(row, config.imageSelectors, config.imageAttrs);
-      var fansub = explicitSourceName.trim();
-      final fansubPattern = config.fansubPattern;
-      if (fansub.isEmpty && fansubPattern != null) {
+          : _firstValue(row, _config.imageSelectors, _config.imageAttrs);
+      final fansubPattern = _config.fansubPattern;
+      if (sourceName.isEmpty && fansubPattern != null) {
         final match = fansubPattern.regExp.firstMatch(title);
-        if (match != null) fansub = fansubPattern.group(match).trim();
+        if (match != null) sourceName = fansubPattern.group(match).trim();
       }
-      final sourceName = explicitSourceName.isNotEmpty
-          ? explicitSourceName
-          : fansub;
       yield _TorrentReleaseRecord(
         title: title,
         resourceId: resourceId,
         animeName: animeName,
-        fansub: fansub,
         sourceName: sourceName,
         size: size,
-        image: rawImage.isEmpty ? '' : _absolute(rawImage, baseUrl, base),
+        image: rawImage.isEmpty ? '' : _absolute(rawImage),
         episode: episode,
-        score: numbered && config.dedupeByEpisode
-            ? _score(title, sourceName, config)
+        score: numbered && _config.dedupeByEpisode
+            ? _score(title, sourceName)
             : 0,
         order: i,
       );
     }
   }
 
-  static String _animeName(
-    String title,
-    double? episode,
-    _TorrentRecordConfig config,
-  ) {
+  String _animeName(String title, double? episode) {
     var animeName = '';
-    for (final pattern in config.animeNamePatterns) {
+    for (final pattern in _config.animeNamePatterns) {
       final match = pattern.regExp.firstMatch(title);
       if (match == null) continue;
       animeName = pattern.group(match).trim();
@@ -315,22 +280,22 @@ class TorrentRecordParser {
     }
     if (animeName.isEmpty) {
       var core = title;
-      for (final replacement in config.titleStripPatterns) {
+      for (final replacement in _config.titleStripPatterns) {
         core = core.replaceAll(replacement.pattern, replacement.replacement);
       }
       if (episode != null) {
-        for (final pattern in config.episodePatterns) {
+        for (final pattern in _config.episodePatterns) {
           final match = pattern.regExp.firstMatch(core);
           if (match == null) continue;
           core = core.replaceRange(match.start, match.end, '');
           break;
         }
       }
-      for (final replacement in config.animeCleanupPatterns) {
+      for (final replacement in _config.animeCleanupPatterns) {
         core = core.replaceAll(replacement.pattern, replacement.replacement);
       }
       core = core.replaceAll(_whitespacePattern, ' ').trim();
-      for (final separator in config.animeNameSeparators) {
+      for (final separator in _config.animeNameSeparators) {
         final index = core.indexOf(separator);
         if (index >= 0) {
           core = core.substring(0, index).trim();
@@ -343,65 +308,51 @@ class TorrentRecordParser {
     return animeName;
   }
 
-  static int _score(
-    String title,
-    String sourceName,
-    _TorrentRecordConfig config,
-  ) {
-    var score = sourceName.isEmpty ? 0 : config.sourceNameBonus;
-    for (final rule in config.scoreRules) {
+  int _score(String title, String sourceName) {
+    var score = sourceName.isEmpty ? 0 : _config.sourceNameBonus;
+    for (final rule in _config.scoreRules) {
       if (rule.pattern.regExp.hasMatch(title)) score += rule.score;
     }
     return score;
   }
 
-  static Source? _buildSource(
-    Iterable<_TorrentReleaseRecord> records, {
-    required String sourceName,
-    required _TorrentRecordConfig config,
-    required String baseUrl,
-  }) {
-    if (config.episodeIndexMode == 'number') {
-      final selected = <int, _TorrentReleaseRecord>{};
-      for (final record in records) {
-        final index = record.episode!.floor() - 1;
-        final existing = selected[index];
-        if (existing == null ||
-            (config.dedupeByEpisode && record.score > existing.score) ||
-            ((!config.dedupeByEpisode || record.score == existing.score) &&
-                _compareRecords(record, existing, config.sortDescending) < 0)) {
-          selected[index] = record;
+  void _addRelease(_ReleaseGroup group, _TorrentReleaseRecord record) {
+    final records = group.records;
+    if (_config.numberedEpisodes) {
+      final index = record.episode!.floor() - 1;
+      final position = group.positions[index];
+      if (position != null) {
+        final existing = records[position];
+        final score = record.score.compareTo(existing.score);
+        if (score > 0 ||
+            (score == 0 &&
+                _compareRecords(record, existing, _config.sortDescending) <
+                    0)) {
+          records[position] = record;
         }
+        return;
       }
-      if (selected.isEmpty) return null;
-      final indexes = selected.keys.toList()..sort();
-      final episodes = <Episode>[];
-      for (final index in indexes) {
-        final record = selected[index]!;
-        episodes.add(
-          Episode(
-            record.resourceId,
-            index,
-            _episodeName(record, index, config, baseUrl),
-          ),
-        );
-      }
-      return Source(episodes, sourceName);
+      group.positions[index] = records.length;
     }
+    records.add(record);
+  }
 
-    final filtered = records is List<_TorrentReleaseRecord>
-        ? records
-        : records.toList();
-    if (filtered.isEmpty) return null;
-    filtered.sort((a, b) => _compareRecords(a, b, config.sortDescending));
-    final episodes = <Episode>[];
-    for (var i = 0; i < filtered.length; i++) {
-      final record = filtered[i];
-      episodes.add(
-        Episode(record.resourceId, i, _episodeName(record, i, config, baseUrl)),
-      );
-    }
-    return Source(episodes, sourceName);
+  Source _buildSource(_ReleaseGroup group) {
+    final records = group.records;
+    final numbered = _config.numberedEpisodes;
+    records.sort(
+      numbered
+          ? (a, b) => a.episode!.compareTo(b.episode!)
+          : (a, b) => _compareRecords(a, b, _config.sortDescending),
+    );
+    return Source(
+      List.generate(records.length, (i) {
+        final record = records[i];
+        final index = numbered ? record.episode!.floor() - 1 : i;
+        return Episode(record.resourceId, index, _episodeName(record, index));
+      }, growable: false),
+      group.name,
+    );
   }
 
   static int _compareRecords(
@@ -425,32 +376,23 @@ class TorrentRecordParser {
     return descending ? -result : result;
   }
 
-  static String _episodeName(
-    _TorrentReleaseRecord record,
-    int index,
-    _TorrentRecordConfig config,
-    String baseUrl,
-  ) {
-    if (config.episodeNameTemplate.isEmpty || record.episode == null) {
+  String _episodeName(_TorrentReleaseRecord record, int index) {
+    if (_config.episodeNameTemplate.isEmpty || record.episode == null) {
       return record.title;
     }
     final name = _render(
-      config.episodeNameTemplate,
+      _config.episodeNameTemplate,
       record,
-      baseUrl,
       episodeIndex: index,
     ).trim();
     return name.isEmpty ? record.title : name;
   }
 
-  static String _expectedAnimeName(
-    _TorrentRecordConfig config, {
-    required String contextUrl,
-  }) {
-    if (config.expectedAnimeName.isNotEmpty) {
-      return config.expectedAnimeName;
+  String _expectedAnimeName(String contextUrl) {
+    if (_config.expectedAnimeName.isNotEmpty) {
+      return _config.expectedAnimeName;
     }
-    final query = config.expectedAnimeNameQuery;
+    final query = _config.expectedAnimeNameQuery;
     if (query.isEmpty || contextUrl.isEmpty) return '';
     try {
       return Uri.parse(contextUrl).queryParameters[query]?.trim() ?? '';
@@ -465,7 +407,7 @@ class TorrentRecordParser {
     List<String> attrs,
   ) {
     for (final accessor in accessors) {
-      final element = accessor.resolve(row);
+      final element = accessor(row);
       if (element == null) continue;
       final value = _elementValue(element, attrs);
       if (value.isNotEmpty) return value;
@@ -483,10 +425,9 @@ class TorrentRecordParser {
     return '';
   }
 
-  static String _render(
+  String _render(
     String template,
-    _TorrentReleaseRecord record,
-    String baseUrl, {
+    _TorrentReleaseRecord record, {
     String? animeName,
     int? episodeIndex,
     int? count,
@@ -498,14 +439,13 @@ class TorrentRecordParser {
     String? index;
     String? recordCount;
     String? fansubNames;
-    String? normalizedBaseUrl;
+
     return template.replaceAllMapped(_templatePattern, (match) {
       final value = switch (match.group(1)) {
         'title' => record.title,
         'id' => record.resourceId,
         'animeName' => animeName ?? record.animeName,
-        'fansub' => record.fansub,
-        'sourceName' => record.sourceName,
+        'fansub' || 'sourceName' => record.sourceName,
         'size' => record.size,
         'sizeSuffix' =>
           sizeSuffix ??= record.size.isEmpty ? '' : ' [${record.size}]',
@@ -514,47 +454,39 @@ class TorrentRecordParser {
         'episodeIndex' => index ??= episodeIndex?.toString() ?? '',
         'count' => recordCount ??= count?.toString() ?? '',
         'fansubs' => fansubNames ??= fansubs?.join(', ') ?? '',
-        'baseUrl' => normalizedBaseUrl ??= baseUrl.replaceFirst(
-          _trailingSlashPattern,
-          '',
-        ),
+        'baseUrl' => _templateBaseUrl,
         _ => '',
       };
       return match.group(2) == null ? Uri.encodeQueryComponent(value) : value;
     });
   }
 
-  static String _absolute(String value, String baseUrl, Uri? base) {
+  String _absolute(String value) {
     final trimmed = value.trim();
     if (trimmed.isEmpty || trimmed.toLowerCase().startsWith('magnet:')) {
       return trimmed;
     }
     final parsed = Uri.tryParse(trimmed);
     if (parsed != null && parsed.hasScheme) return trimmed;
-    if (base != null) {
+    if (_base != null) {
       try {
-        return base.resolve(trimmed).toString();
+        return _base.resolve(trimmed).toString();
       } catch (_) {}
     }
-    final separator = baseUrl.endsWith('/') || trimmed.startsWith('/')
+    final separator = _baseUrl.endsWith('/') || trimmed.startsWith('/')
         ? ''
         : '/';
-    return '$baseUrl$separator$trimmed';
+    return '$_baseUrl$separator$trimmed';
   }
 
-  static String _attachExactSource(
-    String resourceId, {
-    required String exactSource,
-    required String baseUrl,
-    required Uri? base,
-  }) {
+  String _attachExactSource(String resourceId, {required String exactSource}) {
     final id = resourceId.trim();
     if (id.isEmpty) return '';
     if (!id.toLowerCase().startsWith('magnet:') || exactSource.trim().isEmpty) {
-      return _absolute(id, baseUrl, base);
+      return _absolute(id);
     }
 
-    final exactUrl = _absolute(exactSource, baseUrl, base);
+    final exactUrl = _absolute(exactSource);
     if (exactUrl.isEmpty) return id;
     try {
       final uri = Uri.parse(id);
@@ -634,8 +566,8 @@ class _TorrentRecordConfig {
       seriesIdTemplate = params['seriesIdTemplate']?.toString() ?? '',
       descriptionTemplate = params['descriptionTemplate']?.toString() ?? '',
       episodeNameTemplate = params['episodeNameTemplate']?.toString() ?? '',
-      episodeIndexMode =
-          (params['episodeIndexMode']?.toString().toLowerCase() ?? 'sequence'),
+      numberedEpisodes =
+          params['episodeIndexMode']?.toString().toLowerCase() == 'number',
       expectedAnimeName = params['expectedAnimeName']?.toString().trim() ?? '',
       expectedAnimeNameQuery =
           params['expectedAnimeNameQuery']?.toString().trim() ?? '',
@@ -675,7 +607,7 @@ class _TorrentRecordConfig {
   final String seriesIdTemplate;
   final String descriptionTemplate;
   final String episodeNameTemplate;
-  final String episodeIndexMode;
+  final bool numberedEpisodes;
   final String expectedAnimeName;
   final String expectedAnimeNameQuery;
   final String unknownSourceName;
@@ -693,8 +625,20 @@ class _TorrentRecordConfig {
   }) =>
       _strings(params['${singular}s'] ?? params[singular], fallback: fallback);
 
-  static List<_RowAccessor> _accessors(List<String> selectors) =>
-      selectors.map(_RowAccessor.compile).toList(growable: false);
+  static List<_RowAccessor> _accessors(List<String> selectors) => selectors
+      .map((selector) {
+        final nth = TorrentRecordParser._nthChildPattern.firstMatch(selector);
+        if (nth == null) return (Element row) => row.querySelector(selector);
+        final index = (int.tryParse(nth.group(2)!) ?? 0) - 1;
+        final tag = nth.group(1)?.toLowerCase();
+        return (Element row) {
+          final children = row.children;
+          if (index < 0 || index >= children.length) return null;
+          final child = children[index];
+          return tag == null || child.localName == tag ? child : null;
+        };
+      })
+      .toList(growable: false);
 
   static List<String> _strings(
     Object? value, {
@@ -750,44 +694,7 @@ class _TorrentRecordConfig {
   }
 }
 
-class _RowAccessor {
-  const _RowAccessor.css(String this._selector)
-    : _nthIndex = null,
-      _nthTag = null;
-
-  const _RowAccessor.nth(int this._nthIndex, this._nthTag) : _selector = null;
-
-  const _RowAccessor.none()
-    : _selector = null,
-      _nthIndex = null,
-      _nthTag = null;
-
-  final String? _selector;
-  final int? _nthIndex;
-  final String? _nthTag;
-
-  Element? resolve(Element row) {
-    final index = _nthIndex;
-    if (index != null) {
-      if (index >= row.children.length) return null;
-      final candidate = row.children[index];
-      return _nthTag == null || candidate.localName == _nthTag
-          ? candidate
-          : null;
-    }
-    final selector = _selector;
-    if (selector == null) return null;
-    return row.querySelector(selector);
-  }
-
-  static _RowAccessor compile(String selector) {
-    final nthChild = TorrentRecordParser._nthChildPattern.firstMatch(selector);
-    if (nthChild == null) return _RowAccessor.css(selector);
-    final index = (int.tryParse(nthChild.group(2)!) ?? 0) - 1;
-    if (index < 0) return const _RowAccessor.none();
-    return _RowAccessor.nth(index, nthChild.group(1)?.toLowerCase());
-  }
-}
+typedef _RowAccessor = Element? Function(Element row);
 
 class _PatternSpec {
   _PatternSpec(this.regExp, this.groupIndex);

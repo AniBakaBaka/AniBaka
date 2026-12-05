@@ -1,8 +1,8 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/theme.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/utils/toast_utils.dart';
 
 class SourceIcon extends StatelessWidget {
@@ -94,62 +94,6 @@ String? sourceWebsiteIconUrl({String? iconUrl, String? baseUrl}) {
     return null;
   }
   return site.resolve('/favicon.ico').toString();
-}
-
-Future<T?> showSourceDialog<T>({
-  required BuildContext context,
-  required String title,
-  required Widget content,
-  List<Widget>? actions,
-}) {
-  final isDark = Theme.of(context).brightness == Brightness.dark;
-  return showGeneralDialog<T>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Dismiss',
-    pageBuilder: (context, animation, _) => ScaleTransition(
-      scale: CurvedAnimation(parent: animation, curve: Curves.easeOutBack),
-      child: AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-        content: content,
-        actions: actions,
-      ),
-    ),
-  );
-}
-
-Future<bool> showSourceConfirmDialog({
-  required BuildContext context,
-  required String title,
-  required String content,
-  String cancelText = '取消',
-  String confirmText = '确定',
-  bool isDestructive = false,
-}) async {
-  final result = await showSourceDialog<bool>(
-    context: context,
-    title: title,
-    content: Text(content),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context, false),
-        child: Text(cancelText, style: TextStyle(color: Colors.grey[600])),
-      ),
-      TextButton(
-        onPressed: () => Navigator.pop(context, true),
-        child: Text(
-          confirmText,
-          style: TextStyle(
-            color: isDestructive ? Colors.red : null,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ),
-    ],
-  );
-  return result == true;
 }
 
 class SourceGridCard extends StatelessWidget {
@@ -385,174 +329,24 @@ class SourceGridCard extends StatelessWidget {
   }
 }
 
-class SourceReorderSection<T> extends StatelessWidget {
-  final String title;
-  final List<T> items;
-  final String Function(T item) keyOf;
-  final Widget Function(T item) iconBuilder;
-  final String Function(T item) titleOf;
-  final String Function(T item) subtitleOf;
-  final Future<void> Function(int oldIndex, int newIndex) onReorder;
-
-  const SourceReorderSection({
-    required this.title,
-    required this.items,
-    required this.keyOf,
-    required this.iconBuilder,
-    required this.titleOf,
-    required this.subtitleOf,
-    required this.onReorder,
-    super.key,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-            child: Text(
-              title.toUpperCase(),
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: context.theme.hintColor,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Material(
-              color: context.cardColor,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(
-                  color: context.theme.dividerColor.withValues(alpha: 0.1),
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: ReorderableListView.builder(
-                shrinkWrap: true,
-                primary: false,
-                buildDefaultDragHandles: false,
-                physics: const NeverScrollableScrollPhysics(),
-                padding: EdgeInsets.zero,
-                itemCount: items.length,
-                onReorderItem: (oldIndex, newIndex) async {
-                  HapticFeedback.lightImpact();
-                  await onReorder(oldIndex, newIndex);
-                },
-                itemBuilder: (context, index) {
-                  final item = items[index];
-                  final subtitle = subtitleOf(item);
-                  return ReorderableDelayedDragStartListener(
-                    key: ValueKey(keyOf(item)),
-                    index: index,
-                    child: Column(
-                      children: [
-                        ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 2,
-                          ),
-                          leading: SizedBox.square(
-                            dimension: 32,
-                            child: Center(child: iconBuilder(item)),
-                          ),
-                          title: Text(
-                            titleOf(item),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          subtitle: subtitle.isEmpty
-                              ? null
-                              : Text(
-                                  subtitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: context.theme.hintColor,
-                                  ),
-                                ),
-                          trailing: Icon(
-                            Icons.drag_handle_rounded,
-                            color: context.theme.dividerColor,
-                          ),
-                        ),
-                        if (index < items.length - 1)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 60),
-                            child: Divider(
-                              height: 0.5,
-                              thickness: 0.5,
-                              color: context.theme.dividerColor,
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class SourceSubscriptionSheet extends StatelessWidget {
   final RuleRepositoryService repo;
 
   const SourceSubscriptionSheet({required this.repo, super.key});
 
   Future<void> _add(BuildContext context) async {
-    final controller = TextEditingController();
-    final confirmed = await showSourceDialog<bool>(
-      context: context,
+    final url = await showAppInputDialog(
+      context,
       title: '添加订阅',
-      content: TextField(
-        controller: controller,
-        autofocus: true,
-        style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
-        decoration: const InputDecoration(
-          labelText: 'index.json 地址',
-          hintText: 'https://...',
-          border: OutlineInputBorder(),
-          fillColor: Colors.transparent,
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('添加'),
-        ),
-      ],
+      hintText: 'index.json 地址（https://...）',
+      confirmText: '添加',
     );
-
-    final url = controller.text;
-    controller.dispose();
-    if (confirmed != true || url.trim().isEmpty) return;
+    if (url == null || url.trim().isEmpty) return;
 
     final added = await repo.addSubscription(url);
     if (!context.mounted) return;
     showSnackBar(added ? '已添加订阅' : '地址无效或已存在', isError: !added);
   }
-
-  Future<void> _remove(String url) => repo.removeSubscription(url);
 
   @override
   Widget build(BuildContext context) {
@@ -573,86 +367,89 @@ class SourceSubscriptionSheet extends StatelessWidget {
         ),
         child: SafeArea(
           child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 12),
-            Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: context.theme.hintColor,
-                borderRadius: BorderRadius.circular(2),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 12),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: context.theme.hintColor,
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 12, 4),
-              child: Row(
-                children: [
-                  const Text(
-                    '订阅管理',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                  ),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: () => _add(context),
-                    icon: const Icon(Icons.add_rounded, size: 18),
-                    label: const Text('添加'),
-                  ),
-                ],
-              ),
-            ),
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.5,
-              ),
-              child: ListView.separated(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                itemCount: subscriptions.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 8),
-                itemBuilder: (context, index) {
-                  final url = subscriptions[index];
-                  final isDefault =
-                      url == RuleRepositoryService.defaultSubscription;
-                  return ListTile(
-                    tileColor: context.theme.dividerColor.withValues(
-                      alpha: 0.1,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    title: Text(
-                      url,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontFamily: 'monospace',
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 12, 4),
+                child: Row(
+                  children: [
+                    const Text(
+                      '订阅管理',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    trailing: isDefault
-                        ? Text(
-                            '默认',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: context.theme.hintColor,
-                            ),
-                          )
-                        : IconButton(
-                            onPressed: () => _remove(url),
-                            icon: Icon(
-                              Icons.delete_outline_rounded,
-                              color: context.colorScheme.error,
-                            ),
-                          ),
-                  );
-                },
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: () => _add(context),
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('添加'),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.5,
+                ),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                  itemCount: subscriptions.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final url = subscriptions[index];
+                    final isDefault =
+                        url == RuleRepositoryService.defaultSubscription;
+                    return ListTile(
+                      tileColor: context.theme.dividerColor.withValues(
+                        alpha: 0.1,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      title: Text(
+                        url,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                      trailing: isDefault
+                          ? Text(
+                              '默认',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: context.theme.hintColor,
+                              ),
+                            )
+                          : IconButton(
+                              onPressed: () => repo.removeSubscription(url),
+                              icon: Icon(
+                                Icons.delete_outline_rounded,
+                                color: context.colorScheme.error,
+                              ),
+                            ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
   }
 }

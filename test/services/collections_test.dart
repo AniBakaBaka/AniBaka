@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:baka/api/bangumi_account_api.dart';
 import 'package:baka/core/account_session.dart';
+import 'package:baka/core/content_filter.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/collection.dart';
@@ -10,6 +11,8 @@ import 'package:baka/pages/library/library_page.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/collection/bangumi_sync.dart';
 import 'package:baka/services/collection/collection_repository.dart';
+import 'package:baka/models/anime_history_group.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/playback/history_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
@@ -19,28 +22,33 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class CollectionsApi extends BangumiApi {
+  int pageDownloads = 0;
   @override
   Future<List<AnimeCollection>> getAnimeCollections(
     String token,
     String username,
-  ) async => [
-    for (var i = 1; i <= 100; i++)
-      AnimeCollection.fromBangumi({
-        'subject_id': i,
-        'type': 3,
-        'rate': 0,
-        'ep_status': 0,
-        'tags': <String>[],
-        'private': false,
-        'subject': {'id': i, 'name': 'Show $i'},
-      }),
-  ];
+  ) async {
+    pageDownloads++;
+    return [
+      for (var i = 1; i <= 100; i++)
+        AnimeCollection.fromBangumi({
+          'subject_id': i,
+          'type': 3,
+          'rate': 0,
+          'ep_status': 0,
+          'tags': <String>[],
+          'private': false,
+          'subject': {'id': i, 'name': 'Show $i'},
+        }),
+    ];
+  }
 }
 
 class _LoadingCollections extends CollectionRepository {
   _LoadingCollections(super.session, super.bangumi);
 
   final response = Completer<PageData<AnimeCollection>>();
+  int listRequests = 0;
 
   @override
   Future<PageData<AnimeCollection>> getList({
@@ -48,7 +56,17 @@ class _LoadingCollections extends CollectionRepository {
     int pageSize = 20,
     int? status,
     int? bgmId,
-  }) => response.future;
+  }) {
+    listRequests++;
+    return response.future;
+  }
+}
+
+class _SampleHistory extends HistoryRepository {
+  _SampleHistory(super.session, super.bangumi, this.records);
+  final List<HistoryRecord> records;
+  @override
+  List<HistoryRecord> getHistoryList() => records;
 }
 
 Future<void> _navigateAwayAndBack(WidgetTester tester) async {
@@ -200,6 +218,55 @@ void main() {
       );
     },
   );
+  test(
+    'Bangumi pagination reuses the first download until refreshed',
+    () async {
+      await prefs.setString('bangumi_access_token', 'token');
+      await prefs.setString(
+        'bangumi_account',
+        '{"username":"test","nickname":"Test"}',
+      );
+      final api = bangumi.api as CollectionsApi;
+      final first = await repo.getList(status: 3);
+      expect(first.total, 100);
+      expect((await repo.getList(status: 3, page: 2)).list.first.bgmId, 21);
+      expect((await repo.getList(page: 8)).list, isEmpty);
+      expect(api.pageDownloads, 1);
+      await repo.storeAll([const AnimeCollection(bgmId: 25, status: 2)]);
+      expect((await repo.getList(status: 3, page: 2)).total, 99);
+      await repo.getList(status: 3);
+      expect(api.pageDownloads, 2);
+    },
+  );
+
+  test(
+    'filtered pagination visits each item once across appends and rebuilds',
+    () {
+      final previous = contentFilter.value;
+      var inspected = 0;
+      final pages = FilteredPages<int>((item) {
+        inspected++;
+        return item.isOdd;
+      });
+      addTearDown(() {
+        pages.dispose();
+        contentFilter.value = previous;
+      });
+      contentFilter.value = true;
+      for (var start = 0; start < 10000; start += 20) {
+        pages.addPage(List.generate(20, (i) => start + i, growable: false));
+        expect(pages.value.last, start + 18);
+        expect(pages.value.length, (start + 20) ~/ 2);
+      }
+      expect(inspected, 10000);
+      contentFilter.value = false;
+      expect(pages.value, hasLength(10000));
+      pages.addPage(const [4, 3, 2], reset: true);
+      contentFilter.value = true;
+      expect(pages.value, [4, 2]);
+    },
+  );
+
   test('local indexes and cached stats follow mutations', () async {
     await prefs.setString(
       'local_anime_collections_v1',
@@ -232,6 +299,92 @@ void main() {
       Instances.sp = prefs;
       collections = repo;
       historyRepository = HistoryRepository(repo.session, bangumi);
+    });
+
+    testWidgets(
+      'one poster per subject retains old and cross-source episode records',
+      (tester) async {
+        final records = <HistoryRecord>[
+          {
+            'id': 'a',
+            'source': 'one',
+            'title': 'Show',
+            'index': 2,
+            'position': 31000,
+          },
+          {
+            'id': 'b',
+            'source': 'two',
+            'bgmId': 42,
+            'title': 'Show',
+            'index': 0,
+          },
+          {
+            'id': 'a',
+            'source': 'two',
+            'bgmId': 84,
+            'title': 'Other',
+            'index': 0,
+          },
+        ];
+        historyRepository = _SampleHistory(repo.session, bangumi, records);
+        await tester.pumpWidget(const MaterialApp(home: LibraryPage()));
+        await tester.pumpAndSettle();
+        expect(find.text('Show'), findsOneWidget);
+        expect(find.text('Other'), findsOneWidget);
+        expect(find.text('看到第3集'), findsOneWidget);
+        await tester.tap(find.text('分集记录 · 2'));
+        await tester.pumpAndSettle();
+        expect(find.text('第1集'), findsOneWidget);
+        expect(find.text('第3集'), findsOneWidget);
+        expect(records.first['position'], 31000);
+      },
+    );
+
+    test('matching titles with distinct Bangumi subjects stay separate', () {
+      final groups = groupAnimeHistory([
+        {'id': 1, 'bgmId': 1, 'title': 'Shared'},
+        {'id': 2, 'bgmId': 2, 'title': 'Shared'},
+        {'id': 1, 'title': '旧译名'},
+      ]);
+      expect(groups.map((g) => g.records.length), [2, 1]);
+    });
+
+    test(
+      'legacy history preserves a numeric string episode and line for playback',
+      () {
+        final request = PlaybackRequest.fromHistory({
+          'id': 'old',
+          'index': '2',
+          'url': '3',
+        });
+        expect(request.episodeIndex, 2);
+        expect(request.lineIndex, 3);
+      },
+    );
+
+    testWidgets('history defers collection requests until its tab opens', (
+      tester,
+    ) async {
+      final loading = _LoadingCollections(repo.session, bangumi);
+      collections = loading;
+      await tester.pumpWidget(const MaterialApp(home: LibraryPage()));
+      expect(loading.listRequests, 0);
+      await tester.tap(find.text('我的追番'));
+      await tester.pump();
+      expect(loading.listRequests, 1);
+      loading.response.complete((
+        list: <AnimeCollection>[],
+        total: 0,
+        page: 1,
+        pageSize: 20,
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('历史记录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('我的追番'));
+      await tester.pumpAndSettle();
+      expect(loading.listRequests, 1);
     });
 
     for (final failedResource in ['stats', 'list']) {
@@ -442,7 +595,8 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(home: LibraryPage(initialIndex: 1)),
       );
-      expect(find.byType(Hero).evaluate().length, greaterThan(1));
+      expect(find.byType(SliverMasonryGrid), findsOneWidget);
+      expect(find.byType(Hero), findsNothing);
 
       await _navigateAwayAndBack(tester);
       loading.response.complete((

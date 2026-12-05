@@ -42,6 +42,8 @@ class CollectionRepository {
         limit: 0,
       );
   List<AnimeCollection>? _localCache;
+  (int, int)? _syncedAccounts;
+  ({int status, List<AnimeCollection> items})? _statusPageItems;
   Map<int, int> _localByBgmId = const {};
   Map<int, int> _localByPostId = const {};
   CollectionStats _localStats = const CollectionStats();
@@ -96,19 +98,40 @@ class CollectionRepository {
         bgmId: bgmId,
       );
     }
-    if (isBangumiMode) await _refreshBangumiCollections();
-    final safePage = page < 1 ? 1 : page;
-    final safePageSize = pageSize < 1 ? 20 : pageSize;
-    final start = (safePage - 1) * safePageSize;
-    var total = 0;
-    final list = <AnimeCollection>[];
-    for (final item in _readLocal()) {
-      if (status != null && item.status != status) continue;
-      if (bgmId != null && item.bgmId != bgmId) continue;
-      if (total >= start && list.length < safePageSize) list.add(item);
-      total++;
+    if (isBangumiMode &&
+        (page <= 1 ||
+            _syncedAccounts != (session.generation, bangumi.generation))) {
+      await _refreshBangumiCollections();
     }
-    return (list: list, total: total, page: safePage, pageSize: safePageSize);
+    var items = _readLocal();
+    if (bgmId != null) {
+      items = items
+          .where(
+            (item) =>
+                item.bgmId == bgmId &&
+                (status == null || item.status == status),
+          )
+          .toList();
+    } else if (status != null) {
+      if (_statusPageItems?.status != status) {
+        _statusPageItems = (
+          status: status,
+          items: items
+              .where((item) => item.status == status)
+              .toList(growable: false),
+        );
+      }
+      items = _statusPageItems!.items;
+    }
+    final safePage = page < 1 ? 1 : page;
+    final size = pageSize < 1 ? 20 : pageSize;
+    final start = ((safePage - 1) * size).clamp(0, items.length);
+    return (
+      list: items.sublist(start, (start + size).clamp(start, items.length)),
+      total: items.length,
+      page: safePage,
+      pageSize: size,
+    );
   }
 
   Future<List<AnimeCollection>> getAll({bool refreshBangumi = true}) async {
@@ -219,9 +242,11 @@ class CollectionRepository {
   }
 
   Future<List<AnimeCollection>> _fetchAndStoreBangumiCollections() async {
-    final revision = session.generation;
+    final accounts = (session.generation, bangumi.generation);
     final remote = await bangumi.getCollections();
-    if (revision != session.generation) throw StateError('账号已变更');
+    if (accounts != (session.generation, bangumi.generation)) {
+      throw StateError('账号已变更');
+    }
     _readLocal();
     await storeAll(
       remote.map((item) {
@@ -229,6 +254,7 @@ class CollectionRepository {
         return _mergeRemote(item, index == null ? null : _localCache![index]);
       }),
     );
+    _syncedAccounts = accounts;
     return _localCache!;
   }
 
@@ -330,6 +356,7 @@ class CollectionRepository {
       final status = CollectionStatus.fromValue(item.status);
       if (status != null) counts[status.index]++;
     }
+    _statusPageItems = null;
     _localCache = items;
     _localByBgmId = byBgmId;
     _localByPostId = byPostId;

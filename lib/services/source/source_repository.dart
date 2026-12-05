@@ -334,8 +334,8 @@ class SourceCatalog extends ChangeNotifier {
   }
 
   Future<void> reorderBuiltinSource(int oldIndex, int newIndex) async {
-    final next = _reorderList(_allSources, oldIndex, newIndex);
-    if (next == null) return;
+    final next = _allSources.toList();
+    if (!_move(next, oldIndex, newIndex)) return;
     _allSources = List<AdapterDescriptor>.unmodifiable(next);
     _rebuildBuiltinViews();
     await preferences.setStringList(
@@ -412,7 +412,7 @@ class SourceCatalog extends ChangeNotifier {
       await Future.wait(staleVersionKeys.toSet().map(preferences.remove));
     }
     if (storageChanged) {
-      await _commit();
+      await _commit(overrides: true);
       return;
     }
     _rebuildCustomIndex();
@@ -425,18 +425,16 @@ class SourceCatalog extends ChangeNotifier {
         BundledRuleStore.versionFor(source.id) > revision;
   }
 
-  Future<void> _commit() async {
-    _rebuildCustomIndex();
-    await Future.wait<void>([
-      AppStorage.customSourcesBox.put(
-        _customSourcesKey,
-        _customSources.map((s) => s.toJson()).toList(growable: false),
-      ),
-      AppStorage.customSourcesBox.put(
-        _builtinOverridesKey,
-        _builtinOverrides.values.map((s) => s.toJson()).toList(growable: false),
-      ),
-    ]);
+  Future<void> _commit({bool custom = true, bool overrides = false}) async {
+    if (custom) _rebuildCustomIndex();
+    await AppStorage.customSourcesBox.putAll({
+      if (custom)
+        _customSourcesKey: [for (final s in _customSources) s.toJson()],
+      if (overrides)
+        _builtinOverridesKey: [
+          for (final s in _builtinOverrides.values) s.toJson(),
+        ],
+    });
     notifyListeners();
   }
 
@@ -450,7 +448,7 @@ class SourceCatalog extends ChangeNotifier {
       _customIndexByName[source.name] = i;
       if (source.enabled) enabled.add(source);
     }
-    _enabledCustom = List<CustomSourceConfig>.unmodifiable(enabled);
+    _enabledCustom = UnmodifiableListView(enabled);
   }
 
   List<CustomSourceConfig> get customSources => _customSourcesView;
@@ -503,14 +501,14 @@ class SourceCatalog extends ChangeNotifier {
       await preferences.setInt(installedVersionKey(key), revision);
     }
     _builtinOverrides[key] = source.copyWith(updatedAt: DateTime.now());
-    await _commit();
+    await _commit(custom: false, overrides: true);
     return true;
   }
 
   Future<bool> resetBuiltinSource(String key) async {
     if (_builtinOverrides.remove(key) == null) return false;
     await preferences.remove(installedVersionKey(key));
-    await _commit();
+    await _commit(custom: false, overrides: true);
     return true;
   }
 
@@ -539,11 +537,7 @@ class SourceCatalog extends ChangeNotifier {
   }
 
   Future<bool> reorderCustomSource(int oldIndex, int newIndex) async {
-    final next = _reorderList(_customSources, oldIndex, newIndex);
-    if (next == null) return false;
-    _customSources
-      ..clear()
-      ..addAll(next);
+    if (!_move(_customSources, oldIndex, newIndex)) return false;
     await _commit();
     return true;
   }
@@ -594,7 +588,7 @@ class SourceCatalog extends ChangeNotifier {
           Log.w('SourceCatalog', '跳过无效规则: $e');
         }
       }
-      if (count > 0) await _commit();
+      if (count > 0) await _commit(overrides: true);
       return count;
     } catch (e) {
       Log.w('SourceCatalog', '导入失败: $e');
@@ -622,16 +616,15 @@ class SourceCatalog extends ChangeNotifier {
     await _commit();
   }
 
-  /// Shared list reorder used by builtin and custom sources.
-  /// Returns null when indices are invalid / no-op.
-  static List<T>? _reorderList<T>(List<T> list, int oldIndex, int newIndex) {
-    if (oldIndex < 0 || oldIndex >= list.length) return null;
-    if (newIndex < 0 || newIndex >= list.length || oldIndex == newIndex) {
-      return null;
+  static bool _move<T>(List<T> items, int from, int to) {
+    if (from == to ||
+        from < 0 ||
+        from >= items.length ||
+        to < 0 ||
+        to >= items.length) {
+      return false;
     }
-    final copy = List<T>.of(list);
-    final item = copy.removeAt(oldIndex);
-    copy.insert(newIndex, item);
-    return copy;
+    items.insert(to, items.removeAt(from));
+    return true;
   }
 }

@@ -2,9 +2,6 @@ import 'dart:async';
 import 'dart:collection';
 
 /// 有界并发、按键去重的探针调度器。
-///
-/// 自动匹配要求「先到先探、随时可停」：命中后必须立刻停止后续工作，
-/// 硬截止到达时也不能留下未收尾的批次。
 class ProbeScheduler<T> {
   ProbeScheduler({
     required this.concurrency,
@@ -22,7 +19,7 @@ class ProbeScheduler<T> {
   bool _closed = false;
   Completer<void>? _drained;
 
-  /// 已停止接收新任务（命中、取消或到达硬截止）。
+  /// 已停止接收新任务。
   bool get isClosed => _closed;
   bool get isBusy => _active > 0 || _queue.isNotEmpty;
 
@@ -34,7 +31,7 @@ class ProbeScheduler<T> {
     return true;
   }
 
-  /// 停止接收新任务并丢弃队列；在途任务不取消，由自身超时收尾。
+  /// 停止接收新任务并丢弃队列。在途任务由调用方取消或等其完成。
   void close() {
     _closed = true;
     _queue.clear();

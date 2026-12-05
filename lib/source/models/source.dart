@@ -33,30 +33,40 @@ class PlaybackCatalog {
   bool get isEmpty => episodes.isEmpty;
 
   factory PlaybackCatalog.fromSources(List<Source> sources) {
-    final slots = <int, _EpisodeSlot>{};
+    final prefix = <_EpisodeSlot>[];
+    Map<int, _EpisodeSlot>? sparse;
     for (var line = 0; line < sources.length; line++) {
       final episodes = sources[line].episodes;
       for (var i = 0; i < episodes.length; i++) {
         final episode = episodes[i];
         if (episode.episodeId.isEmpty) continue;
-        final slot = slots.putIfAbsent(
-          episode.episode >= 0 ? episode.episode : i,
-          () => _EpisodeSlot(line, sources.length),
-        );
+        final index = episode.episode >= 0 ? episode.episode : i;
+        final _EpisodeSlot slot;
+        if (index < prefix.length) {
+          slot = prefix[index];
+        } else if (index == prefix.length && sparse == null) {
+          slot = _EpisodeSlot(line, sources.length);
+          prefix.add(slot);
+        } else {
+          // Freeze the contiguous prefix at the first gap. Large episode
+          // numbers then cost one occupied slot each.
+          slot = (sparse ??= {}).putIfAbsent(
+            index,
+            () => _EpisodeSlot(line, sources.length),
+          );
+        }
         slot.lines[line] = episode.episodeId;
         // The line that introduced an episode owns its title.
         if (slot.owner == line) slot.title = episode.name;
       }
     }
-    if (slots.isEmpty) return empty;
-    final indexes = slots.keys.toList()..sort();
+    if (prefix.isEmpty && sparse == null) return empty;
+    final indexes = sparse?.keys.toList()?..sort();
     return PlaybackCatalog(
       episodes: [
-        for (final index in indexes)
-          PlaybackEpisode(
-            title: slots[index]!.title,
-            lines: slots[index]!.lines,
-          ),
+        for (final slot in prefix) slot.toEpisode(),
+        if (indexes != null)
+          for (final index in indexes) sparse![index]!.toEpisode(),
       ],
       sourceNames: [
         for (var i = 0; i < sources.length; i++)
@@ -72,4 +82,6 @@ class _EpisodeSlot {
   final int owner;
   final List<String> lines;
   String title = '';
+
+  PlaybackEpisode toEpisode() => PlaybackEpisode(title: title, lines: lines);
 }

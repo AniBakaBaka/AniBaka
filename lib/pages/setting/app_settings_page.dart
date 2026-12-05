@@ -324,7 +324,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                 min: .8,
                 max: 1.3,
                 divisions: 10,
-                label: '${(_appState.fontScale * 100).round()}%',
+                formatLabel: (v) => '${(v * 100).round()}%',
                 onChanged: _appState.setFontScale,
               ),
               SwitchListTile(

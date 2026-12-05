@@ -9,6 +9,7 @@ import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/baka_player/controller.dart';
 import 'package:baka/widgets/baka_player/view.dart';
 import 'package:baka/widgets/comment/comment_widget.dart';
+import 'package:baka/widgets/player/player_tab.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
 import 'package:baka/widgets/platform/windows/windows_episode_list.dart';
 import 'package:baka/widgets/platform/windows/windows_title_bar.dart';
@@ -61,7 +62,6 @@ class WindowsPlayerLayout extends StatefulWidget {
 
 class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
   bool _showSidebar = true;
-  int _tabIndex = 0;
   bool _isFullScreen = false;
 
   @override
@@ -76,21 +76,10 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
           Row(
             children: [
               Expanded(child: _buildPlayerArea(context)),
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 240),
-                curve: Curves.easeOutCubic,
-                width: shouldShowSidebar ? 380 : 0,
-                child: ClipRect(
-                  child: OverflowBox(
-                    minWidth: 380,
-                    maxWidth: 380,
-                    alignment: Alignment.topLeft,
-                    child: TickerMode(
-                      enabled: shouldShowSidebar,
-                      child: _buildSidebar(context),
-                    ),
-                  ),
-                ),
+              Visibility(
+                visible: shouldShowSidebar,
+                maintainState: true,
+                child: _buildSidebar(),
               ),
             ],
           ),
@@ -371,115 +360,66 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
     );
   }
 
-  Widget _buildSidebar(BuildContext context) {
+  Widget _buildSidebar() {
     return Container(
       width: 380,
       decoration: const BoxDecoration(
         color: Color(0xFF141416),
-        border: Border(left: BorderSide(color: Colors.white12, width: 1)),
+        border: Border(left: BorderSide(color: Colors.white12)),
       ),
-      child: Column(
-        children: [
-          Container(
-            margin: const EdgeInsets.fromLTRB(14, 38, 14, 8),
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: const Color(0xFF202024),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: _buildTabButton(
-                    index: 0,
-                    icon: Icons.info_outline_rounded,
-                    title: '简介',
-                  ),
+      child: DefaultTabController(
+        length: 2,
+        animationDuration: Duration.zero,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 38, 14, 8),
+              child: TabBar(
+                labelColor: Colors.white,
+                unselectedLabelColor: Colors.white60,
+                dividerColor: Colors.transparent,
+                indicatorSize: TabBarIndicatorSize.tab,
+                indicator: BoxDecoration(
+                  color: const Color(0xFF2E2E34),
+                  borderRadius: BorderRadius.circular(6),
                 ),
-                Expanded(
-                  child: _buildTabButton(
-                    index: 1,
-                    icon: Icons.chat_bubble_outline_rounded,
-                    title: '互动评论',
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: IndexedStack(
-              index: _tabIndex,
-              children: [
-                Padding(
-                  key: const ValueKey('intro_tab'),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: WindowsEpisodeList(
-                    content: widget.content,
-                    onEpisodeSelected: widget.onEpisodeChanged,
-                    onDownloadPressed: widget.onDownloadPressed,
-                    onUrlChanged: widget.onUrlChanged,
-                    followNotifier: widget.followNotifier,
-                    onFollowPressed: widget.onFollowPressed,
-                    onSourceTap: widget.onSourceTap,
-                    isSearching: widget.isSearching,
-                    danmakuController: widget.danmakuController,
-                  ),
-                ),
-                _buildCommentTab(),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTabButton({
-    required int index,
-    required IconData icon,
-    required String title,
-  }) {
-    final isSelected = _tabIndex == index;
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(6),
-      child: InkWell(
-        onTap: () => setState(() => _tabIndex = index),
-        borderRadius: BorderRadius.circular(6),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          decoration: BoxDecoration(
-            color: isSelected ? const Color(0xFF2E2E34) : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          alignment: Alignment.center,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 15,
-                color: isSelected ? Colors.white : Colors.white60,
+                tabs: const [
+                  Tab(text: '简介', height: 36),
+                  Tab(text: '互动评论', height: 36),
+                ],
               ),
-              const SizedBox(width: 5),
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                  color: isSelected ? Colors.white : Colors.white60,
-                ),
+            ),
+            Expanded(
+              child: TabBarView(
+                physics: const NeverScrollableScrollPhysics(),
+                children: [
+                  PlayerTab(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: WindowsEpisodeList(
+                        content: widget.content,
+                        onEpisodeSelected: widget.onEpisodeChanged,
+                        onDownloadPressed: widget.onDownloadPressed,
+                        onUrlChanged: widget.onUrlChanged,
+                        followNotifier: widget.followNotifier,
+                        onFollowPressed: widget.onFollowPressed,
+                        onSourceTap: widget.onSourceTap,
+                        isSearching: widget.isSearching,
+                        danmakuController: widget.danmakuController,
+                      ),
+                    ),
+                  ),
+                  Builder(builder: _buildCommentTab),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildCommentTab() {
+  Widget _buildCommentTab(BuildContext context) {
     final content = widget.content;
     final pid = content.commentPostId;
     if (pid == null) {

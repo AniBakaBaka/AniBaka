@@ -6,9 +6,10 @@ import 'package:baka/instance.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/services/collection/collection_repository.dart';
+import 'package:baka/models/anime_history_group.dart';
 import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/utils/json_values.dart';
 import 'package:baka/widgets/anime/post_card.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,15 +30,15 @@ class _LibraryPageState extends State<LibraryPage> {
 
   // Collection IDs may be zero, shared, or repeated in another mounted library.
   final int _heroScope = _nextHeroScope++;
-  List<Map<String, dynamic>> _historyList = [];
-  List<AnimeCollection> _collectionList = [];
+  List<Map<String, dynamic>>? _historyList;
+  final _collections = FilteredPages<AnimeCollection>((item) => item.nsfw);
   CollectionStats? _stats;
   late int _selectedIndex = widget.initialIndex;
   bool _isCollectionLoading = false;
   int _collectionGeneration = 0;
   int? _collectionStatusFilter;
-  int _collectionPage = 1;
-  bool _hasMoreCollection = true;
+  int _collectionPage = 0;
+  bool _hasMoreCollection = false;
   final ScrollController _scrollController = ScrollController();
 
   bool get _isLoggedIn =>
@@ -46,14 +47,13 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
-    _historyList = historyRepository.getHistoryList();
     _scrollController.addListener(_onScroll);
-    _loadInitialData();
+    _loadTab();
   }
 
   @override
   void dispose() {
-    _scrollController.removeListener(_onScroll);
+    _collections.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -62,24 +62,26 @@ class _LibraryPageState extends State<LibraryPage> {
     if (_selectedIndex != 1 || !_hasMoreCollection || _isCollectionLoading) {
       return;
     }
-    if (_scrollController.position.pixels >=
-        _scrollController.position.maxScrollExtent - 200) {
+    if (_scrollController.position.extentAfter <= 200) {
       _fetchCollectionData(reset: false);
     }
   }
 
-  Future<void> _loadInitialData() async {
-    // Each resource handles its own failure and can update without the others.
-    await Future.wait<void>([
-      _fetchStats(),
-      _fetchCollectionData(),
-      if (_isLoggedIn)
-        historyRepository.syncRemoteToLocal().then((_) {
-          if (mounted) {
-            setState(() => _historyList = historyRepository.getHistoryList());
-          }
-        }),
-    ]);
+  void _loadTab() {
+    if (_selectedIndex == 1) {
+      if (_collectionPage == 0 && !_isCollectionLoading) _fetchCollectionData();
+      if (_stats == null) _fetchStats();
+      return;
+    }
+    if (_historyList != null) return;
+    _historyList = historyRepository.getHistoryList();
+    if (_isLoggedIn) {
+      historyRepository.syncRemoteToLocal().then((_) {
+        if (mounted) {
+          setState(() => _historyList = historyRepository.getHistoryList());
+        }
+      });
+    }
   }
 
   Future<void> _fetchStats() async {
@@ -94,28 +96,19 @@ class _LibraryPageState extends State<LibraryPage> {
   Future<void> _fetchCollectionData({bool reset = true}) async {
     if (!reset && _isCollectionLoading) return;
     final generation = reset ? ++_collectionGeneration : _collectionGeneration;
-    final status = _collectionStatusFilter;
     final page = reset ? 1 : _collectionPage + 1;
     setState(() => _isCollectionLoading = true);
     try {
       final response = await collections.getList(
         page: page,
         pageSize: 20,
-        status: status,
+        status: _collectionStatusFilter,
       );
-      if (!mounted ||
-          generation != _collectionGeneration ||
-          status != _collectionStatusFilter) {
-        return;
-      }
-      setState(() {
-        // API pages can contain fixed-length lists, so merge into a new list.
-        _collectionList = reset
-            ? response.list
-            : [..._collectionList, ...response.list];
-        _collectionPage = page;
-        _hasMoreCollection = _collectionList.length < response.total;
-      });
+      if (!mounted || generation != _collectionGeneration) return;
+      _collections.addPage(response.list, reset: reset);
+      _collectionPage = page;
+      _hasMoreCollection =
+          response.list.isNotEmpty && _collections.length < response.total;
     } catch (e) {
       Log.w('Library', '获取收藏列表失败: $e');
     } finally {
@@ -129,6 +122,9 @@ class _LibraryPageState extends State<LibraryPage> {
     if (_collectionStatusFilter == status) return;
     HapticFeedback.selectionClick();
     _collectionStatusFilter = status;
+    _collectionPage = 0;
+    _hasMoreCollection = false;
+    _collections.addPage(const [], reset: true);
     _fetchCollectionData();
   }
 
@@ -160,12 +156,7 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: contentFilter,
-    builder: (context, _) => _buildContent(context),
-  );
-
-  Widget _buildContent(BuildContext context) {
+  Widget build(BuildContext context) {
     return Scaffold(
       body: CustomScrollView(
         controller: _scrollController,
@@ -184,7 +175,7 @@ class _LibraryPageState extends State<LibraryPage> {
             elevation: 0,
             scrolledUnderElevation: 0,
             actions: [
-              if (_selectedIndex == 0 && _historyList.isNotEmpty)
+              if (_selectedIndex == 0 && _historyList!.isNotEmpty)
                 IconButton(
                   icon: const Icon(Icons.delete_outline_rounded),
                   onPressed: _clearHistory,
@@ -206,7 +197,19 @@ class _LibraryPageState extends State<LibraryPage> {
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: _buildSegmentedControl(),
+                child: SegmentedButton<int>(
+                  segments: const [
+                    ButtonSegment(value: 0, label: Text('历史记录')),
+                    ButtonSegment(value: 1, label: Text('我的追番')),
+                  ],
+                  showSelectedIcon: false,
+                  selected: {_selectedIndex},
+                  onSelectionChanged: (selection) {
+                    HapticFeedback.selectionClick();
+                    setState(() => _selectedIndex = selection.single);
+                    _loadTab();
+                  },
+                ),
               ),
             ),
           if (_selectedIndex == 1)
@@ -217,11 +220,17 @@ class _LibraryPageState extends State<LibraryPage> {
               ),
             ),
           _selectedIndex == 0
-              ? _buildHistoryContent()
-              : _buildCollectionContent(),
+              ? ValueListenableBuilder<bool>(
+                  valueListenable: contentFilter,
+                  builder: (_, _, _) => _buildHistoryContent(),
+                )
+              : ValueListenableBuilder<List<AnimeCollection>>(
+                  valueListenable: _collections,
+                  builder: (_, items, _) => _buildCollectionContent(items),
+                ),
           if (_selectedIndex == 1 &&
               _isCollectionLoading &&
-              _collectionList.isNotEmpty)
+              _collections.length > 0)
             const SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.all(16),
@@ -236,91 +245,6 @@ class _LibraryPageState extends State<LibraryPage> {
             ),
           const SliverPadding(padding: EdgeInsets.only(bottom: 80)),
         ],
-      ),
-    );
-  }
-
-  Widget _buildSegmentedControl() {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    return Container(
-      height: 40,
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.06)
-            : Colors.black.withValues(alpha: 0.04),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: _buildSegmentTab(
-              label: '历史记录',
-              isSelected: _selectedIndex == 0,
-              onTap: () {
-                if (_selectedIndex == 0) return;
-                HapticFeedback.selectionClick();
-                setState(() => _selectedIndex = 0);
-              },
-            ),
-          ),
-          Expanded(
-            child: _buildSegmentTab(
-              label: '我的追番',
-              isSelected: _selectedIndex == 1,
-              onTap: () {
-                if (_selectedIndex == 1) return;
-                HapticFeedback.selectionClick();
-                setState(() => _selectedIndex = 1);
-                if (_collectionList.isEmpty) {
-                  _fetchCollectionData();
-                  if (_stats == null) _fetchStats();
-                }
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSegmentTab({
-    required String label,
-    required bool isSelected,
-    required VoidCallback onTap,
-  }) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
-        decoration: BoxDecoration(
-          color: isSelected
-              ? (isDark
-                    ? theme.colorScheme.primaryContainer
-                    : theme.colorScheme.primary)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(9),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-            color: isSelected
-                ? (isDark
-                      ? theme.colorScheme.onPrimaryContainer
-                      : theme.colorScheme.onPrimary)
-                : (isDark ? Colors.white60 : Colors.black54),
-          ),
-        ),
       ),
     );
   }
@@ -398,35 +322,34 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Widget _buildHistoryContent() {
-    final items = contentFilter.visibleItems(_historyList);
-    if (items.isEmpty) {
+    final groups = groupAnimeHistory(contentFilter.visibleItems(_historyList!));
+    if (groups.isEmpty) {
       return _buildEmptyState(Icons.history_toggle_off, '暂无历史记录');
     }
-    return _buildGrid(items.length, (context, index) {
-      final item = items[index];
-      return _HistoryCard(data: item, onTap: () => _handleHistoryCardTap(item));
+    return _buildGrid(groups.length, (context, index) {
+      final group = groups[index];
+      return _HistoryCard(
+        data: group.latest,
+        onTap: () =>
+            _navigateToPlayer(_resumeRequest(group.latest, group.identity)),
+        episodeCount: group.records.length,
+        onEpisodes: () => _openHistoryEpisodes(group),
+      );
     });
   }
 
-  static const _dummyCollection = AnimeCollection(
-    status: 3,
-    postTitle: '动画名称占位符',
-    rating: 8,
-  );
-
-  Widget _buildCollectionContent() {
-    final items = contentFilter.value
-        ? _collectionList.where((item) => !item.nsfw).toList(growable: false)
-        : _collectionList;
-    if (_isCollectionLoading && _collectionList.isEmpty) {
+  Widget _buildCollectionContent(List<AnimeCollection> items) {
+    if (_isCollectionLoading && _collections.length == 0) {
+      final color = Theme.of(context).colorScheme.surfaceContainerHighest;
       return _buildGrid(
         _getGridCrossAxisCount(context) * 3,
-        (context, index) => AppSkeletonizer(
-          enabled: true,
-          child: _CollectionCard(
-            collection: _dummyCollection,
-            heroTag: 'collection_loading_${_heroScope}_$index',
-            onTap: () {},
+        (_, _) => AspectRatio(
+          aspectRatio: 2 / 3,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(10),
+            ),
           ),
         ),
       );
@@ -477,8 +400,43 @@ class _LibraryPageState extends State<LibraryPage> {
     return 3;
   }
 
-  void _handleHistoryCardTap(Map data) {
-    _navigateToPlayer(PlaybackRequest.fromHistory(data));
+  Future<void> _openHistoryEpisodes(AnimeHistoryGroup group) async {
+    final record = await showModalBottomSheet<HistoryRecord>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: group.records.length,
+          itemBuilder: (context, index) {
+            final record = group.records[index];
+            final episode = toInt(record['index']);
+            final info = resolveProgressInfo(record);
+            final detail = [
+              if (info.positionText.isNotEmpty) info.positionText,
+              if (info.watchTimeText.isNotEmpty) info.watchTimeText,
+            ].join(' · ');
+            return ListTile(
+              title: Text(episode == null ? '播放记录' : '第${episode + 1}集'),
+              subtitle: detail.isEmpty ? null : Text(detail),
+              onTap: () => Navigator.pop(context, record),
+            );
+          },
+        ),
+      ),
+    );
+    if (mounted && record != null) {
+      await _navigateToPlayer(_resumeRequest(record, group.identity));
+    }
+  }
+
+  PlaybackRequest _resumeRequest(HistoryRecord record, HistoryRecord identity) {
+    final request = PlaybackRequest.fromHistory(record);
+    final subject = toInt(identity['bgmId']);
+    if (subject == null || subject <= 0 || (toInt(record['bgmId']) ?? 0) > 0) {
+      return request;
+    }
+    return request.copyWith(metadataUpdates: {'bgmId': subject});
   }
 
   void _handleCollectionCardTap(AnimeCollection collection) {
@@ -502,7 +460,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   Future<void> _navigateToPlayer(PlaybackRequest request) async {
     await NavigationService.toPlayback(context, request, autoMatch: false);
-    if (mounted) {
+    if (mounted && _historyList != null) {
       setState(() => _historyList = historyRepository.getHistoryList());
     }
   }
@@ -512,7 +470,15 @@ class _HistoryCard extends StatelessWidget {
   final Map data;
   final VoidCallback onTap;
 
-  const _HistoryCard({required this.data, required this.onTap});
+  final int episodeCount;
+  final VoidCallback onEpisodes;
+
+  const _HistoryCard({
+    required this.data,
+    required this.onTap,
+    required this.episodeCount,
+    required this.onEpisodes,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -587,6 +553,11 @@ class _HistoryCard extends StatelessWidget {
             minHeight: 3,
           ),
         ),
+        if (episodeCount > 0)
+          TextButton(
+            onPressed: onEpisodes,
+            child: Text('分集记录 · $episodeCount'),
+          ),
       ],
     );
   }
@@ -622,8 +593,7 @@ class _CollectionCard extends StatelessWidget {
 
     final mapData = {
       'title': title.isNotEmpty ? title : '未知番剧',
-      'content': collection.displayCover,
-      'url': collection.displayCover,
+      'image': collection.displayCover,
       '_heroTag': heroTag,
     };
 
@@ -644,90 +614,37 @@ class _CollectionCard extends StatelessWidget {
           top: 8,
           left: 8,
           right: 8,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Wrap(
+            spacing: 4,
+            runSpacing: 2,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (statusText.isNotEmpty)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: statusColor.withValues(alpha: 0.9),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        statusText,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  if (collection.bgmRating != null &&
-                      collection.bgmRating! > 0) ...[
-                    const SizedBox(width: 4),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.withValues(alpha: 0.9),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.star_rounded,
-                            size: 10,
-                            color: Colors.white,
-                          ),
-                          const SizedBox(width: 2),
-                          Text(
-                            collection.bgmRating!.toStringAsFixed(1),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              if (remainingText != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: statusColor.withValues(alpha: 0.9),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    remainingText,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
+              if (statusText.isNotEmpty) _badge(statusText, statusColor),
+              if ((collection.bgmRating ?? 0) > 0)
+                _badge(
+                  '★ ${collection.bgmRating!.toStringAsFixed(1)}',
+                  Colors.amber,
                 ),
+              if (remainingText != null) _badge(remainingText, statusColor),
             ],
           ),
         ),
       ],
     );
   }
+
+  Widget _badge(String text, Color color) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.9),
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Text(
+      text,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 10,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 }

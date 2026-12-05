@@ -14,9 +14,7 @@ enum DlnaCastState { loading, playing, paused, stopped, error, finished }
 /// 投屏会话随播放页存在：面板收起后仍轮询设备并自动续播下一集。
 /// 剧集、标题与地址解析直接读取播放页的 [PlaybackContent]，不另存副本。
 class DlnaCastController extends ChangeNotifier {
-  DlnaCastController(this.content, {required this.onEpisodeChanged}) {
-    unawaited(startSearch());
-  }
+  DlnaCastController(this.content, {required this.onEpisodeChanged});
 
   static final _transportState = RegExp(
     r'<CurrentTransportState>([^<]+)</CurrentTransportState>',
@@ -111,11 +109,13 @@ class DlnaCastController extends ChangeNotifier {
     final session = ++_session;
     _poll?.cancel();
     _started = false;
+    _seeking = false;
     state = DlnaCastState.loading;
     progress.value = (Duration.zero, Duration.zero);
     notifyListeners();
     try {
       await target.setUrl(url, title: '${content.title} P${episodeIndex + 1}');
+      if (session != _session) return;
       await target.play();
     } catch (error) {
       Log.w('Dlna', 'DLNA 投屏失败: $error');
@@ -164,10 +164,10 @@ class DlnaCastController extends ChangeNotifier {
     try {
       final (info, position) = await (
         target.getTransportInfo(),
-        target.position(),
+        hasListeners ? target.position() : Future<String?>.value(),
       ).wait;
       if (session != _session) return;
-      if (!_seeking) {
+      if (position != null && !_seeking) {
         final (oldPosition, oldDuration) = progress.value;
         final duration = _parseTime(_trackDuration.firstMatch(position));
         progress.value = (
@@ -297,14 +297,15 @@ class DlnaCastPanel extends StatelessWidget {
     DlnaCastController controller, {
     required String url,
   }) {
-    return showModalBottomSheet(
+    if (!controller.connected) unawaited(controller.startSearch());
+    return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
       barrierColor: Colors.transparent,
       builder: (_) => DlnaCastPanel(controller: controller, url: url),
-    );
+    ).whenComplete(() => controller._stopSearch(notify: false));
   }
 
   @override

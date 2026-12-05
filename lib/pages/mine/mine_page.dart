@@ -30,26 +30,12 @@ class MinePage extends StatefulWidget {
   const MinePage({super.key, this.onOpenLibrary, this.onOpenDownloads});
 
   @override
-  State<StatefulWidget> createState() => _MinePageState();
+  State<MinePage> createState() => _MinePageState();
 }
 
 class _MinePageState extends State<MinePage> {
   late final AppState _app = Get.find<AppState>();
-  late final Worker _loginWorker;
-
-  @override
-  void initState() {
-    super.initState();
-    _loginWorker = ever(Get.find<AccountSession>().user, (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _loginWorker.dispose();
-    super.dispose();
-  }
+  late final _session = Get.find<AccountSession>();
 
   @override
   Widget build(BuildContext context) {
@@ -65,7 +51,7 @@ class _MinePageState extends State<MinePage> {
             parent: AlwaysScrollableScrollPhysics(),
           ),
           slivers: [
-            _buildHeader(context, isDark),
+            Obx(() => _buildHeader(context, isDark)),
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverList(
@@ -77,23 +63,22 @@ class _MinePageState extends State<MinePage> {
                   const SizedBox(height: 16),
                   _buildSectionTitle(context, '设置与支持'),
                   const SizedBox(height: 8),
-                  _buildMenuGroup(context, isDark, [
-                    _MenuItem(
+                  _buildMenuGroup(isDark, [
+                    _menuTile(
                       title: '主题模式',
                       icon: Icons.brightness_6_outlined,
                       onTap: _showThemeDialog,
-                      trailing: _buildTag(_app.themeModeLabel, isDark),
+                      trailing: Obx(
+                        () => _buildTag(_app.themeModeLabel, isDark),
+                      ),
                     ),
-                    _MenuItem(
+                    _menuTile(
                       title: 'APP线路',
                       icon: Icons.swap_calls_outlined,
                       onTap: _switchHost,
-                      trailing: _buildTag(
-                        Get.find<AccountSession>().currentHost,
-                        isDark,
-                      ),
+                      trailing: _buildTag(_session.currentHost, isDark),
                     ),
-                    _MenuItem(
+                    _menuTile(
                       title: '支持开发',
                       icon: Icons.favorite_border,
                       onTap: _showSponsorDialog,
@@ -103,7 +88,7 @@ class _MinePageState extends State<MinePage> {
                         color: Colors.pinkAccent,
                       ),
                     ),
-                    _MenuItem(
+                    _menuTile(
                       title: '版本更新',
                       icon: Icons.system_update_alt_rounded,
                       onTap: _checkUpdate,
@@ -113,8 +98,8 @@ class _MinePageState extends State<MinePage> {
                   const SizedBox(height: 16),
                   _buildSectionTitle(context, '法律声明'),
                   const SizedBox(height: 8),
-                  _buildMenuGroup(context, isDark, [
-                    _MenuItem(
+                  _buildMenuGroup(isDark, [
+                    _menuTile(
                       title: '免责声明',
                       icon: Icons.gavel_outlined,
                       onTap: _showDisclaimerDialog,
@@ -142,9 +127,9 @@ class _MinePageState extends State<MinePage> {
   }
 
   Widget _buildHeader(BuildContext context, bool isDark) {
-    final bool isLogin = Get.find<AccountSession>().isLoggedIn;
-    final bool hasIdentity = Get.find<AccountSession>().hasIdentity;
-    final avatarUrl = Get.find<AccountSession>().avatarUrl;
+    final bool isLogin = _session.isLoggedIn;
+    final bool hasIdentity = _session.hasIdentity;
+    final avatarUrl = _session.avatarUrl;
 
     return SliverToBoxAdapter(
       child: SafeArea(
@@ -161,7 +146,11 @@ class _MinePageState extends State<MinePage> {
                       ? Colors.white10
                       : Colors.black.withValues(alpha: 0.05),
                   backgroundImage: hasIdentity && avatarUrl.isNotEmpty
-                      ? CachedNetworkImageProvider(avatarUrl)
+                      ? ResizeImage.resizeIfNeeded(
+                          (60 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                          null,
+                          CachedNetworkImageProvider(avatarUrl),
+                        )
                       : null,
                   child: !hasIdentity || avatarUrl.isEmpty
                       ? Icon(
@@ -179,7 +168,7 @@ class _MinePageState extends State<MinePage> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      Get.find<AccountSession>().displayName,
+                      _session.displayName,
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
@@ -188,8 +177,7 @@ class _MinePageState extends State<MinePage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (Get.find<AccountSession>().isBangumiLogin &&
-                        !isLogin) ...[
+                    if (_session.isBangumiLogin && !isLogin) ...[
                       const SizedBox(height: 4),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -214,7 +202,7 @@ class _MinePageState extends State<MinePage> {
                     ],
                     const SizedBox(height: 2),
                     Text(
-                      Get.find<AccountSession>().displaySubtitle,
+                      _session.displaySubtitle,
                       style: TextStyle(
                         fontSize: 13,
                         color: isDark ? Colors.white54 : Colors.black54,
@@ -227,7 +215,7 @@ class _MinePageState extends State<MinePage> {
                       GestureDetector(
                         onTap: _copyUid,
                         child: Text(
-                          'UID: ${Get.find<AccountSession>().user.value.id}',
+                          'UID: ${_session.user.value.id}',
                           style: TextStyle(
                             fontSize: 10,
                             fontFamily: 'monospace',
@@ -310,42 +298,40 @@ class _MinePageState extends State<MinePage> {
   }
 
   Widget _buildDashboard(BuildContext context, bool isDark) {
-    final buttons = [
-      _DashItem(
-        '历史',
-        Icons.history,
-        Colors.blueAccent,
-        () => widget.onOpenLibrary != null
-            ? widget.onOpenLibrary!(0)
-            : NavigationService.push<void>(
-                context,
-                const LibraryPage(initialIndex: 0),
+    void openLibrary(int index) {
+      final open = widget.onOpenLibrary;
+      if (open != null) {
+        open(index);
+      } else {
+        NavigationService.push<void>(context, LibraryPage(initialIndex: index));
+      }
+    }
+
+    Widget button(
+      String title,
+      IconData icon,
+      Color color,
+      VoidCallback onTap,
+    ) => Expanded(
+      child: ScaleButton(
+        onTap: onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: color, size: 22),
+            const SizedBox(height: 6),
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: isDark ? Colors.white70 : Colors.black87,
               ),
+            ),
+          ],
+        ),
       ),
-      _DashItem(
-        '追番',
-        Icons.favorite_border,
-        Colors.pinkAccent,
-        () => widget.onOpenLibrary != null
-            ? widget.onOpenLibrary!(1)
-            : NavigationService.push<void>(
-                context,
-                const LibraryPage(initialIndex: 1),
-              ),
-      ),
-      _DashItem(
-        '下载',
-        Icons.download_outlined,
-        Colors.greenAccent,
-        widget.onOpenDownloads ?? () => DownloadManagerPage.show(context),
-      ),
-      _DashItem(
-        '社区',
-        Icons.groups_outlined,
-        Colors.cyanAccent.shade400,
-        _joinQqGroup,
-      ),
-    ];
+    );
 
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -356,37 +342,45 @@ class _MinePageState extends State<MinePage> {
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
-        children: buttons.map((item) {
-          return Expanded(
-            child: ScaleButton(
-              onTap: item.onTap,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(item.icon, color: item.color, size: 22),
-                  const SizedBox(height: 6),
-                  Text(
-                    item.title,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: isDark ? Colors.white70 : Colors.black87,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }).toList(),
+        children: [
+          button('历史', Icons.history, Colors.blueAccent, () => openLibrary(0)),
+          button(
+            '追番',
+            Icons.favorite_border,
+            Colors.pinkAccent,
+            () => openLibrary(1),
+          ),
+          button(
+            '下载',
+            Icons.download_outlined,
+            Colors.greenAccent,
+            widget.onOpenDownloads ?? () => DownloadManagerPage.show(context),
+          ),
+          button(
+            '社区',
+            Icons.groups_outlined,
+            Colors.cyanAccent.shade400,
+            _joinQqGroup,
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildMenuGroup(
-    BuildContext context,
-    bool isDark,
-    List<_MenuItem> items,
-  ) {
+  Widget _menuTile({
+    required String title,
+    required IconData icon,
+    required VoidCallback onTap,
+    Widget? trailing,
+  }) => ListTile(
+    leading: Icon(icon, size: 20),
+    title: Text(title),
+    dense: true,
+    trailing: trailing ?? const Icon(Icons.chevron_right, size: 18),
+    onTap: onTap,
+  );
+
+  Widget _buildMenuGroup(bool isDark, List<Widget> items) {
     return Container(
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1C1C1E) : Colors.white,
@@ -398,61 +392,12 @@ class _MinePageState extends State<MinePage> {
         ),
       ),
       child: Column(
-        children: items.asMap().entries.map((entry) {
-          final index = entry.key;
-          final item = entry.value;
-          final isLast = index == items.length - 1;
-
-          return Column(
-            children: [
-              ScaleButton(
-                onTap: item.onTap,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        item.icon,
-                        size: 20,
-                        color: isDark ? Colors.white70 : Colors.black87,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          item.title,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w500,
-                            color: isDark ? Colors.white : Colors.black87,
-                          ),
-                        ),
-                      ),
-                      if (item.trailing != null) item.trailing!,
-                      if (item.trailing == null)
-                        Icon(
-                          Icons.chevron_right,
-                          size: 18,
-                          color: isDark ? Colors.white24 : Colors.black26,
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              if (!isLast)
-                Divider(
-                  height: 1,
-                  thickness: 0.5,
-                  indent: 48,
-                  color: isDark
-                      ? Colors.white10
-                      : Colors.black.withValues(alpha: 0.05),
-                ),
-            ],
-          );
-        }).toList(),
+        children: [
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const Divider(height: 1, thickness: 0.5, indent: 48),
+            items[i],
+          ],
+        ],
       ),
     );
   }
@@ -478,12 +423,10 @@ class _MinePageState extends State<MinePage> {
   }
 
   Future<void> _copyUid() async {
-    final uid = Get.find<AccountSession>().user.value.id;
-    final copied = uid != 0;
-    if (copied) {
-      await Clipboard.setData(ClipboardData(text: uid.toString()));
-    }
-    if (copied && mounted) showSnackBar('UID 已复制');
+    final uid = _session.user.value.id;
+    if (uid == 0) return;
+    await Clipboard.setData(ClipboardData(text: uid.toString()));
+    if (mounted) showSnackBar('UID 已复制');
   }
 
   void _showThemeDialog() {
@@ -494,9 +437,8 @@ class _MinePageState extends State<MinePage> {
         shadowColor: Colors.transparent,
         title: const Text('选择主题模式'),
         children: [
-          _themeOption('跟随系统', 0),
-          _themeOption('浅色模式', 1),
-          _themeOption('深色模式', 2),
+          for (final (mode, title) in AppState.themeModeLabels.indexed)
+            _themeOption(title, mode),
         ],
       ),
     );
@@ -506,7 +448,7 @@ class _MinePageState extends State<MinePage> {
     return SimpleDialogOption(
       onPressed: () {
         Navigator.pop(context);
-        setState(() => _app.setThemeMode(mode));
+        _app.setThemeMode(mode);
       },
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -524,9 +466,9 @@ class _MinePageState extends State<MinePage> {
   }
 
   void _switchHost() {
-    Get.find<AccountSession>().switchHost();
+    _session.switchHost();
     setState(() {});
-    showSnackBar('已切换至 ${Get.find<AccountSession>().currentHost}，重启生效');
+    showSnackBar('已切换至 ${_session.currentHost}，重启生效');
   }
 
   Future<void> _joinQqGroup() async {
@@ -744,27 +686,4 @@ class _FeatureCard extends StatelessWidget {
       ),
     );
   }
-}
-
-class _DashItem {
-  final String title;
-  final IconData icon;
-  final Color color;
-  final VoidCallback onTap;
-
-  _DashItem(this.title, this.icon, this.color, this.onTap);
-}
-
-class _MenuItem {
-  final String title;
-  final IconData icon;
-  final VoidCallback onTap;
-  final Widget? trailing;
-
-  _MenuItem({
-    required this.title,
-    required this.icon,
-    required this.onTap,
-    this.trailing,
-  });
 }

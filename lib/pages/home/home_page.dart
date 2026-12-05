@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
 import 'package:baka/core/content_filter.dart';
@@ -12,7 +10,6 @@ import 'package:baka/app/update_presenter.dart';
 import 'package:baka/utils/reg_utils.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/common/refresh.dart';
-import 'package:baka/widgets/home/poster_grid.dart';
 import 'package:baka/widgets/home/rank_section.dart';
 import 'package:baka/widgets/home/swiper_banner.dart';
 import 'package:baka/widgets/search/tag_filter_sheet.dart';
@@ -20,7 +17,6 @@ import 'package:baka/widgets/platform/tv/tv_home_page.dart';
 import 'package:baka/widgets/platform/windows/windows_home_page.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/svg.dart';
 import 'package:get/get.dart' hide ContextExtensionss;
@@ -32,19 +28,11 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage>
-    with SingleTickerProviderStateMixin {
+class _HomePageState extends State<HomePage> {
   final _svc = HomeController();
 
   final GlobalKey _rankSectionKey = GlobalKey();
   final GlobalKey _tagSectionKey = GlobalKey();
-  ({bool enabled, Duration offset})? _previousTouchSampling;
-
-  late final TabController _tabController = TabController(
-    length: 2,
-    vsync: this,
-  );
-
   @override
   void initState() {
     super.initState();
@@ -53,45 +41,11 @@ class _HomePageState extends State<HomePage>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (Platform.isAndroid && !Instances.isTV) {
-      _setTouchResampling(
-        TickerMode.valuesOf(context).enabled &&
-            ModalRoute.isCurrentOf(context) != false,
-      );
-    }
-  }
-
-  void _setTouchResampling(bool enabled) {
-    final previous = _previousTouchSampling;
-    if (enabled == (previous != null)) return;
-
-    final binding = WidgetsBinding.instance;
-    if (previous == null) {
-      _previousTouchSampling = (
-        enabled: binding.resamplingEnabled,
-        offset: binding.samplingOffset,
-      );
-      
-      binding.samplingOffset = const Duration(milliseconds: -8);
-      binding.resamplingEnabled = true;
-    } else {
-      binding.samplingOffset = previous.offset;
-      binding.resamplingEnabled = previous.enabled;
-      _previousTouchSampling = null;
-    }
-  }
-
-  @override
   void dispose() {
-    _setTouchResampling(false);
-    _tabController.dispose();
     _svc.dispose();
     super.dispose();
   }
 
-  /// 服务会同步恢复缓存；刷新只更新真正变化的数据。
   Future<void> _refresh({bool force = true}) async {
     await Future.wait([
       _svc.loadFeed(force: force),
@@ -102,12 +56,7 @@ class _HomePageState extends State<HomePage>
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: contentFilter,
-    builder: (context, _) => _buildContent(context),
-  );
-
-  Widget _buildContent(BuildContext context) {
+  Widget build(BuildContext context) {
     if (Instances.isTV) {
       return TvHomePage(svc: _svc);
     }
@@ -115,26 +64,30 @@ class _HomePageState extends State<HomePage>
       return WindowsHomePage(svc: _svc, onRefresh: _refresh);
     }
 
-    final theme = Theme.of(context);
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      extendBodyBehindAppBar: true,
-      body: RefreshWrapper(
-        onLoadMore: _svc.loadMore,
-        onRefresh: _refresh,
-        loadMoreResetListenable: _svc.filter,
-        showInitialIndicator: false,
-        child: CustomScrollView(
-          scrollCacheExtent: const ScrollCacheExtent.pixels(500),
-          physics: const BouncingScrollPhysics(),
-          slivers: [
-            _buildAppBar(),
-            _buildBanner(),
-            _buildRankSection(),
-            _buildTagRow(),
-            _buildFeedGrid(),
-            const SliverToBoxAdapter(child: SizedBox(height: 32)),
-          ],
+    return ListenableBuilder(
+      listenable: contentFilter,
+      builder: (context, _) => DefaultTabController(
+        length: 2,
+        child: Scaffold(
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+          extendBodyBehindAppBar: true,
+          body: RefreshWrapper(
+            onLoadMore: _svc.loadMore,
+            onRefresh: _refresh,
+            loadMoreResetListenable: _svc.filter,
+            showInitialIndicator: false,
+            child: CustomScrollView(
+              physics: const BouncingScrollPhysics(),
+              slivers: [
+                _buildAppBar(),
+                _buildBanner(),
+                _buildRankSection(),
+                _buildTagRow(),
+                _buildFeedGrid(),
+                const SliverToBoxAdapter(child: SizedBox(height: 32)),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -216,7 +169,6 @@ class _HomePageState extends State<HomePage>
         borderRadius: BorderRadius.circular(100),
       ),
       child: TabBar(
-        controller: _tabController,
         tabAlignment: TabAlignment.fill,
         padding: EdgeInsets.zero,
         indicatorPadding: EdgeInsets.zero,
@@ -252,10 +204,8 @@ class _HomePageState extends State<HomePage>
         ),
         onTap: (index) {
           HapticFeedback.lightImpact();
-          final target = [
-            _rankSectionKey,
-            _tagSectionKey,
-          ][index].currentContext;
+          final target =
+              (index == 0 ? _rankSectionKey : _tagSectionKey).currentContext;
           if (target != null) {
             Scrollable.ensureVisible(
               target,
@@ -311,8 +261,9 @@ class _HomePageState extends State<HomePage>
 
   Widget _buildUserAvatar() {
     return Obx(() {
-      final avatar = Get.find<AccountSession>().user.value.qq;
-      final isLoggedIn = Get.find<AccountSession>().isLoggedIn;
+      final session = Get.find<AccountSession>();
+      final avatar = session.user.value.qq;
+      final isLoggedIn = session.isLoggedIn;
       final theme = Theme.of(context);
 
       return InkWell(
@@ -506,8 +457,7 @@ class _HomePageState extends State<HomePage>
   Widget _buildFeedGrid() {
     return ValueListenableBuilder<HomeItems>(
       valueListenable: _svc.feed,
-      builder: (context, rawItems, _) {
-        final items = contentFilter.visibleItems(rawItems);
+      builder: (context, items, _) {
         final width = MediaQuery.sizeOf(context).width;
         final columns = width > 1200
             ? 7
@@ -521,7 +471,7 @@ class _HomePageState extends State<HomePage>
 
         return SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-          sliver: HomePosterGrid(
+          sliver: SliverGrid(
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,
               mainAxisSpacing: 12,

@@ -55,6 +55,7 @@ abstract final class WebViewAdapter {
   var RE_URL_G = new RegExp(RE_URL.source, 'ig');
   var NESTED = ['url', 'u', 'src', 'file', 'video', 'videoUrl', 'play_url', 'path'];
   var GLOBALS = ['info', 'stray', 'player', 'config', 'PlayConfig'];
+  var textLimit = 262144;
 
   function clean(v) {
     if (typeof v !== 'string') return '';
@@ -114,7 +115,7 @@ abstract final class WebViewAdapter {
 
   function scanText(text) {
     if (typeof text !== 'string' || !text || S.rank === 0) return;
-    if (text.length > 262144) text = text.slice(0, 262144);
+    if (text.length > textLimit) text = text.slice(0, textLimit);
     if (text.indexOf('\\/') !== -1) text = text.replace(/\\\//g, '/');
     if (text.indexOf('\\u') !== -1) {
       text = text.replace(/\\u0026/ig, '&').replace(/\\u002f/ig, '/');
@@ -133,12 +134,12 @@ abstract final class WebViewAdapter {
     }
     if (typeof v !== 'object') return;
     if (Array.isArray(v)) {
-      for (var i = 0; i < v.length && i < 20; i++) scanObj(v[i], depth - 1, budget);
+      for (var i = 0; i < v.length && i < 20 && budget.n > 0; i++) scanObj(v[i], depth - 1, budget);
       return;
     }
     var keys;
     try { keys = Object.keys(v); } catch (e) { return; }
-    for (var k = 0; k < keys.length && k < 40; k++) {
+    for (var k = 0; k < keys.length && k < 40 && budget.n > 0; k++) {
       try { scanObj(v[keys[k]], depth - 1, budget); } catch (e) {}
     }
   }
@@ -169,9 +170,11 @@ abstract final class WebViewAdapter {
   }
 
   // Resource entries are read incrementally; a new document has a new Performance.
-  var perfSeen = new WeakMap();
+  var perfSeen = new WeakMap(), observingResources = false;
   function scanPerf(w) {
-    var p = w.performance, entries = p.getEntriesByType('resource');
+    var p = w.performance;
+    if (w === window && observingResources && perfSeen.has(p)) return;
+    var entries = p.getEntriesByType('resource');
     for (var i = perfSeen.get(p) || 0; i < entries.length; i++) consider(entries[i].name, 1);
     perfSeen.set(p, entries.length);
   }
@@ -261,6 +264,23 @@ abstract final class WebViewAdapter {
     };
   } catch (e) {}
 
+  // Only the prefix inspected by scanText needs to be buffered on the cloned branch.
+  async function scanResponse(res) {
+    var decoder = new TextDecoder(), reader = res.clone().body.getReader(), text = '';
+    try {
+      while (text.length < textLimit && S.rank > 0) {
+        var chunk = await reader.read();
+        if (chunk.done) { text += decoder.decode(); break; }
+        // UTF-8 uses at most three bytes per UTF-16 code unit, plus the initial BOM.
+        var prefix = chunk.value.subarray(0, 3 * (textLimit - text.length) + 3);
+        text += decoder.decode(prefix, { stream: true }).slice(0, textLimit - text.length);
+      }
+      scanText(text);
+    } finally {
+      reader.cancel()['catch'](function () {});
+    }
+  }
+
   try {
     var origFetch = window.fetch;
     if (origFetch) {
@@ -270,8 +290,8 @@ abstract final class WebViewAdapter {
           try {
             consider(res.url, 1);
             var ct = (res.headers && res.headers.get('content-type')) || '';
-            if (S.rank > 0 && res.clone && /json|text|mpegurl|xml/i.test(ct)) {
-              res.clone().text().then(scanText)['catch'](function () {});
+            if (S.rank > 0 && res.body && /json|text|mpegurl|xml/i.test(ct)) {
+              scanResponse(res)['catch'](function () {});
             }
           } catch (e) {}
           return res;
@@ -294,6 +314,7 @@ abstract final class WebViewAdapter {
       var es = list.getEntries();
       for (var i = 0; i < es.length; i++) consider(es[i].name, 1);
     }).observe({ entryTypes: ['resource'] });
+    observingResources = true;
   } catch (e) {}
 
   window.addEventListener('message', function (e) {
@@ -301,26 +322,21 @@ abstract final class WebViewAdapter {
     if (d && typeof d.__baka === 'string') consider(d.__baka, 1);
   });
 
-  S.scan = function () {
+  S.scan = function (follow) {
     if (S.best) return S.best;
     scanPlayerConfig(window);
     if (S.best) return S.best;
     try { scanNodes(document, true); } catch (e) {}
     try { scanGlobals(window); } catch (e) {}
     try { scanPerf(window); } catch (e) {}
-    return S.best;
-  };
-  S.followFrame = function () {
-    if (S.best || S.frameFollowed) return false;
-    S.scan();
-    if (!S.frame) return false;
-    S.frameFollowed = true;
-    try {
-      location.assign(S.frame);
-      return true;
-    } catch (e) {
-      return false;
+    if (!S.best && follow && S.frame && !S.frameFollowed && document.readyState !== 'loading') {
+      S.frameFollowed = true;
+      try {
+        location.assign(S.frame);
+        return '__baka_followed__';
+      } catch (e) {}
     }
+    return S.best;
   };
 })();
 ''';
@@ -357,17 +373,9 @@ abstract final class WebViewAdapter {
 
   /// 嗅探器缺失（脚本尚未注入到当前文档）时返回哨兵值，由 Dart 侧补注入。
   static const String _snifferMissing = '__baka_missing__';
-  static const String _sniffPollScript =
+  static String _sniffPollScript(bool follow) =>
       "(function(){if($_notTarget)return '';var s=window.__bakaSniffer;"
-      "return s?(s.best||s.scan()):'$_snifferMissing';})()";
-  static const String _followFrameScript =
-      "(function(){if($_notTarget||document.readyState==='loading')return '';"
-      "var s=window.__bakaSniffer;return s&&s.followFrame()?'1':'';})()";
-  static const String _htmlScript =
-      "(function(){return $_notTarget?'':document.documentElement.outerHTML;})()";
-  static const String _loadedHtmlScript =
-      "(function(){return $_notTarget||document.readyState!=='complete'?'':"
-      'document.documentElement.outerHTML;})()';
+      "return s?(s.best||s.scan($follow)):'$_snifferMissing';})()";
 
   /// 读取当前文档 JS 可见的 cookie（HttpOnly cookie 读不到，符合预期）。
   static const String _cookieScript = 'document.cookie';
@@ -458,12 +466,10 @@ abstract final class WebViewAdapter {
       cleanup: () => reset?.call() ?? Future.value(),
       discard: () => discard?.call(),
       action: () async {
-        final cookies = cookieHeader == null
-            ? const <(String, String)>[]
-            : cookiePairs(cookieHeader).toList();
         final _Js js;
         if (Platform.isWindows) {
           final controller = await _desktop();
+          SourceOperation.check();
           discard = () {
             if (identical(_desktopController, controller)) {
               _desktopController = null;
@@ -484,8 +490,8 @@ abstract final class WebViewAdapter {
           // Each raw controller call is preceded by a check: work resuming
           // after the deadline must not navigate the reset browser.
           SourceOperation.check();
-          if (cookies.isNotEmpty) {
-            await _seedDesktop(controller, js, Uri.parse(url), cookies);
+          if (cookieHeader != null && cookieHeader.isNotEmpty) {
+            await _seedDesktop(controller, js, Uri.parse(url), cookieHeader);
             SourceOperation.check();
           }
           if (sniff) {
@@ -511,10 +517,11 @@ abstract final class WebViewAdapter {
           await controller.setUserAgent(
             Instances.isTV ? desktopUserAgent : userAgent,
           );
-          if (cookies.isNotEmpty) {
+          if (cookieHeader != null && cookieHeader.isNotEmpty) {
             final manager = WebViewCookieManager();
             final host = Uri.parse(url).host;
-            for (final (name, value) in cookies) {
+            for (final (name, value) in cookiePairs(cookieHeader)) {
+              SourceOperation.check();
               await manager.setCookie(
                 WebViewCookie(name: name, value: value, domain: host),
               );
@@ -550,13 +557,14 @@ abstract final class WebViewAdapter {
     final controller = WebViewController();
     await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
     void inject(String _) {
-      if (!_mobileSniffing) return;
+      if (!_mobileSniffing || !identical(_mobileController, controller)) return;
       unawaited(controller.runJavaScript(_sniffScripts).catchError((_) {}));
     }
 
     await controller.setNavigationDelegate(
       NavigationDelegate(onPageStarted: inject, onPageFinished: inject),
     );
+    SourceOperation.check();
     return controller;
   }
 
@@ -583,15 +591,17 @@ abstract final class WebViewAdapter {
     win.WebviewController controller,
     _Js js,
     Uri target,
-    List<(String, String)> cookies,
+    String cookieHeader,
   ) async {
-    final assignments = jsonEncode([
-      for (final (name, value) in cookies) '$name=$value; path=/',
-    ]);
+    final cookies = [
+      for (final (name, value) in cookiePairs(cookieHeader))
+        '$name=$value; path=/',
+    ];
+    if (cookies.isEmpty) return;
     final seed =
         '(function(){if($_notTarget)return "";'
         'if(location.hostname===${jsonEncode(target.host)})'
-        '$assignments.forEach(function(c){document.cookie=c});'
+        '${jsonEncode(cookies)}.forEach(function(c){document.cookie=c});'
         '$_staleScript;return "1";})()';
     final events = StreamIterator(controller.loadingState);
     try {
@@ -611,15 +621,16 @@ abstract final class WebViewAdapter {
 
   /// Polls until a URL is found; the task deadline ends the loop.
   static Future<String> _pollSniffed(_Js js, bool followEmbeddedPlayer) async {
-    var follow = followEmbeddedPlayer;
+    var script = _sniffPollScript(followEmbeddedPlayer);
     while (true) {
-      final url = await js(_sniffPollScript);
+      var url = await js(script);
       if (url == _snifferMissing) {
-        await js(_sniffScripts);
-      } else if (url.isNotEmpty) {
+        url = await js('$_sniffScripts\n$script');
+      }
+      if (url == '__baka_followed__') {
+        script = _sniffPollScript(false);
+      } else if (url.isNotEmpty && url != _snifferMissing) {
         return url;
-      } else if (follow && await js(_followFrameScript) == '1') {
-        follow = false;
       }
       await SourceOperation.delay(_pollInterval);
     }
@@ -633,16 +644,19 @@ abstract final class WebViewAdapter {
   ) async {
     // Explicit readiness can succeed before slow subresources finish loading.
     // Without it, wait for the target document's load event.
-    final script = isReady == null ? _loadedHtmlScript : _htmlScript;
-    var settled = settleDelay == Duration.zero;
+    final ready = isReady == null
+        ? "!($_notTarget)&&document.readyState==='complete'"
+        : '!($_notTarget)&&document.documentElement';
+    if (settleDelay > Duration.zero) {
+      while (await js("($ready)?'1':''") != '1') {
+        await SourceOperation.delay(_pollInterval);
+      }
+      await SourceOperation.delay(settleDelay);
+    }
+    final script = "($ready)?document.documentElement.outerHTML:''";
     while (true) {
       final html = await js(script);
       if (html.isNotEmpty) {
-        if (!settled) {
-          settled = true;
-          await SourceOperation.delay(settleDelay);
-          continue;
-        }
         if (_challengePattern.hasMatch(html)) {
           if (html.contains('smart-verify-btn')) await js(_clickVerifyScript);
         } else if (isReady?.call(html) ?? true) {

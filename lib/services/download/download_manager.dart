@@ -172,17 +172,23 @@ class DownloadService {
     _processQueue();
   }
 
-  void delete(DownloadTask task) {
-    _waiting.remove(task.id);
+  void delete(DownloadTask task) =>
+      deleteWhere((item) => identical(item, task));
+
+  void deleteWhere(bool Function(DownloadTask) matches) {
     final active = _active;
-    if (active != null && identical(active.task, task)) {
-      active.deleteOnFinish = true;
-      active.token.cancel();
-    } else {
-      _deleteTaskFiles(task).ignore();
-    }
-    tasks.remove(task);
-    if (!identical(active?.task, task)) task.dispose();
+    tasks.removeWhere((task) {
+      if (!matches(task)) return false;
+      _waiting.remove(task.id);
+      if (active != null && identical(active.task, task)) {
+        active.deleteOnFinish = true;
+        active.token.cancel();
+      } else {
+        _deleteTaskFiles(task).ignore();
+        task.dispose();
+      }
+      return true;
+    });
     _notifyAndSave();
   }
 

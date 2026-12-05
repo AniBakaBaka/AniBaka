@@ -60,7 +60,8 @@ class _AccountSecurityPageState extends State<AccountSecurityPage> {
 
   void _clearVerificationState() {
     _countdown.reset();
-    _code.clear();
+    if (_code.text.isNotEmpty) _code.clear();
+    if (_codeMessage == null && _message == null && !_codeError) return;
     setState(() {
       _codeMessage = null;
       _codeError = false;

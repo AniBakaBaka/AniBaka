@@ -1,5 +1,5 @@
 import 'package:baka/api/bgm.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -130,7 +130,10 @@ class _BgmDetailPageState extends State<BgmDetailPage> {
                     ? widget.fixedSummary!
                     : detail?['summary'] as String? ?? '暂无简介',
               ),
-              if (tags.isNotEmpty) ...[_sectionTitle('标签'), _buildTags(theme, tags)],
+              if (tags.isNotEmpty) ...[
+                _sectionTitle('标签'),
+                _buildTags(theme, tags),
+              ],
               if (infobox.isNotEmpty) _sectionTitle('详细信息'),
             ],
           ),
@@ -214,11 +217,6 @@ class _BgmDetailPageState extends State<BgmDetailPage> {
     final score =
         (rating?['score'] as num?)?.toDouble() ?? widget.initialScore ?? 0;
     final collection = detail?['collection'] as Map?;
-    final placeholder = Container(
-      width: 100,
-      height: 150,
-      color: theme.colorScheme.surfaceContainerHighest,
-    );
     return Padding(
       padding: const EdgeInsets.only(right: 24),
       child: Row(
@@ -227,14 +225,13 @@ class _BgmDetailPageState extends State<BgmDetailPage> {
           if (widget.imageUrl.isNotEmpty) ...[
             ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: CachedNetworkImage(
-                imageUrl: widget.imageUrl,
-                width: 100,
-                height: 150,
-                fit: BoxFit.cover,
-                memCacheWidth: 300,
-                placeholder: (_, _) => placeholder,
-                errorWidget: (_, _, _) => placeholder,
+              child: buildNetworkImage(
+                widget.imageUrl,
+                100,
+                150,
+                cacheWidth: (100 * MediaQuery.devicePixelRatioOf(context))
+                    .ceil()
+                    .clamp(1, 300),
               ),
             ),
             const SizedBox(width: 16),

@@ -11,6 +11,8 @@ import 'package:baka/api/bgm.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/network_service.dart';
+import 'package:baka/models/playback_request.dart' show PlaybackMedia;
+import 'package:baka/services/matching/media_readiness.dart';
 import 'package:baka/services/playback/playback_settings.dart';
 import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_interpreter.dart';
@@ -29,8 +31,7 @@ import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/video_url_extractor.dart';
 import 'package:baka/source/webview_adapter.dart';
 
-/// Resolved media handed to the player: the URL and the headers it needs.
-typedef PlaybackMedia = ({String url, Map<String, String> httpHeaders});
+export 'package:baka/models/playback_request.dart' show PlaybackMedia;
 
 const PlaybackMedia _noMedia = (url: '', httpHeaders: <String, String>{});
 
@@ -80,7 +81,7 @@ class SourceAdapter implements PipelineHost {
     ttl: const Duration(minutes: 10),
   );
   final _reach = RequestCache<String, bool>(limit: 128);
-  final _pendingUrls = <String, Object>{};
+  final _pendingUrls = <String, SourceOperation>{};
 
   Future<void>? _playBarrier;
   SourceOperation? _keepAlive;
@@ -94,15 +95,14 @@ class SourceAdapter implements PipelineHost {
   @override
   bool get allowWebview => rule.useWebview;
 
-  String get _userAgent =>
+  late final String _userAgent =
       _ruleHeader('user-agent') ?? WebViewAdapter.desktopUserAgent;
 
   String? _ruleHeader(String lowerName) {
     for (final entry in rule.headers.entries) {
+      if (entry.key.toLowerCase() != lowerName) continue;
       final value = entry.value.trim();
-      if (entry.key.toLowerCase() == lowerName && value.isNotEmpty) {
-        return value;
-      }
+      if (value.isNotEmpty) return value;
     }
     return null;
   }
@@ -258,30 +258,15 @@ class SourceAdapter implements PipelineHost {
     bool skipValidation = false,
   }) => runOperation(() async {
     final cacheable = !_features.usesDynamicMetadata;
-    if (_urls.peek(episodeId) case final url? when cacheable && !forceRefresh) {
-      return (url: url, httpHeaders: _mediaHeaders(url));
+    final pending = SourceOperation.current!;
+    if (cacheable) {
+      final url = forceRefresh ? null : _urls.peek(episodeId);
+      if (url != null) return (url: url, httpHeaders: _mediaHeaders(url));
+      _pendingUrls[episodeId] = pending;
     }
-    // Invalidating or a newer refresh must keep this run from caching a stale URL.
-    final pending = _pendingUrls[episodeId] = Object();
     try {
-      PlaybackMedia media;
-      try {
-        media = await _withPlaySession(() async {
-          final result = await _interpreter.runPlayMedia(rule, this, episodeId);
-          SourceOperation.check();
-          return result.url.isEmpty
-              ? _noMedia
-              : (url: result.url, httpHeaders: await _playHeaders(result));
-        });
-      } catch (error) {
-        SourceOperation.check();
-        Log.w('Source', '$name: 播放管线失败', error);
-        media = _noMedia;
-      }
-      if (media.url.isEmpty) {
-        Log.w('Source', '$name: 播放管线未得到媒体地址: $episodeId');
-        return _noMedia;
-      }
+      final media = await _playEpisode(episodeId);
+      if (media.url.isEmpty) return _noMedia;
       if (!skipValidation && !await _reachable(media.url, media.httpHeaders)) {
         Log.w('Source', '$name: 媒体被服务器拒绝，丢弃: ${media.url}');
         return _noMedia;
@@ -291,7 +276,7 @@ class SourceAdapter implements PipelineHost {
       }
       return media;
     } finally {
-      if (identical(_pendingUrls[episodeId], pending)) {
+      if (cacheable && identical(_pendingUrls[episodeId], pending)) {
         _pendingUrls.remove(episodeId);
       }
     }
@@ -301,6 +286,20 @@ class SourceAdapter implements PipelineHost {
     _pendingUrls.remove(episodeId);
     _urls.remove(episodeId);
   }
+
+  Future<PlaybackMedia> resolveLineMedia(String token) =>
+      switch (MediaReadiness.classify(token)) {
+        MediaTokenKind.directMedia
+            when !_features.usesDynamicMetadata && !_features.usesCookies =>
+          resolveDirectMedia(token),
+        MediaTokenKind.torrent => Future.value((
+          url: token,
+          httpHeaders: const <String, String>{},
+        )),
+        MediaTokenKind.empty => Future.value(_noMedia),
+        MediaTokenKind.directMedia ||
+        MediaTokenKind.needsResolve => resolvePlaybackMedia(token),
+      };
 
   /// A direct media link with the rule's media headers; no media when the
   /// server rejects it (自动匹配认领前必须通过).
@@ -313,6 +312,7 @@ class SourceAdapter implements PipelineHost {
       });
 
   static Map<String, String> _nonBlank(Map<String, String> declared) {
+    if (declared.isEmpty) return _defaultMediaHeaders;
     final headers = {
       for (final entry in declared.entries)
         if (entry.value.isNotEmpty) entry.key: entry.value,
@@ -335,48 +335,64 @@ class SourceAdapter implements PipelineHost {
         : headers;
   }
 
-  /// Media headers of a play result plus the session cookies it selected.
-  Future<Map<String, String>> _playHeaders(PipelinePlayResult media) async {
-    final headers = _mediaHeaders(media.url, media.mediaHeaders);
-    if (media.cookieNames.isEmpty && media.cookiePrefixes.isEmpty) {
-      return headers;
+  /// Resolve the URL and its headers against the same rule session.
+  Future<PlaybackMedia> _resolveEpisode(String episodeId) async {
+    try {
+      final media = await _interpreter.runPlayMedia(rule, this, episodeId);
+      SourceOperation.check();
+      if (media.url.isEmpty) {
+        Log.w('Source', '$name: 播放管线未得到媒体地址: $episodeId');
+        return _noMedia;
+      }
+      final headers = _mediaHeaders(media.url, media.mediaHeaders);
+      final resolved = (url: media.url, httpHeaders: headers);
+      if (media.cookieNames.isEmpty && media.cookiePrefixes.isEmpty) {
+        return resolved;
+      }
+      final selected = [
+        for (final cookie in await _cookieJar.loadForRequest(
+          Uri.parse(media.url),
+        ))
+          if (cookie.value.isNotEmpty &&
+              (media.cookieNames.contains(cookie.name) ||
+                  media.cookiePrefixes.any(
+                    (prefix) =>
+                        prefix.isNotEmpty && cookie.name.startsWith(prefix),
+                  )))
+            '${cookie.name}=${cookie.value}',
+      ].join('; ');
+      if (selected.isEmpty) return resolved;
+      final key = headers.keys.firstWhere(
+        (key) => key.toLowerCase() == 'cookie',
+        orElse: () => 'Cookie',
+      );
+      final existing = headers[key]?.trim() ?? '';
+      return (
+        url: media.url,
+        httpHeaders: {
+          ...headers,
+          key: existing.isEmpty ? selected : '$existing; $selected',
+        },
+      );
+    } catch (error) {
+      SourceOperation.check();
+      Log.w('Source', '$name: 播放管线失败', error);
+      return _noMedia;
     }
-    final selected = [
-      for (final cookie in await _cookieJar.loadForRequest(
-        Uri.parse(media.url),
-      ))
-        if (cookie.value.isNotEmpty &&
-            (media.cookieNames.contains(cookie.name) ||
-                media.cookiePrefixes.any(
-                  (prefix) =>
-                      prefix.isNotEmpty && cookie.name.startsWith(prefix),
-                )))
-          '${cookie.name}=${cookie.value}',
-    ].join('; ');
-    if (selected.isEmpty) return headers;
-    final key = headers.keys.firstWhere(
-      (key) => key.toLowerCase() == 'cookie',
-      orElse: () => 'Cookie',
-    );
-    final existing = headers[key]?.trim() ?? '';
-    return {
-      ...headers,
-      key: existing.isEmpty ? selected : '$existing; $selected',
-    };
   }
 
   /// Play pages that issue a single-use credential must resolve one at a time.
-  Future<T> _withPlaySession<T>(Future<T> Function() action) {
-    if (!_features.usesCookies) return action();
+  Future<PlaybackMedia> _playEpisode(String episodeId) {
+    if (!_features.usesCookies) return _resolveEpisode(episodeId);
     final next =
         _playBarrier?.then((_) {
           SourceOperation.check();
-          return action();
+          return _resolveEpisode(episodeId);
         }) ??
-        Future<T>.sync(action);
+        _resolveEpisode(episodeId);
     // Keep the barrier ordered even if a queued caller stops waiting early.
     _playBarrier = next.then<void>((_) {}, onError: (Object _) {});
-    return SourceOperation.current?.wait(next) ?? next;
+    return SourceOperation.current!.wait(next);
   }
 
   /// Whether the media may play; only a definite server rejection says no.
@@ -392,7 +408,10 @@ class SourceAdapter implements PipelineHost {
     }
     if (VideoUrlExtractor.looksLikeNonMedia(url)) return false;
     final cacheable = !_features.usesDynamicMetadata;
-    if (_reach.peek(url) case final ok? when cacheable) return ok;
+    if (cacheable) {
+      final cached = _reach.peek(url);
+      if (cached != null) return cached;
+    }
     final verdict = await _probe(url, headers);
     SourceOperation.check();
     // Only definite verdicts are cached. Temporary media may appear shortly
@@ -754,7 +773,7 @@ class SourceAdapter implements PipelineHost {
         !origin.isScheme('http') && !origin.isScheme('https')) {
       return media;
     }
-    final foreign = {
+    late final foreign = {
       for (final entry in media.httpHeaders.entries)
         if (!_originHeaders.contains(entry.key.toLowerCase()))
           entry.key: entry.value,

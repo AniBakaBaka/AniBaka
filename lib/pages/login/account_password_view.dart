@@ -12,14 +12,11 @@ class EmailCodeCountdown extends ValueNotifier<int> {
 
   void start([int seconds = 60]) {
     _timer?.cancel();
-    value = seconds;
+    value = seconds > 0 ? seconds : 0;
+    if (value == 0) return;
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (value <= 1) {
-        timer.cancel();
-        value = 0;
-      } else {
-        value--;
-      }
+      value--;
+      if (value == 0) timer.cancel();
     });
   }
 
@@ -92,7 +89,6 @@ class AccountPasswordField extends StatefulWidget {
     this.enabled = true,
     this.current = false,
     this.validator,
-    this.decoration,
     this.onSubmitted,
   });
 
@@ -102,7 +98,6 @@ class AccountPasswordField extends StatefulWidget {
   final bool enabled;
   final bool current;
   final FormFieldValidator<String>? validator;
-  final InputDecoration? decoration;
   final VoidCallback? onSubmitted;
 
   @override
@@ -114,14 +109,6 @@ class _AccountPasswordFieldState extends State<AccountPasswordField> {
 
   @override
   Widget build(BuildContext context) {
-    final baseDecoration =
-        widget.decoration ??
-        accountInputDecoration(
-          context,
-          label: widget.label,
-          hint: widget.hint,
-          icon: Icons.lock_outline_rounded,
-        );
     return TextFormField(
       controller: widget.controller,
       enabled: widget.enabled,
@@ -135,8 +122,11 @@ class _AccountPasswordFieldState extends State<AccountPasswordField> {
       autofillHints: [
         widget.current ? AutofillHints.password : AutofillHints.newPassword,
       ],
-      decoration: baseDecoration.copyWith(
-        counterText: '',
+      decoration: accountInputDecoration(
+        context,
+        label: widget.label,
+        hint: widget.hint,
+        icon: Icons.lock_outline_rounded,
         suffixIcon: IconButton(
           onPressed: widget.enabled
               ? () => setState(() => _obscure = !_obscure)

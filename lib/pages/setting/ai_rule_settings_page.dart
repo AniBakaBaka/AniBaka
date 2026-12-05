@@ -15,7 +15,11 @@ class AiRuleSettingsPage extends StatefulWidget {
 
 class _AiRuleSettingsPageState extends State<AiRuleSettingsPage> {
   static const _presets = [
-    (name: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat'),
+    (
+      name: 'DeepSeek',
+      url: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+    ),
     (
       name: 'SiliconFlow',
       url: 'https://api.siliconflow.cn/v1',
@@ -30,7 +34,7 @@ class _AiRuleSettingsPageState extends State<AiRuleSettingsPage> {
   final _model = TextEditingController();
   final _apiKey = TextEditingController();
   bool _obscureKey = true;
-  bool _testing = false;
+  AiRuleAuthoringService? _testService;
 
   @override
   void initState() {
@@ -48,6 +52,7 @@ class _AiRuleSettingsPageState extends State<AiRuleSettingsPage> {
 
   @override
   void dispose() {
+    _testService?.dispose();
     _baseUrl.dispose();
     _model.dispose();
     _apiKey.dispose();
@@ -68,17 +73,17 @@ class _AiRuleSettingsPageState extends State<AiRuleSettingsPage> {
   }
 
   Future<void> _test() async {
-    if (!_form.currentState!.validate()) return;
-    setState(() => _testing = true);
+    if (_testService != null || !_form.currentState!.validate()) return;
     final service = AiRuleAuthoringService();
+    setState(() => _testService = service);
     try {
       await service.testConnection(_config);
-      showSnackBar('连接成功');
+      if (mounted) showSnackBar('连接成功');
     } catch (e) {
-      showSnackBar('连接失败：$e', isError: true);
+      if (mounted) showSnackBar('连接失败：$e', isError: true);
     } finally {
       service.dispose();
-      if (mounted) setState(() => _testing = false);
+      if (mounted) setState(() => _testService = null);
     }
   }
 
@@ -165,8 +170,8 @@ class _AiRuleSettingsPageState extends State<AiRuleSettingsPage> {
           children: [
             Expanded(
               child: OutlinedButton(
-                onPressed: _testing ? null : _test,
-                child: Text(_testing ? '测试中…' : '测试连接'),
+                onPressed: _testService != null ? null : _test,
+                child: Text(_testService != null ? '测试中…' : '测试连接'),
               ),
             ),
             Expanded(

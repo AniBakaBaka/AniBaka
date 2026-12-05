@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:baka/utils/toast_utils.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -20,7 +19,6 @@ class WebViewPage extends StatefulWidget {
 }
 
 class WebViewPageState extends State<WebViewPage> {
-  static final bool _isDesktop = Platform.isWindows || Platform.isMacOS;
   static const _bgColor = Color.fromRGBO(17, 17, 17, 1);
   static const _accentColor = Color.fromRGBO(46, 194, 223, 1);
 
@@ -32,7 +30,7 @@ class WebViewPageState extends State<WebViewPage> {
   @override
   void initState() {
     super.initState();
-    if (_isDesktop) {
+    if (Platform.isWindows) {
       unawaited(_initDesktopWebView());
     } else {
       _initMobileWebView();
@@ -49,7 +47,7 @@ class WebViewPageState extends State<WebViewPage> {
     switch (data['name']) {
       case 'showToast':
         showSnackBar(options['title']);
-        return '{"id":"$successId"}';
+        return jsonEncode({'id': '$successId'});
       case 'navigateTo':
         Navigator.push(
           context,
@@ -60,7 +58,7 @@ class WebViewPageState extends State<WebViewPage> {
             ),
           ),
         );
-        return '{"id":"$successId"}';
+        return jsonEncode({'id': '$successId'});
       default:
         return null;
     }
@@ -88,15 +86,9 @@ class WebViewPageState extends State<WebViewPage> {
   Future<void> _initDesktopWebView() async {
     _desktopController = webview_windows.WebviewController();
     await _desktopController.initialize();
-    if (!mounted) {
-      _desktopController.dispose();
-      return;
-    }
+    if (!mounted) return;
     await _desktopController.loadUrl(widget.url);
-    if (!mounted) {
-      _desktopController.dispose();
-      return;
-    }
+    if (!mounted) return;
 
     _desktopMessageSubscription = _desktopController.webMessage.listen((
       message,
@@ -187,21 +179,16 @@ class WebViewPageState extends State<WebViewPage> {
 
   Widget _buildWebView() {
     if (!_isReady) {
-      return const AppSkeletonizer(
-        enabled: true,
-        baseColor: Color(0xFF161616),
-        highlightColor: Color(0xFF282828),
-        child: SizedBox.expand(),
-      );
+      return const ColoredBox(color: _bgColor);
     }
-    return _isDesktop
+    return Platform.isWindows
         ? webview_windows.Webview(_desktopController)
         : WebViewWidget(controller: _mobileController);
   }
 
   @override
   void dispose() {
-    if (_isDesktop) {
+    if (Platform.isWindows) {
       unawaited(_desktopMessageSubscription?.cancel());
       _desktopController.dispose();
     }

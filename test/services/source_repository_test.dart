@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/models/rule_hub.dart';
+import 'package:baka/pages/source/ai_rule_authoring_page.dart';
 import 'package:baka/pages/source/source_management_page.dart';
 import 'package:baka/source/store/bundled_rule_store.dart';
 import 'package:baka/instance.dart';
@@ -15,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hive/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -39,6 +41,94 @@ void main() {
     tearDown(() async {
       await Hive.close();
       await storage.delete(recursive: true);
+    });
+
+    testWidgets('manual rule edits survive a layout change and save', (
+      tester,
+    ) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final source = CustomSourceConfig(
+        id: 'editor-test',
+        name: '手动规则',
+        baseUrl: 'https://example.test',
+        pipeline: const {'search': [], 'detail': [], 'play': []},
+      );
+      await tester.runAsync(() => sourceCatalog.addCustomSource(source));
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(home: AiRuleAuthoringPage(source: source)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('开始生成'), findsOneWidget);
+      final name = find.widgetWithText(TextFormField, '图源名称');
+      await tester.ensureVisible(name);
+      await tester.enterText(name, '改名后');
+      await tester.binding.setSurfaceSize(const Size(1360, 900));
+      await tester.pumpAndSettle();
+      expect(find.text('开始生成'), findsOneWidget);
+      expect(find.text('改名后'), findsOneWidget);
+      await tester.tap(find.byTooltip('格式化'));
+      await tester.pump();
+      await tester.runAsync(() async {
+        final saved = Completer<void>();
+        sourceCatalog.addListener(saved.complete);
+        try {
+          await tester.tap(find.text('保存图源'));
+          await saved.future.timeout(const Duration(seconds: 5));
+        } finally {
+          sourceCatalog.removeListener(saved.complete);
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(sourceCatalog.customSourceById(source.id)?.name, '改名后');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('source sorting builds only rows near the viewport', (
+      tester,
+    ) async {
+      CachedNetworkImageProvider.defaultCacheManager = _NoNetworkImageCache();
+      await tester.runAsync(() async {
+        await Instances.sp.setStringList('rule_hub_subscriptions', [
+          'asset://assets/rules/index.json',
+        ]);
+        final imported = await sourceCatalog.importCustomSource(
+          jsonEncode([
+            for (var i = 0; i < 300; i++)
+              {
+                'id': 'local-$i',
+                'name': 'Local $i',
+                'baseUrl': 'https://example.test',
+                'search': [],
+                'detail': [],
+                'play': [],
+              },
+          ]),
+        );
+        expect(imported, 300);
+        await tester.pumpWidget(
+          const MaterialApp(home: SourceManagementPage()),
+        );
+        await ruleRepository.fetchAll();
+      });
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('编辑排序'));
+      await tester.pumpAndSettle();
+      final rows = find.byType(
+        ReorderableDelayedDragStartListener,
+        skipOffstage: false,
+      );
+      expect(rows.evaluate().length, inInclusiveRange(1, 30));
+      final scroll = tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position;
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.text('Local 299'), findsOneWidget);
+      expect(rows.evaluate().length, inInclusiveRange(1, 30));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
     });
 
     testWidgets(
@@ -97,7 +187,13 @@ void main() {
         });
         await tester.pump();
         expect(find.text('正在更新源 · 1 / 2'), findsOneWidget);
-        expect(find.text('当前 v${bundled + 1}'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('builtin-akianime')),
+            matching: find.text('当前 v${bundled + 1}'),
+          ),
+          findsOneWidget,
+        );
         expect(
           find.descendant(
             of: find.byKey(const ValueKey('builtin-akianime')),

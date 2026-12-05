@@ -17,6 +17,18 @@ class PlaybackEpisode {
     }
   }
 
+  /// Preferred route first, followed by each remaining distinct media token.
+  Iterable<int> distinctLineIndexes(int preferred) sync* {
+    final seen = <String>{};
+    if (lineAt(preferred) case final token?) {
+      seen.add(token);
+      yield preferred;
+    }
+    for (final index in availableLineIndexes) {
+      if (seen.add(lines[index - 1])) yield index;
+    }
+  }
+
   String? lineAt(int oneBasedIndex) {
     final index = oneBasedIndex - 1;
     return index >= 0 && index < lines.length && lines[index].isNotEmpty

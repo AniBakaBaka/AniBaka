@@ -334,8 +334,10 @@ void main() {
           episodeIndex: 0,
           lineIndex: 1,
           episodeId: 'first',
-          url: 'https://fixture.test/prefetched.mp4',
-          httpHeaders: const {'Referer': 'https://fixture.test'},
+          media: (
+            url: 'https://fixture.test/prefetched.mp4',
+            httpHeaders: const {'Referer': 'https://fixture.test'},
+          ),
         );
         final service = PlaybackContent(
           sources: sourceRepository,
@@ -357,8 +359,10 @@ void main() {
           episodeIndex: 0,
           lineIndex: 2,
           episodeId: 'second',
-          url: 'https://fixture.test/prefetched.mp4',
-          httpHeaders: const {},
+          media: (
+            url: 'https://fixture.test/prefetched.mp4',
+            httpHeaders: const {},
+          ),
         );
         service.adoptPlaybackRequest(
           PlaybackRequest(source: 'another', episodes: episodes),
@@ -493,28 +497,37 @@ void main() {
       service.dispose();
     });
 
-    test('validated source falls back to another playback line', () async {
-      final service = PlaybackContent(
-        sources: sourceRepository,
-        collections: collections,
-        history: historyRepository,
-        request: PlaybackRequest.fromMap(<String, Object>{
-          'source': 'internal',
-        }),
-      );
-      service.syncVideoData(const [
-        PlaybackEpisode(title: 'Episode', lines: ['blocked', 'good']),
-      ]);
+    test(
+      'resolving a failed line preserves the selection for recovery',
+      () async {
+        final service = PlaybackContent(
+          sources: sourceRepository,
+          collections: collections,
+          history: historyRepository,
+          request: PlaybackRequest.fromMap(<String, Object>{
+            'source': 'internal',
+          }),
+        );
+        service.syncVideoData(const [
+          PlaybackEpisode(title: 'Episode', lines: ['blocked', 'good']),
+        ]);
 
-      final media = await service.resolveAdapterPlaybackMedia(
-        _KeepAliveAdapter(),
-        'blocked',
-      );
+        final media = await service.resolveAdapterPlaybackMedia(
+          _KeepAliveAdapter(),
+          'blocked',
+        );
 
-      expect(media.url, 'https://example.com/good.mp4');
-      expect(service.currUrl, 2);
-      service.dispose();
-    });
+        expect(media.url, isEmpty);
+        expect(service.currUrl, 1);
+        service.applySelection(service.normalizeSelection(0, 2));
+        final next = await service.resolveAdapterPlaybackMedia(
+          _KeepAliveAdapter(),
+          service.currentEpisodeId,
+        );
+        expect(next.url, 'https://example.com/good.mp4');
+        service.dispose();
+      },
+    );
 
     test(
       'local source preserves multi-episode videoList and updates selection',

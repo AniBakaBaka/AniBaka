@@ -1,13 +1,12 @@
-import 'package:baka/core/app_logger.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/pages/source/ai_rule_authoring_page.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/services/source/source_repository.dart';
-import 'package:baka/source/source_registry.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/utils/toast_utils.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/widgets/source/source_widgets.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -19,18 +18,16 @@ class SourceManagementPage extends StatefulWidget {
 }
 
 class _SourceManagementPageState extends State<SourceManagementPage> {
-  final _sources = sourceRepository;
   final _catalog = sourceCatalog;
   final _repo = ruleRepository;
   final Set<String> _installing = <String>{};
 
-  List<CustomSourceConfig> _customSources = const [];
   RuleHubCatalog get _hubCatalog => _repo.hubCatalog;
 
   bool _editing = false;
   bool _loadingSources = true;
   bool _loadingHub = true;
-  bool _batchInstalling = false;
+  bool get _batchInstalling => _batchTotal > 0;
   bool _batchUpdating = false;
   int _batchCompleted = 0;
   int _batchTotal = 0;
@@ -40,49 +37,23 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   @override
   void initState() {
     super.initState();
-    _catalog.addListener(_onSourcesChanged);
     _repo.addListener(_onSourcesChanged);
-    _loadData();
+    _loadHub();
   }
 
   @override
   void dispose() {
-    _catalog.removeListener(_onSourcesChanged);
     _repo.removeListener(_onSourcesChanged);
     super.dispose();
   }
 
   void _onSourcesChanged() {
-    if (!mounted) return;
-
-    final sources = _catalog.customSources;
-    if (_batchInstalling || _installing.isNotEmpty) {
-      _customSources = sources;
-      return;
-    }
-
-    setState(() {
-      _customSources = sources;
-    });
-  }
-
-  Future<void> _loadData() async {
-    await Future.wait<void>([_loadSources(), _loadHub()]);
-  }
-
-  Future<void> _loadSources() async {
-    await _sources.init();
-    if (!mounted) return;
-
-    setState(() {
-      _customSources = _catalog.customSources;
-      _loadingSources = false;
-    });
+    if (!_batchInstalling && _installing.isEmpty) setState(() {});
   }
 
   Future<void> _loadHub({bool forceRefresh = false}) async {
     final request = ++_hubRequest;
-    if (mounted) {
+    if (!_loadingHub) {
       setState(() {
         _loadingHub = true;
         _hubError = null;
@@ -90,6 +61,11 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     }
 
     try {
+      if (_loadingSources) {
+        await _repo.adapters.init();
+        if (!mounted || request != _hubRequest) return;
+        setState(() => _loadingSources = false);
+      }
       final indices = await _repo.fetchAll(forceRefresh: forceRefresh);
       if (!mounted || request != _hubRequest) return;
 
@@ -108,19 +84,15 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
 
   Future<void> _openEditor([CustomSourceConfig? source]) async {
     HapticFeedback.lightImpact();
-    final modified = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => AiRuleAuthoringPage(source: source)),
     );
-    if (modified == true && mounted) {
-      setState(() {
-        _customSources = _catalog.customSources;
-      });
-    }
   }
 
   Future<void> _resetBuiltinOverride(String key, String name) async {
-    final confirmed = await showSourceConfirmDialog(
-      context: context,
+    final confirmed = await showAppConfirmDialog(
+      context,
+      barrierDismissible: true,
       title: '恢复官方规则',
       content: '将移除“$name”的本地覆盖并恢复 App 内置规则。',
       confirmText: '恢复',
@@ -132,17 +104,11 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     }
   }
 
-  Future<void> _toggleCustomSource(CustomSourceConfig source) async {
-    HapticFeedback.lightImpact();
-    await _catalog.updateCustomSource(
-      source.copyWith(enabled: !source.enabled),
-    );
-  }
-
   Future<void> _deleteSource(CustomSourceConfig source) async {
     HapticFeedback.heavyImpact();
-    final confirmed = await showSourceConfirmDialog(
-      context: context,
+    final confirmed = await showAppConfirmDialog(
+      context,
+      barrierDismissible: true,
       title: '删除图源',
       content: '确定要删除“${source.name}”吗？\n此操作不可恢复。',
       confirmText: '删除',
@@ -156,8 +122,9 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   }
 
   Future<void> _deleteAllCustomSources() async {
-    final confirmed = await showSourceConfirmDialog(
-      context: context,
+    final confirmed = await showAppConfirmDialog(
+      context,
+      barrierDismissible: true,
       title: '删除全部自定义源',
       content: '这将清空所有已安装的自定义源，此操作不可恢复。',
       confirmText: '全部删除',
@@ -178,82 +145,51 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _installRule(RuleHubEntry rule) async {
+  Future<RuleInstallResult> _installRule(
+    RuleHubEntry rule, {
+    bool batch = false,
+  }) async {
     final key = rule.operationKey;
-    if (_batchInstalling || _installing.contains(key)) return;
-
-    HapticFeedback.mediumImpact();
+    if (!batch) {
+      if (_batchInstalling || _installing.contains(key)) {
+        return RuleInstallResult.failed;
+      }
+      HapticFeedback.mediumImpact();
+    }
     setState(() => _installing.add(key));
     final result = await _repo.install(rule.item, indexUrl: rule.indexUrl);
-    if (!mounted) return;
-
+    if (!mounted) return result;
     setState(() {
       _installing.remove(key);
-      _customSources = _catalog.customSources;
+      if (batch) _batchCompleted++;
     });
-
-    switch (result) {
-      case RuleInstallResult.added:
-        showSnackBar('已安装“${rule.item.name}”');
-        break;
-      case RuleInstallResult.updated:
-        showSnackBar('已更新“${rule.item.name}”');
-        break;
-      case RuleInstallResult.failed:
-        showSnackBar('安装失败，配置可能无效', isError: true);
-        break;
+    if (!batch) {
+      showSnackBar(switch (result) {
+        RuleInstallResult.added => '已安装“${rule.item.name}”',
+        RuleInstallResult.updated => '已更新“${rule.item.name}”',
+        RuleInstallResult.failed => '安装失败，配置可能无效',
+      }, isError: result == RuleInstallResult.failed);
     }
+    return result;
   }
 
-  Future<void> _installAllRules() =>
-      _installBatch(_hubCatalog.installable, updating: false);
-
-  Future<void> _updateAllRules() =>
-      _installBatch(_hubCatalog.updates, updating: true);
-
-  Future<void> _installBatch(
-    List<RuleHubEntry> rules, {
-    required bool updating,
-  }) async {
+  Future<void> _installBatch({required bool updating}) async {
+    final rules = updating ? _hubCatalog.updates : _hubCatalog.installable;
     if (_batchInstalling || _installing.isNotEmpty || rules.isEmpty) return;
 
     HapticFeedback.mediumImpact();
     setState(() {
-      _batchInstalling = true;
       _batchUpdating = updating;
       _batchCompleted = 0;
       _batchTotal = rules.length;
     });
 
-    var success = 0;
     var failed = 0;
     var next = 0;
     Future<void> installNext() async {
       while (mounted && next < rules.length) {
-        final rule = rules[next++];
-        setState(() => _installing.add(rule.operationKey));
-        try {
-          final result = await _repo.install(
-            rule.item,
-            indexUrl: rule.indexUrl,
-          );
-          if (result == RuleInstallResult.failed) {
-            failed++;
-          } else {
-            success++;
-          }
-        } catch (error) {
-          failed++;
-          Log.w('RuleHub', 'Failed to install ${rule.item.name}: $error');
-        } finally {
-          if (mounted) {
-            setState(() {
-              _installing.remove(rule.operationKey);
-              _customSources = _catalog.customSources;
-              _batchCompleted++;
-            });
-          }
-        }
+        final result = await _installRule(rules[next++], batch: true);
+        if (result == RuleInstallResult.failed) failed++;
       }
     }
 
@@ -264,10 +200,8 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     ]);
     if (!mounted) return;
 
-    setState(() {
-      _batchInstalling = false;
-      _customSources = _catalog.customSources;
-    });
+    final success = rules.length - failed;
+    setState(() => _batchTotal = 0);
     showSnackBar(
       failed == 0
           ? '${updating ? '更新' : '安装'}完成，共 $success 个源'
@@ -278,76 +212,39 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
 
   Future<void> _importSource() async {
     HapticFeedback.mediumImpact();
-    final controller = TextEditingController();
-    final confirmed = await showSourceDialog<bool>(
-      context: context,
+    final text = await showAppInputDialog(
+      context,
       title: '导入配置',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '支持 baka:// 链接或 JSON 源码。',
-            style: TextStyle(fontSize: 13, color: context.theme.hintColor),
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: controller,
-            maxLines: 6,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-            decoration: const InputDecoration(
-              hintText: '在此粘贴配置...',
-              border: OutlineInputBorder(),
-              fillColor: Colors.transparent,
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('导入'),
-        ),
-      ],
+      hintText: '粘贴 baka:// 链接或 JSON 源码',
+      confirmText: '导入',
+      maxLines: 6,
     );
-
-    final text = controller.text.trim();
-    controller.dispose();
-    if (confirmed != true || text.isEmpty) return;
-
-    try {
-      final count = await _catalog.importCustomSource(text);
-      if (mounted) {
-        showSnackBar(count > 0 ? '导入成功' : '配置格式无效', isError: count == 0);
-      }
-    } catch (_) {
-      if (mounted) showSnackBar('导入失败，请检查格式', isError: true);
+    if (text == null || text.trim().isEmpty) return;
+    final count = await _catalog.importCustomSource(text);
+    if (mounted) {
+      showSnackBar(count > 0 ? '导入成功' : '配置格式无效', isError: count == 0);
     }
   }
 
   Future<void> _manageSubscriptions() async {
     HapticFeedback.lightImpact();
+    final before = _repo.subscriptions;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => SourceSubscriptionSheet(repo: _repo),
     );
-    if (mounted) await _loadHub(forceRefresh: true);
+    if (mounted && !listEquals(before, _repo.subscriptions)) {
+      await _loadHub(forceRefresh: true);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final builtinSources = _catalog.builtinSources;
+    final customSources = _catalog.customSources;
     final busy = _batchInstalling || _installing.isNotEmpty;
-    final canInstallAll =
-        !_batchInstalling &&
-        _installing.isEmpty &&
-        _hubCatalog.installable.isNotEmpty;
+    final canInstallAll = !busy && _hubCatalog.installable.isNotEmpty;
 
     return Scaffold(
       body: RefreshIndicator(
@@ -458,73 +355,11 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                 const SizedBox(width: 4),
               ],
             ),
-            if (_editing)
-              SliverToBoxAdapter(
-                child: Column(
-                  children: [
-                    if (builtinSources.isNotEmpty)
-                      SourceReorderSection<AdapterDescriptor>(
-                        title: '拖动排序内置源',
-                        items: builtinSources,
-                        keyOf: (source) => source.key,
-                        iconBuilder: (source) {
-                          final config = _catalog.builtinSourceById(source.key);
-                          final hub =
-                              _hubCatalog.installedBySourceId[source.key];
-                          return SourceIcon(
-                            name: config?.name ?? source.displayName,
-                            iconUrl: config?.iconUrl.isNotEmpty == true
-                                ? config!.iconUrl
-                                : hub?.item.iconUrl,
-                            baseUrl: config?.baseUrl,
-                            enabled: _catalog.isBuiltinEnabled(source.key),
-                            size: 26,
-                            radius: 6,
-                          );
-                        },
-                        titleOf: (source) => source.displayName,
-                        subtitleOf: (_) => '第三方源',
-                        onReorder: (oldIndex, newIndex) async {
-                          await _catalog.reorderBuiltinSource(
-                            oldIndex,
-                            newIndex,
-                          );
-                          if (mounted) setState(() {});
-                        },
-                      ),
-                    if (_customSources.isNotEmpty)
-                      SourceReorderSection<CustomSourceConfig>(
-                        title: '拖动排序自定义源',
-                        items: _customSources,
-                        keyOf: (source) => source.id,
-                        iconBuilder: (source) => SourceIcon(
-                          name: source.name,
-                          iconUrl: source.iconUrl.isNotEmpty
-                              ? source.iconUrl
-                              : _hubCatalog
-                                    .installedBySourceId[source.id]
-                                    ?.item
-                                    .iconUrl,
-                          baseUrl: source.baseUrl,
-                          enabled: source.enabled,
-                          size: 26,
-                          radius: 6,
-                        ),
-                        titleOf: (source) => source.name,
-                        subtitleOf: (source) =>
-                            Uri.tryParse(source.baseUrl)?.host ??
-                            source.baseUrl,
-                        onReorder: (oldIndex, newIndex) async {
-                          await _catalog.reorderCustomSource(
-                            oldIndex,
-                            newIndex,
-                          );
-                        },
-                      ),
-                  ],
-                ),
-              )
-            else ...[
+            if (_editing) ...[
+              if (_catalog.builtinSources.isNotEmpty)
+                _reorderSection(builtin: true),
+              if (customSources.isNotEmpty) _reorderSection(builtin: false),
+            ] else ...[
               SliverToBoxAdapter(child: _buildUpdateSummary()),
               SliverToBoxAdapter(
                 child: Padding(
@@ -533,7 +368,9 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                     children: [
                       Expanded(
                         child: FilledButton.tonalIcon(
-                          onPressed: canInstallAll ? _installAllRules : null,
+                          onPressed: canInstallAll
+                              ? () => _installBatch(updating: false)
+                              : null,
                           icon: _batchInstalling
                               ? const SizedBox.square(
                                   dimension: 14,
@@ -548,7 +385,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: FilledButton.tonalIcon(
-                          onPressed: busy || _customSources.isEmpty
+                          onPressed: busy || customSources.isEmpty
                               ? null
                               : _deleteAllCustomSources,
                           icon: const Icon(
@@ -595,7 +432,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                     ),
                   ),
                 ),
-              _buildSourceGrid(builtinSources),
+              if (!_loadingSources || _loadingHub) _buildSourceGrid(),
             ],
             const SliverPadding(padding: EdgeInsets.only(bottom: 100)),
           ],
@@ -638,7 +475,9 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                   if (updates.isNotEmpty ||
                       (_batchInstalling && _batchUpdating))
                     FilledButton.icon(
-                      onPressed: busy ? null : _updateAllRules,
+                      onPressed: busy
+                          ? null
+                          : () => _installBatch(updating: true),
                       icon: const Icon(
                         Icons.system_update_alt_rounded,
                         size: 18,
@@ -658,7 +497,8 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
               if (updates.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
-                  updates.map((rule) => rule.item.name).join('、'),
+                  updates.take(6).map((rule) => rule.item.name).join('、') +
+                      (updates.length > 6 ? '…' : ''),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -689,7 +529,155 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     );
   }
 
-  Widget _buildSourceGrid(List<AdapterDescriptor> builtinSources) {
+  Widget _reorderSection({required bool builtin}) => SliverMainAxisGroup(
+    slivers: [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+          child: Text(
+            builtin ? '拖动排序内置源' : '拖动排序自定义源',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+        ),
+      ),
+      SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        sliver: SliverReorderableList(
+          itemCount: builtin
+              ? _catalog.builtinSources.length
+              : _catalog.customSources.length,
+          onReorderItem: (from, to) {
+            HapticFeedback.lightImpact();
+            if (builtin) {
+              _catalog.reorderBuiltinSource(from, to);
+              setState(() {});
+            } else {
+              _catalog.reorderCustomSource(from, to);
+            }
+          },
+          itemBuilder: (_, index) =>
+              _installedSource(index, builtin: builtin, reorder: true),
+        ),
+      ),
+    ],
+  );
+
+  Widget _installedSource(
+    int index, {
+    required bool builtin,
+    bool reorder = false,
+  }) {
+    final descriptor = builtin ? _catalog.builtinSources[index] : null;
+    final source = descriptor == null
+        ? _catalog.customSources[index]
+        : _catalog.builtinSourceById(descriptor.key);
+    final id = descriptor?.key ?? source!.id;
+    final name = source?.name ?? descriptor!.displayName;
+    final rule = _hubCatalog.installedBySourceId[id];
+    final enabled = builtin ? _catalog.isBuiltinEnabled(id) : source!.enabled;
+    final baseUrl = source?.baseUrl;
+    final host = baseUrl == null
+        ? '第三方源'
+        : Uri.tryParse(baseUrl)?.host ?? baseUrl;
+    final icon = SourceIcon(
+      name: name,
+      iconUrl: source != null && source.iconUrl.isNotEmpty
+          ? source.iconUrl
+          : rule?.item.iconUrl,
+      baseUrl: baseUrl,
+      enabled: enabled,
+      size: reorder ? 26 : 38,
+      radius: reorder ? 6 : 10,
+    );
+    if (reorder) {
+      return ReorderableDelayedDragStartListener(
+        key: ValueKey(id),
+        index: index,
+        child: Material(
+          color: context.cardColor,
+          child: ListTile(
+            leading: icon,
+            title: Text(
+              descriptor?.displayName ?? name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              builtin ? '第三方源' : host,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.drag_handle_rounded),
+          ),
+        ),
+      );
+    }
+
+    final hasUpdate = rule?.status == InstallStatus.updateAvailable;
+    final busy = rule != null && _installing.contains(rule.operationKey);
+    final blocked = _batchInstalling || busy;
+    final version = _catalog.installedVersionFor(id);
+    final overridden = builtin && _catalog.builtinOverrideById(id) != null;
+    return SourceGridCard(
+      key: ValueKey('${builtin ? 'builtin' : 'custom'}-$id'),
+      icon: icon,
+      title: name,
+      subtitle: host,
+      badge: !builtin
+          ? '自定义'
+          : !overridden
+          ? '内置'
+          : version > 0
+          ? '规则库'
+          : '本地',
+      versionLabel: hasUpdate
+          ? '${version > 0 ? 'v$version' : '本地版本'} → v${rule!.item.version}'
+          : version > 0
+          ? '当前 v$version'
+          : null,
+      installed: true,
+      enabled: enabled,
+      hasUpdate: hasUpdate,
+      busy: busy,
+      buttonLabel: hasUpdate
+          ? '更新'
+          : enabled
+          ? '已启用'
+          : '已停用',
+      onTap: blocked
+          ? null
+          : () async {
+              HapticFeedback.lightImpact();
+              if (builtin) {
+                await _catalog.toggleBuiltinSource(id);
+                if (mounted) setState(() {});
+              } else {
+                await _catalog.updateCustomSource(
+                  source!.copyWith(enabled: !enabled),
+                );
+              }
+            },
+      onButtonPressed: !blocked && hasUpdate && rule != null
+          ? () => _installRule(rule)
+          : null,
+      onEdit: blocked
+          ? null
+          : () => _openEditor(
+              source ?? CustomSourceConfig(id: id, name: name, baseUrl: ''),
+            ),
+      onDelete: blocked
+          ? null
+          : !builtin
+          ? () => _deleteSource(source!)
+          : overridden
+          ? () => _resetBuiltinOverride(id, name)
+          : null,
+      deleteLabel: builtin ? '恢复官方规则' : '删除',
+      deleteDestructive: !builtin,
+    );
+  }
+
+  Widget _buildSourceGrid() {
     final gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
       maxCrossAxisExtent: 180,
       mainAxisSpacing: 12,
@@ -697,29 +685,18 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
       mainAxisExtent: 180 + MediaQuery.textScalerOf(context).scale(32),
     );
     if (_loadingSources) {
-      return SliverPadding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-        sliver: SliverGrid(
-          gridDelegate: gridDelegate,
-          delegate: SliverChildBuilderDelegate(
-            (context, _) => AppSkeletonizer(
-              enabled: true,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: Theme.of(context).cardColor,
-                  borderRadius: const BorderRadius.all(Radius.circular(20)),
-                ),
-              ),
-            ),
-            childCount: 6,
-          ),
+      return const SliverToBoxAdapter(
+        child: Padding(
+          padding: EdgeInsets.all(32),
+          child: Center(child: Text('正在加载图源…')),
         ),
       );
     }
 
-    final customStart = builtinSources.length;
-    final remoteStart = customStart + _customSources.length;
-    final itemCount = remoteStart + _hubCatalog.available.length;
+    final customStart = _catalog.builtinSources.length;
+    final remoteStart = customStart + _catalog.customSources.length;
+    final available = _hubCatalog.available;
+    final itemCount = remoteStart + available.length;
     if (itemCount == 0) {
       return SliverFillRemaining(
         hasScrollBody: false,
@@ -739,130 +716,13 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
         delegate: SliverChildBuilderDelegate(
           (context, index) {
             if (index < customStart) {
-              final source = builtinSources[index];
-              final config = _catalog.builtinSourceById(source.key);
-              final rule = _hubCatalog.installedBySourceId[source.key];
-              final enabled = _catalog.isBuiltinEnabled(source.key);
-              final hasUpdate = rule?.status == InstallStatus.updateAvailable;
-              final hasLocalOverride =
-                  _catalog.builtinOverrideById(source.key) != null;
-              final busy =
-                  rule != null && _installing.contains(rule.operationKey);
-              final actionsBlocked = _batchInstalling || busy;
-              final version = _catalog.installedVersionFor(source.key);
-              return SourceGridCard(
-                key: ValueKey('builtin-${source.key}'),
-                icon: SourceIcon(
-                  name: config?.name ?? source.displayName,
-                  iconUrl: config?.iconUrl.isNotEmpty == true
-                      ? config!.iconUrl
-                      : rule?.item.iconUrl,
-                  baseUrl: config?.baseUrl,
-                  enabled: enabled,
-                  size: 38,
-                  radius: 10,
-                ),
-                title: config?.name ?? source.displayName,
-                subtitle:
-                    Uri.tryParse(config?.baseUrl ?? '')?.host ??
-                    config?.baseUrl ??
-                    '第三方源',
-                badge: hasLocalOverride ? (version > 0 ? '规则库' : '本地') : '内置',
-                versionLabel: hasUpdate
-                    ? '${version > 0 ? 'v$version' : '本地版本'} → v${rule!.item.version}'
-                    : version > 0
-                    ? '当前 v$version'
-                    : null,
-                installed: true,
-                enabled: enabled,
-                hasUpdate: hasUpdate,
-                busy: busy,
-                buttonLabel: hasUpdate ? '更新' : (enabled ? '已启用' : '已停用'),
-                onTap: actionsBlocked
-                    ? null
-                    : () async {
-                        HapticFeedback.lightImpact();
-                        await _catalog.toggleBuiltinSource(source.key);
-                        if (mounted) setState(() {});
-                      },
-                onButtonPressed: !actionsBlocked && hasUpdate && rule != null
-                    ? () => _installRule(rule)
-                    : null,
-                onEdit: actionsBlocked
-                    ? null
-                    : () {
-                        final targetConfig =
-                            config ??
-                            CustomSourceConfig(
-                              id: source.key,
-                              name: source.displayName,
-                              baseUrl: '',
-                              pipeline: const <String, dynamic>{
-                                'search': <dynamic>[],
-                                'detail': <dynamic>[],
-                                'play': <dynamic>[],
-                              },
-                            );
-                        _openEditor(targetConfig);
-                      },
-                onDelete: hasLocalOverride && !actionsBlocked
-                    ? () => _resetBuiltinOverride(
-                        source.key,
-                        config?.name ?? source.displayName,
-                      )
-                    : null,
-                deleteLabel: '恢复官方规则',
-                deleteDestructive: false,
-              );
+              return _installedSource(index, builtin: true);
             }
-
             if (index < remoteStart) {
-              final source = _customSources[index - customStart];
-              final rule = _hubCatalog.installedBySourceId[source.id];
-              final hasUpdate = rule?.status == InstallStatus.updateAvailable;
-              final busy =
-                  rule != null && _installing.contains(rule.operationKey);
-              final actionsBlocked = _batchInstalling || busy;
-              final version = _catalog.installedVersionFor(source.id);
-              return SourceGridCard(
-                key: ValueKey('custom-${source.id}'),
-                icon: SourceIcon(
-                  name: source.name,
-                  iconUrl: source.iconUrl.isNotEmpty
-                      ? source.iconUrl
-                      : rule?.item.iconUrl,
-                  baseUrl: source.baseUrl,
-                  enabled: source.enabled,
-                  size: 38,
-                  radius: 10,
-                ),
-                title: source.name,
-                subtitle: Uri.tryParse(source.baseUrl)?.host ?? source.baseUrl,
-                badge: '自定义',
-                versionLabel: hasUpdate
-                    ? '${version > 0 ? 'v$version' : '本地版本'} → v${rule!.item.version}'
-                    : version > 0
-                    ? '当前 v$version'
-                    : null,
-                installed: true,
-                enabled: source.enabled,
-                hasUpdate: hasUpdate,
-                busy: busy,
-                buttonLabel: hasUpdate
-                    ? '更新'
-                    : (source.enabled ? '已启用' : '已停用'),
-                onTap: actionsBlocked
-                    ? null
-                    : () => _toggleCustomSource(source),
-                onButtonPressed: !actionsBlocked && hasUpdate && rule != null
-                    ? () => _installRule(rule)
-                    : null,
-                onEdit: actionsBlocked ? null : () => _openEditor(source),
-                onDelete: actionsBlocked ? null : () => _deleteSource(source),
-              );
+              return _installedSource(index - customStart, builtin: false);
             }
 
-            final rule = _hubCatalog.available[index - remoteStart];
+            final rule = available[index - remoteStart];
             final item = rule.item;
             final busy = _installing.contains(rule.operationKey);
             final canInstall =

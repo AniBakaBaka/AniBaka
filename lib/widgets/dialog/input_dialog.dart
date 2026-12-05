@@ -134,12 +134,14 @@ class _InputDialog extends StatefulWidget {
   final String? hintText;
   final String confirmText;
   final bool obscureText;
+  final int maxLines;
 
   const _InputDialog({
     required this.title,
     required this.hintText,
     required this.confirmText,
     required this.obscureText,
+    required this.maxLines,
   });
 
   @override
@@ -166,6 +168,7 @@ class _InputDialogState extends State<_InputDialog> {
         controller: _controller,
         autofocus: true,
         obscureText: widget.obscureText,
+        maxLines: widget.maxLines,
         autocorrect: !widget.obscureText,
         enableSuggestions: !widget.obscureText,
         decoration: InputDecoration(
@@ -187,7 +190,7 @@ class _InputDialogState extends State<_InputDialog> {
             vertical: 12,
           ),
         ),
-        onSubmitted: (_) => _confirm(),
+        onSubmitted: widget.maxLines == 1 ? (_) => _confirm() : null,
       ),
       actions: AppDialogActions(
         cancelText: '取消',
@@ -205,6 +208,7 @@ Future<String?> showAppInputDialog(
   String? hintText,
   String confirmText = '确定',
   bool obscureText = false,
+  int maxLines = 1,
 }) => showDialog<String>(
   context: context,
   builder: (context) => _InputDialog(
@@ -212,6 +216,7 @@ Future<String?> showAppInputDialog(
     hintText: hintText,
     confirmText: confirmText,
     obscureText: obscureText,
+    maxLines: maxLines,
   ),
 );
 

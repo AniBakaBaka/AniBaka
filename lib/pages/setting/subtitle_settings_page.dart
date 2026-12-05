@@ -6,6 +6,7 @@ import 'package:baka/models/subtitle_config.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/baka_player/controller.dart';
 import 'package:baka/widgets/player/settings_panel.dart';
+import 'package:baka/widgets/settings/settings_widgets.dart';
 
 const _palette = <Color>[
   Colors.white,
@@ -61,25 +62,22 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
         valueListenable: controller.preferences,
         builder: (context, preferences, _) {
           final c = preferences.subtitleConfig;
-          void update(SubtitleConfig next, {bool persist = true}) =>
-              controller.updateSubtitleConfig(next, persist: persist);
           Widget slider(
             String title,
             double value,
-            String label,
+            String Function(double) formatLabel,
             double min,
             double max,
             int divisions,
             SubtitleConfig Function(double value) change,
-          ) => PanelSliderTile(
+          ) => SettingsSliderTile(
             title: title,
             value: value,
-            valueLabel: label,
+            formatLabel: formatLabel,
             min: min,
             max: max,
             divisions: divisions,
-            onChanged: (v) => update(change(v), persist: false),
-            onChangeEnd: (v) => update(change(v)),
+            onChanged: (v) => controller.updateSubtitleConfig(change(v)),
           );
 
           return ListView(
@@ -113,13 +111,15 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
                     title: '字体',
                     value: c.fontFamily,
                     options: SubtitleConfig.fonts,
-                    onChanged: (v) => update(c.copyWith(fontFamily: v)),
+                    onChanged: (v) => controller.updateSubtitleConfig(
+                      c.copyWith(fontFamily: v),
+                    ),
                   ),
                   const PanelDivider(),
                   slider(
                     '字体大小',
                     c.fontSize,
-                    '${c.fontSize.round()}',
+                    (v) => '${v.round()}',
                     12,
                     60,
                     24,
@@ -129,7 +129,7 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
                   slider(
                     '字幕位置',
                     c.position,
-                    '${c.position.round()}%',
+                    (v) => '${v.round()}%',
                     0,
                     100,
                     20,
@@ -139,7 +139,7 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
                   slider(
                     '透明度',
                     c.opacity,
-                    '${(c.opacity * 100).round()}%',
+                    (v) => '${(v * 100).round()}%',
                     .1,
                     1,
                     9,
@@ -149,7 +149,7 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
                   slider(
                     '描边宽度',
                     c.borderWidth,
-                    c.borderWidth.toStringAsFixed(1),
+                    (v) => v.toStringAsFixed(1),
                     0,
                     6,
                     12,
@@ -159,33 +159,40 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
                   PanelSwitchTile(
                     title: '粗体',
                     value: c.bold,
-                    onChanged: (v) => update(c.copyWith(bold: v)),
+                    onChanged: (v) =>
+                        controller.updateSubtitleConfig(c.copyWith(bold: v)),
                   ),
                   const PanelDivider(),
                   _ColorRow(
                     title: '字体颜色',
                     value: c.fontColor,
-                    onChanged: (v) => update(c.copyWith(fontColor: v)),
+                    onChanged: (v) => controller.updateSubtitleConfig(
+                      c.copyWith(fontColor: v),
+                    ),
                   ),
                   const PanelDivider(),
                   _ColorRow(
                     title: '描边颜色',
                     value: c.borderColor,
-                    onChanged: (v) => update(c.copyWith(borderColor: v)),
+                    onChanged: (v) => controller.updateSubtitleConfig(
+                      c.copyWith(borderColor: v),
+                    ),
                   ),
                   const PanelDivider(),
                   _ColorRow(
                     title: '背景颜色',
                     value: c.backgroundColor,
                     transparent: true,
-                    onChanged: (v) => update(c.copyWith(backgroundColor: v)),
+                    onChanged: (v) => controller.updateSubtitleConfig(
+                      c.copyWith(backgroundColor: v),
+                    ),
                   ),
                 ],
               ),
               gap,
               PanelResetButton(
                 onPressed: () {
-                  update(const SubtitleConfig());
+                  controller.updateSubtitleConfig(const SubtitleConfig());
                   showSnackBar('已恢复默认字幕设置');
                 },
               ),

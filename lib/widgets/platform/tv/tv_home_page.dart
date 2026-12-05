@@ -177,8 +177,7 @@ class _TvHomePageState extends State<TvHomePage> {
   Widget _buildFixedHeaderWaterfallView() {
     return ValueListenableBuilder<HomeItems>(
       valueListenable: widget.svc.feed,
-      builder: (context, rawItems, _) {
-        final items = contentFilter.visibleItems(rawItems);
+      builder: (context, items, _) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

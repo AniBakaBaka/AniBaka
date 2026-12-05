@@ -415,10 +415,7 @@ class PlaybackContent {
   }
 
   Future<SourceAdapter> prepareAdapterSource() async {
-    final operation = SourceOperation(
-      parent: _lifetime,
-      timeout: const Duration(seconds: 15),
-    );
+    final operation = SourceOperation(parent: _lifetime);
     final detach = SourceOperation.current?.token.onCancel(operation.cancel);
     try {
       return await operation.run(() async {
@@ -465,33 +462,9 @@ class PlaybackContent {
     );
     try {
       return await operation.run(() async {
-        var media =
+        final media =
             (preferPrefetch ? _readPrefetchedPlaybackMedia(episodeId) : null) ??
-            await adapter.resolvePlaybackMedia(episodeId);
-
-        if (media.url.isEmpty) {
-          clearPrefetchedPlaybackMedia();
-          final episode = currentVideoItem;
-          if (episode != null) {
-            for (var line = 1; line <= episode.lines.length; line++) {
-              if (line == currUrl) continue;
-              final alternateId = episode.lineAt(line);
-              if (alternateId == null || alternateId.isEmpty) continue;
-              final alternate = await adapter.resolvePlaybackMedia(alternateId);
-              if (alternate.url.isEmpty) continue;
-              applySelection((episodeIndex: currPlayIndex, lineIndex: line));
-              media = alternate;
-              request.storePrefetched(
-                episodeIndex: currPlayIndex,
-                lineIndex: line,
-                episodeId: alternateId,
-                url: alternate.url,
-                httpHeaders: alternate.httpHeaders,
-              );
-              break;
-            }
-          }
-        }
+            await adapter.resolveLineMedia(episodeId);
         if (media.url.isEmpty || !isTorrentLink(media.url)) {
           return media;
         }
@@ -554,9 +527,9 @@ class PlaybackContent {
     String episodeId, {
     int? episodeIndex,
   }) {
-    final media = request.prefetched;
-    if (media == null ||
-        !media.matches(
+    final prefetched = request.prefetched;
+    if (prefetched == null ||
+        !prefetched.matches(
           request.source,
           episodeIndex ?? currPlayIndex,
           currUrl,
@@ -565,14 +538,11 @@ class PlaybackContent {
         )) {
       return null;
     }
-    return (url: media.url, httpHeaders: media.httpHeaders);
+    return prefetched.media;
   }
 
   Future<String?> resolveEpisodeUrl(int episodeIndex) async {
-    final operation = SourceOperation(
-      parent: _lifetime,
-      timeout: const Duration(seconds: 15),
-    );
+    final operation = SourceOperation(parent: _lifetime);
     final detach = SourceOperation.current?.token.onCancel(operation.cancel);
     try {
       return await operation.run(() async {
@@ -593,7 +563,7 @@ class PlaybackContent {
                 episodeId,
                 episodeIndex: episodeIndex,
               )?.url ??
-              (await adapter.resolvePlaybackMedia(episodeId)).url;
+              (await adapter.resolveLineMedia(episodeId)).url;
           return resolvedUrl.isEmpty ? null : resolvedUrl;
         }
 
