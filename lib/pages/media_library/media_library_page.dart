@@ -1,15 +1,18 @@
 import 'dart:io';
 
+import 'package:baka/app/navigation.dart';
 import 'package:baka/pages/media_library/storage_browser_page.dart';
 import 'package:baka/pages/media_library/storage_config_page.dart';
 import 'package:baka/storage/local_storage_provider.dart';
 import 'package:baka/storage/storage_config.dart';
 import 'package:baka/storage/storage_provider.dart';
 import 'package:baka/storage/webdav_storage_provider.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
+import 'package:baka/utils/toast_utils.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 /// 媒体库主页：展示所有存储源
@@ -21,228 +24,170 @@ class MediaLibraryPage extends StatefulWidget {
 }
 
 class _MediaLibraryPageState extends State<MediaLibraryPage> {
-  late final Future<void> _initFuture;
+  late Future<Box<dynamic>> _storage = openStorageConfigs();
 
-  @override
-  void initState() {
-    super.initState();
-    _initFuture = StorageConfigService.init();
-  }
-
-  StorageProvider _createProvider(StorageConfig config) {
-    switch (config.type) {
-      case StorageProviderType.local:
-        return LocalStorageProvider(rootPath: config.path, name: config.name);
-      case StorageProviderType.webdav:
-        return WebDavStorageProvider(
-          baseUrl: config.path,
-          username: config.username ?? '',
-          password: config.password ?? '',
-          rootPath: config.rootPath,
-          name: config.name,
-        );
-      case StorageProviderType.smb:
-        throw UnimplementedError('SMB 暂不支持');
-    }
-  }
-
-  Future<void> _openStorage(StorageConfig config) async {
-    try {
-      if (config.type == StorageProviderType.local &&
-          !await _ensureLocalVideoPermission()) {
-        _showLocalPermissionDeniedMessage();
-        return;
-      }
-
-      final provider = _createProvider(config);
-      if (!mounted) return;
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => StorageBrowserPage(
-            provider: provider,
-            initialPath: config.type == StorageProviderType.local
-                ? config.path
-                : config.rootPath,
-          ),
+  Future<bool> _allowLocalAccess() async {
+    if (!Platform.isAndroid) return true;
+    final sdk = (await DeviceInfoPlugin().androidInfo).version.sdkInt;
+    final permission = sdk >= 33 ? Permission.videos : Permission.storage;
+    if ((await permission.request()).isGranted) return true;
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('需要视频访问权限才能读取本地媒体文件'),
+          action: SnackBarAction(label: '去开启', onPressed: openAppSettings),
         ),
       );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('打开失败: $e')));
+    }
+    return false;
+  }
+
+  Future<void> _open(StorageConfig config) async {
+    try {
+      if (config.type == StorageProviderType.local &&
+          !await _allowLocalAccess()) {
+        return;
       }
+      if (!mounted) return;
+      final provider = switch (config.type) {
+        StorageProviderType.local => LocalStorageProvider(
+          rootPath: config.path,
+          displayName: config.name,
+        ),
+        StorageProviderType.webdav => WebDavStorageProvider(config),
+        StorageProviderType.smb => throw UnsupportedError('SMB 暂不支持'),
+      };
+      await NavigationService.push<void>(
+        context,
+        StorageBrowserPage(provider: provider),
+      );
+    } catch (error) {
+      if (mounted) showSnackBar('打开失败：$error', isError: true);
     }
   }
 
-  Future<void> _addLocalFolder() async {
-    if (!await _ensureLocalVideoPermission()) {
-      _showLocalPermissionDeniedMessage();
+  Future<void> _configure(
+    Box box,
+    StorageProviderType type, {
+    int? key,
+    StorageConfig? existing,
+  }) async {
+    try {
+      final StorageConfig? config;
+      if (type == StorageProviderType.local) {
+        if (!await _allowLocalAccess() || !mounted) return;
+        final path = await FilePicker.getDirectoryPath();
+        if (path == null) return;
+        final name = StoragePath.name(path);
+        config = StorageConfig(
+          name: name.isEmpty ? path : name,
+          type: type,
+          path: path,
+        );
+      } else {
+        config = await NavigationService.push<StorageConfig>(
+          context,
+          StorageConfigPage(existingConfig: existing),
+        );
+        if (config == null) return;
+      }
+      if (key == null) {
+        await box.add(config.toJson());
+      } else if (box.containsKey(key)) {
+        await box.put(key, config.toJson());
+      }
+    } catch (error) {
+      if (mounted) showSnackBar('保存存储源失败：$error', isError: true);
+    }
+  }
+
+  Future<void> _delete(Box box, int key, String name) async {
+    if (!await showAppConfirmDialog(
+      context,
+      title: '删除存储源',
+      content: '确定删除「$name」吗？',
+      confirmText: '删除',
+      isDestructive: true,
+    )) {
       return;
     }
-
-    final result = await FilePicker.getDirectoryPath();
-    if (result == null) return;
-
-    final config = StorageConfig(
-      id: 'local_${DateTime.now().millisecondsSinceEpoch}',
-      name: result.split(Platform.pathSeparator).last,
-      type: StorageProviderType.local,
-      path: result,
-    );
-    await StorageConfigService.save(config);
-  }
-
-  Future<bool> _ensureLocalVideoPermission() async {
-    if (!Platform.isAndroid) return true;
-
-    final sdkInt = await _androidSdkInt();
-    final permission = sdkInt >= 33 ? Permission.videos : Permission.storage;
-    var status = await permission.status;
-    if (status.isGranted) return true;
-
-    status = await permission.request();
-    return status.isGranted;
-  }
-
-  Future<int> _androidSdkInt() async {
     try {
-      final info = await DeviceInfoPlugin().androidInfo;
-      return info.version.sdkInt;
-    } catch (_) {
-      return 33;
-    }
-  }
-
-  void _showLocalPermissionDeniedMessage() {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Text('需要视频访问权限才能读取本地媒体文件'),
-        action: SnackBarAction(
-          label: '去开启',
-          onPressed: () => openAppSettings(),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _addWebDav() async {
-    final result = await Navigator.push<StorageConfig>(
-      context,
-      MaterialPageRoute(builder: (_) => const StorageConfigPage()),
-    );
-    if (result != null) {
-      await StorageConfigService.save(result);
-    }
-  }
-
-  Future<void> _editConfig(StorageConfig config) async {
-    final result = await Navigator.push<StorageConfig>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => StorageConfigPage(existingConfig: config),
-      ),
-    );
-    if (result != null) {
-      await StorageConfigService.save(result);
-    }
-  }
-
-  Future<void> _deleteConfig(StorageConfig config) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除存储源'),
-        content: Text('确定删除「${config.name}」吗？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('删除', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true) {
-      await StorageConfigService.delete(config.id);
+      await box.delete(key);
+    } catch (error) {
+      if (mounted) showSnackBar('删除失败：$error', isError: true);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('媒体库'),
-        actions: [
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.add_rounded),
-            tooltip: '添加存储源',
-            onSelected: (value) {
-              if (value == 'local') _addLocalFolder();
-              if (value == 'webdav') _addWebDav();
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'local', child: Text('本地文件夹')),
-              PopupMenuItem(value: 'webdav', child: Text('WebDAV 服务器')),
-            ],
-          ),
-        ],
-      ),
-      body: FutureBuilder<void>(
-        future: _initFuture,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
-            return AppSkeletonizer(
-              enabled: true,
-              child: ListView.builder(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                itemCount: 4,
-                itemBuilder: (context, index) => _StorageTile(
-                  config: const StorageConfig(
-                    id: 'dummy',
-                    name: '存储源名称占位符',
-                    type: StorageProviderType.local,
-                    path: '/',
-                  ),
-                  onTap: () {},
-                  onEdit: () {},
-                  onDelete: () {},
+  Widget build(BuildContext context) => FutureBuilder<Box>(
+    future: _storage,
+    builder: (context, snapshot) {
+      final box = snapshot.data;
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('媒体库'),
+          actions: [
+            PopupMenuButton<StorageProviderType>(
+              icon: const Icon(Icons.add_rounded),
+              tooltip: '添加存储源',
+              enabled: box != null,
+              onSelected: (type) => _configure(box!, type),
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: StorageProviderType.local,
+                  child: Text('本地文件夹'),
                 ),
+                PopupMenuItem(
+                  value: StorageProviderType.webdav,
+                  child: Text('WebDAV 服务器'),
+                ),
+              ],
+            ),
+          ],
+        ),
+        body: snapshot.hasError
+            ? Center(
+                child: TextButton(
+                  onPressed: () =>
+                      setState(() => _storage = openStorageConfigs()),
+                  child: Text('存储源读取失败，点击重试\n${snapshot.error}'),
+                ),
+              )
+            : box == null
+            ? const Center(child: CircularProgressIndicator())
+            : ValueListenableBuilder<Box>(
+                valueListenable: box.listenable(),
+                builder: (context, box, _) {
+                  if (box.isEmpty) return _buildEmptyState(Theme.of(context));
+                  return ListView.builder(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    itemCount: box.length,
+                    itemBuilder: (context, index) {
+                      final key = box.keyAt(index) as int;
+                      final config = StorageConfig.fromJson(
+                        box.get(key) as Map,
+                      );
+                      return _StorageTile(
+                        config: config,
+                        onTap: () => _open(config),
+                        onEdit: () => _configure(
+                          box,
+                          config.type,
+                          key: key,
+                          existing: config,
+                        ),
+                        onDelete: () => _delete(box, key, config.name),
+                      );
+                    },
+                  );
+                },
               ),
-            );
-          }
-          return ValueListenableBuilder<List<StorageConfig>>(
-            valueListenable: StorageConfigService.configsListenable,
-            builder: (context, configs, _) {
-              if (configs.isEmpty) return _buildEmptyState(theme);
-              return ListView.builder(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                itemCount: configs.length,
-                itemBuilder: (context, index) => _StorageTile(
-                  config: configs[index],
-                  onTap: () => _openStorage(configs[index]),
-                  onEdit: () => _editConfig(configs[index]),
-                  onDelete: () => _deleteConfig(configs[index]),
-                ),
-              );
-            },
-          );
-        },
-      ),
-    );
-  }
-
-
+      );
+    },
+  );
 
   Widget _buildEmptyState(ThemeData theme) {
     return Center(

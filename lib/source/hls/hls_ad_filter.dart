@@ -35,7 +35,7 @@ abstract final class HlsAdFilter {
     assert(concurrency > 0);
     SourceOperation.check();
     if (!playlist.canFilter) {
-      return const HlsAdFilterOutcome(detail: '加密、初始化段或字节范围清单保持原样');
+      return const HlsAdFilterOutcome(detail: '分片时长无效或含加密、初始化段、字节范围，保留原清单');
     }
     final segments = playlist.segments;
     final groups = playlist.groups;
@@ -70,8 +70,10 @@ abstract final class HlsAdFilter {
     final dominant = weights.entries
         .reduce((a, b) => b.value > a.value ? b : a)
         .key;
+    final format =
+        '${dominant.width}x${dominant.height}/L${dominant.levelIdc}/P${dominant.profileIdc}';
     if (weights.length == 1) {
-      return HlsAdFilterOutcome(detail: '全部已知分组为 $dominant，未发现异编码片段');
+      return HlsAdFilterOutcome(detail: '全部已知分组为 $format，未发现异编码片段');
     }
 
     final drop = Uint8List(segments.length);
@@ -143,7 +145,7 @@ abstract final class HlsAdFilter {
       removedSegments: removedSegments,
       removedSeconds: removedSeconds,
       detail:
-          '主体指纹 $dominant，删除 $removedSegments 个异编码分片，共 ${removedSeconds.toStringAsFixed(3)}s',
+          '主体指纹 $format，删除 $removedSegments 个异编码分片，共 ${removedSeconds.toStringAsFixed(3)}s',
     );
   }
 }

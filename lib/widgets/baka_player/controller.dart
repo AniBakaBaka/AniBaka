@@ -102,10 +102,6 @@ class PlaybackController {
 
   String? get currentMediaUri =>
       _player?.state.playlist.medias.firstOrNull?.uri;
-  List<SubtitleTrack> get subtitleTracks =>
-      _player?.state.tracks.subtitle ?? const <SubtitleTrack>[];
-  SubtitleTrack get currentSubtitleTrack =>
-      _player?.state.track.subtitle ?? SubtitleTrack.no();
   DanmakuController get danmakuController =>
       _danmakuController ??
       (throw StateError('Danmaku controller is not attached'));
@@ -757,17 +753,19 @@ class PlaybackController {
     _skipDuration = duration;
     final generation = ++_skipGeneration;
     // Apply personal edits immediately, even while the server is unavailable.
-    final local = skipService.mergeLocal(
-      context,
-      duration,
-      skipData.value.editableSegments.where((s) => s.origin != 'local'),
-      message: skipData.value.message,
-    );
-    skipData.value = local;
-    _skipSession.install(
-      local.segments,
-      timeline.value.position.inMilliseconds,
-    );
+    if (context.bound) {
+      final local = skipService.mergeLocal(
+        context,
+        duration,
+        skipData.value.editableSegments.where((s) => s.origin != 'local'),
+        message: skipData.value.message,
+      );
+      skipData.value = local;
+      _skipSession.install(
+        local.segments,
+        timeline.value.position.inMilliseconds,
+      );
+    }
     // Markers and manual ending actions also need data with auto-skip off.
     final data = await skipService.load(context, duration);
     if (_disposed || generation != _skipGeneration) return;
@@ -1090,8 +1088,10 @@ class PlaybackController {
         next = next.copyWith(videoRenderer: 'gpu');
       }
     }
+    // Native player operations can finish in a different order from UI edits.
+    final write = persist ? _persistPreferences(next) : null;
     if (previous == next) {
-      if (persist) await _persistPreferences(next);
+      await write;
       return;
     }
     preferences.value = next;
@@ -1135,17 +1135,20 @@ class PlaybackController {
         );
       }
     }
-    if (persist) await _persistPreferences(next);
+    await write;
     if (previous.filterHlsAds != next.filterHlsAds) {
       await onHlsAdFilterChanged?.call(next.filterHlsAds);
     }
   }
 
-  Future<void> _persistPreferences(PlaybackPreferences next) =>
-      _settingsWrites = _settingsWrites.then((_) async {
-        await PlaybackSettingsService.saveChanges(_persistedPreferences, next);
-        _persistedPreferences = next;
-      });
+  Future<void> _persistPreferences(PlaybackPreferences next) {
+    final write = _settingsWrites.then((_) async {
+      await PlaybackSettingsService.saveChanges(_persistedPreferences, next);
+      _persistedPreferences = next;
+    });
+    _settingsWrites = write.catchError((Object _) {});
+    return write;
+  }
 
   /// 清单处理属于播放页面；切换去广告时由页面重新准备当前媒体。
   Future<void> Function(bool enabled)? onHlsAdFilterChanged;
@@ -1196,10 +1199,6 @@ class PlaybackController {
   Future<void> toggleSubtitle() => updatePreferences(
     preferences.value.copyWith(showSubtitle: !preferences.value.showSubtitle),
   );
-
-  Future<void> setSubtitleTrack(SubtitleTrack track) async {
-    await _player?.setSubtitleTrack(track);
-  }
 
   Future<PlaybackTechnicalInfo> loadTechnicalInfo() async {
     final player = _player;
@@ -1279,7 +1278,7 @@ class PlaybackController {
     final wasPlaying = player.state.playing;
     final position = player.state.position;
     final media = player.state.playlist.medias.firstOrNull;
-    final subtitleTrack = currentSubtitleTrack;
+    final subtitleTrack = player.state.track.subtitle;
     final audioTrack = player.state.track.audio;
     final volume = player.state.volume;
     final rate = core.value.playbackRate;

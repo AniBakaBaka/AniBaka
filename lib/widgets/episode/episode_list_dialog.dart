@@ -1,13 +1,12 @@
-import 'package:baka/core/app_logger.dart';
+import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:baka/api/anibaka_api.dart';
-import 'package:baka/models/download_task.dart';
-import 'package:baka/models/bgm.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/utils/json_values.dart';
-import 'package:baka/api/bgm.dart';
+import 'package:baka/services/playback/playback_content.dart';
 import 'package:baka/services/download/download_manager.dart';
 import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/models/playback_episode.dart';
@@ -19,34 +18,17 @@ const _kSidebarWidth = 300.0;
 /// 选集/缓存选择面板：全屏播放时为右侧栏，否则为底部弹层。
 Future<int?> showEpisodeListDialog({
   required BuildContext context,
-  required List<PlaybackEpisode> videoList,
-  required int currentIndex,
-  required bool Function(int) isWatched,
+  required PlaybackContent content,
   bool isFullScreen = false,
-  Map<String, dynamic>? postDetail,
-  Future<String?> Function(int episodeIndex)? urlResolver,
   bool startInDownloadMode = false,
-  int? currentLineIndex,
-  int? bgmSubjectId,
-  List<Map<String, dynamic>> bgmEpisodes = const [],
-  String? coverUrl,
-  List<String>? sourceNames,
   ValueChanged<int>? onLineChanged,
   Future<bool> Function(int episodeIndex, bool watched)? onSetEpisodeWatched,
 }) {
-  final panel = EpisodeListDialog(
-    videoList: videoList,
-    currentIndex: currentIndex,
-    isWatched: isWatched,
+  final panel = _EpisodeListDialog(
+    content: content,
+    request: content.request.copyWith(),
     isFullScreen: isFullScreen,
-    postDetail: postDetail,
-    urlResolver: urlResolver,
     startInDownloadMode: startInDownloadMode,
-    currentLineIndex: currentLineIndex,
-    bgmSubjectId: bgmSubjectId,
-    bgmEpisodes: bgmEpisodes,
-    coverUrl: coverUrl,
-    sourceNames: sourceNames,
     onLineChanged: onLineChanged,
     onSetEpisodeWatched: onSetEpisodeWatched,
   );
@@ -81,51 +63,28 @@ Future<int?> showEpisodeListDialog({
   );
 }
 
-class EpisodeListDialog extends StatefulWidget {
-  final List<PlaybackEpisode> videoList;
-  final int currentIndex;
-  final bool Function(int) isWatched;
-  final bool isFullScreen;
-  final Map<String, dynamic>? postDetail;
-  final Future<String?> Function(int episodeIndex)? urlResolver;
-  final bool startInDownloadMode;
-  final int? currentLineIndex;
-  final int? bgmSubjectId;
-  final List<Map<String, dynamic>> bgmEpisodes;
-
-  /// 没有剧照时的封面图。
-  final String? coverUrl;
-  final List<String>? sourceNames;
-  final ValueChanged<int>? onLineChanged;
-
-  final Future<bool> Function(int episodeIndex, bool watched)?
-  onSetEpisodeWatched;
-
-  bool get canDownload => postDetail != null && urlResolver != null;
-
-  const EpisodeListDialog({
-    required this.videoList,
-    required this.currentIndex,
-    required this.isWatched,
+class _EpisodeListDialog extends StatefulWidget {
+  const _EpisodeListDialog({
+    required this.content,
+    required this.request,
     required this.isFullScreen,
-    super.key,
-    this.postDetail,
-    this.urlResolver,
-    this.startInDownloadMode = false,
-    this.currentLineIndex,
-    this.bgmSubjectId,
-    this.bgmEpisodes = const [],
-    this.coverUrl,
-    this.sourceNames,
+    required this.startInDownloadMode,
     this.onLineChanged,
     this.onSetEpisodeWatched,
   });
 
+  final PlaybackContent content;
+  final PlaybackRequest request;
+  final bool isFullScreen;
+  final bool startInDownloadMode;
+  final ValueChanged<int>? onLineChanged;
+  final Future<bool> Function(int, bool)? onSetEpisodeWatched;
+
   @override
-  State<EpisodeListDialog> createState() => _EpisodeListDialogState();
+  State<_EpisodeListDialog> createState() => _EpisodeListDialogState();
 }
 
-class _EpisodeListDialogState extends State<EpisodeListDialog> {
+class _EpisodeListDialogState extends State<_EpisodeListDialog> {
   final _searchController = TextEditingController();
   String _searchQuery = '';
   bool _sortAscending = true;
@@ -133,17 +92,15 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
   final Set<int> _selected = {};
 
   Set<int>? _queuedIndexes;
-  late final EpisodeNumbering _numbering = EpisodeNumbering(
-    widget.videoList.map((episode) => episode.title),
-  );
+  late final _numbering = EpisodeNumbering.forEpisodes(widget.request.episodes);
 
   final Set<int> _marking = {};
-  late final String _taskIdPrefix;
   List<int>? _visibleIndexes;
+  int get _currentIndex => widget.request.episodeIndex ?? 0;
   late final List<int> _lineIndexes =
-      widget.currentIndex < 0 || widget.currentIndex >= widget.videoList.length
+      _currentIndex < 0 || _currentIndex >= widget.request.episodes.length
       ? const []
-      : widget.videoList[widget.currentIndex].availableLineIndexes.toList(
+      : widget.request.episodes[_currentIndex].availableLineIndexes.toList(
           growable: false,
         );
 
@@ -151,14 +108,8 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
   void initState() {
     super.initState();
     _searchController.addListener(_onSearchChanged);
-    _downloadMode = widget.startInDownloadMode && widget.canDownload;
-    if (widget.canDownload) {
-      final detail = widget.postDetail!;
-      final source = detail['source'] as String? ?? '';
-      final id = detail['id'];
-      _taskIdPrefix = source.isNotEmpty ? '${source}_${id}_' : '${id}_';
-      if (_downloadMode) _loadQueuedEpisodes();
-    }
+    _downloadMode = widget.startInDownloadMode;
+    if (_downloadMode) _loadQueuedEpisodes();
   }
 
   @override
@@ -167,20 +118,18 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
     super.dispose();
   }
 
-  String _taskId(int index) => '$_taskIdPrefix${index + 1}';
-
   Future<void> _loadQueuedEpisodes() async {
     await downloads.init();
     if (!mounted || !_downloadMode) return;
+    final prefix = widget.request.downloadTaskPrefix;
     setState(() {
       _queuedIndexes = {
         for (final task in downloads.tasks)
-          if (task.id.startsWith(_taskIdPrefix))
-            if (task.episodeIndex case final episode?)
-              if (episode > 0 &&
-                  episode <= widget.videoList.length &&
-                  task.id == _taskId(episode - 1))
-                episode - 1,
+          if (task.episodeIndex case final episode?)
+            if (episode > 0 &&
+                episode <= widget.request.episodes.length &&
+                task.id == '$prefix$episode')
+              episode - 1,
       };
     });
   }
@@ -194,7 +143,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
         _visibleIndexes = normalized.isEmpty
             ? null
             : PlaybackEpisodeCatalog.filterIndexes(
-                widget.videoList,
+                widget.request.episodes,
                 searchQuery: normalized,
                 ascending: true,
               );
@@ -205,13 +154,14 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
 
   bool get _isAllSelected =>
       _selected.isNotEmpty &&
-      _selected.length == widget.videoList.length - _queuedIndexes!.length;
+      _selected.length ==
+          widget.request.episodes.length - _queuedIndexes!.length;
 
   bool get _canSwitchLine =>
       !_downloadMode && widget.onLineChanged != null && _lineIndexes.length > 1;
 
   String _lineName(int lineIndex) {
-    final names = widget.sourceNames;
+    final names = widget.request.sourceNames;
     if (names != null && lineIndex > 0 && lineIndex <= names.length) {
       final name = names[lineIndex - 1].trim();
       if (name.isNotEmpty) return name;
@@ -235,7 +185,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
         _selected.clear();
       } else {
         _selected.clear();
-        for (var i = 0; i < widget.videoList.length; i++) {
+        for (var i = 0; i < widget.request.episodes.length; i++) {
           if (!_queuedIndexes!.contains(i)) _selected.add(i);
         }
       }
@@ -243,7 +193,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
   }
 
   void _selectLine(int lineIndex) {
-    if (lineIndex == (widget.currentLineIndex ?? 1)) return;
+    if (lineIndex == (widget.request.lineIndex ?? 1)) return;
     HapticFeedback.selectionClick();
     widget.onLineChanged?.call(lineIndex);
     Navigator.pop(context);
@@ -251,57 +201,27 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
 
   void _submitDownload() {
     if (_selected.isEmpty) return;
-    final indices = [
-      for (var index = 0; index < widget.videoList.length; index++)
-        if (_selected.contains(index)) index,
-    ];
+    final indices = _isAllSelected
+        ? [
+            for (var i = 0; i < widget.request.episodes.length; i++)
+              if (!_queuedIndexes!.contains(i)) i,
+          ]
+        : (_selected.toList()..sort());
     HapticFeedback.mediumImpact();
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text('开始在后台解析 ${indices.length} 集')));
+    final content = widget.content;
+    unawaited(
+      downloads.enqueueEpisodes(
+        widget.request,
+        indices,
+        sources: content.sources,
+        bgmInfo: content.ensureBgmInfo(),
+        cover: content.coverImageUrl,
+      ),
+    );
     Navigator.pop(context);
-    _resolveAndEnqueue(indices).ignore();
-  }
-
-  Future<void> _resolveAndEnqueue(List<int> indices) async {
-    final service = downloads;
-    final detail = widget.postDetail!;
-    final bgmId = (await resolveBgmFromData(detail)).subjectId;
-
-    final sourceName = detail['sourceDisplayName'] as String? ?? '';
-    final title = detail['title'] as String? ?? '';
-    final thumbnail = resolveCoverImage(detail);
-    final filenamePrefix = sourceName.isNotEmpty
-        ? '${title}_[$sourceName]_'
-        : '${title}_';
-    final subtitlePrefix = sourceName.isNotEmpty ? '$sourceName · ' : '';
-
-    final tasks = <DownloadTask>[];
-    for (final index in indices) {
-      try {
-        final resolvedUrl = await widget.urlResolver!(index);
-        if (resolvedUrl == null || resolvedUrl.isEmpty) continue;
-        final episodeTitle = widget.videoList[index].title;
-        final kind = DownloadTask.inferKind(resolvedUrl);
-        final extension = kind == DownloadTaskKind.hls ? 'm3u8' : 'mp4';
-        tasks.add(
-          DownloadTask(
-            id: _taskId(index),
-            url: resolvedUrl,
-            filename: '$filenamePrefix${episodeTitle}_${index + 1}.$extension',
-            title: title,
-            subtitle: '$subtitlePrefix$episodeTitle',
-            thumbnail: thumbnail,
-            bgmId: bgmId,
-            episodeIndex: index + 1,
-            kind: kind,
-          ),
-        );
-      } catch (error) {
-        Log.w('Download', 'resolve download episode ${index + 1}: $error');
-      }
-    }
-    service.addTasks(tasks);
   }
 
   @override
@@ -343,11 +263,12 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
   int _episodeNumber(int index) => _numbering.numberAt(index) ?? index + 1;
 
   Future<void> _toggleWatched(int index) async {
+    if (!identical(widget.request.episodes, widget.content.videoList)) return;
     final setter = widget.onSetEpisodeWatched;
     if (setter == null || !_marking.add(index)) return;
     HapticFeedback.selectionClick();
     try {
-      await setter(index, !widget.isWatched(index));
+      await setter(index, !widget.content.isEpisodeWatched(index));
     } finally {
       _marking.remove(index);
       if (mounted) setState(() {});
@@ -356,9 +277,9 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
 
   Widget _buildBody(Color? textColor) {
     final showSearch =
-        widget.videoList.length > _kSearchThreshold && !_downloadMode;
+        widget.request.episodes.length > _kSearchThreshold && !_downloadMode;
     final visible = _downloadMode ? null : _visibleIndexes;
-    final count = visible?.length ?? widget.videoList.length;
+    final count = visible?.length ?? widget.request.episodes.length;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -435,7 +356,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
         ),
         const SizedBox(width: 8),
         Text(
-          '${_episodeNumber(widget.currentIndex)} / ${widget.videoList.length}',
+          '${_episodeNumber(_currentIndex)} / ${widget.request.episodes.length}',
           style: TextStyle(fontSize: 12, color: muted),
         ),
         const Spacer(),
@@ -458,15 +379,14 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
               color: textColor,
             ),
           ),
-        if (widget.canDownload)
-          IconButton(
-            onPressed: _toggleDownloadMode,
-            icon: Icon(
-              _downloadMode ? Icons.close_rounded : Icons.download_rounded,
-              size: 20,
-              color: textColor,
-            ),
+        IconButton(
+          onPressed: _toggleDownloadMode,
+          icon: Icon(
+            _downloadMode ? Icons.close_rounded : Icons.download_rounded,
+            size: 20,
+            color: textColor,
           ),
+        ),
         if (!_downloadMode)
           IconButton(
             onPressed: () => Navigator.pop(context),
@@ -480,7 +400,7 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
     final theme = Theme.of(context);
     final base = textColor ?? theme.colorScheme.onSurface;
     final primary = theme.colorScheme.primary;
-    final current = widget.currentLineIndex ?? 1;
+    final current = widget.request.lineIndex ?? 1;
 
     return SizedBox(
       height: 32,
@@ -567,20 +487,20 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
 
   Widget _buildCardItem(int index, Color? textColor) {
     final theme = Theme.of(context);
-    final bgmId = widget.bgmSubjectId;
+    final bgmId = widget.content.bgmInfo.subjectId;
     final number = _numbering.numberAt(index);
-    final detail = findBgmEpisode(widget.bgmEpisodes, number);
+    final detail = findBgmEpisode(widget.content.bgmEpisodes, number);
     final name = trimmed(detail?['name_cn']) ?? trimmed(detail?['name']);
     return _EpisodeCard(
       title: number != null && name != null
           ? '${number.toString().padLeft(2, '0')}  $name'
-          : trimmed(widget.videoList[index].title) ?? '未命名分集',
-      selected: index == widget.currentIndex,
-      watched: widget.isWatched(index),
+          : trimmed(widget.request.episodes[index].title) ?? '未命名分集',
+      selected: index == _currentIndex,
+      watched: widget.content.isEpisodeWatched(index),
       still: bgmId != null && bgmId > 0 && number != null
           ? AniBakaApi.getEpisodeStills(bgmId: bgmId, episode: number)
           : null,
-      cover: widget.coverUrl,
+      cover: widget.content.coverImageUrl,
       base: textColor ?? theme.colorScheme.onSurface,
       accent: theme.colorScheme.primary,
       onTap: () => Navigator.pop(context, index),
@@ -591,13 +511,14 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
   }
 
   Widget _buildItem(int index, Color? textColor) {
-    final rawTitle = widget.videoList[index].title;
+    final rawTitle = widget.request.episodes[index].title;
 
     if (_downloadMode) {
       final selected = _selected.contains(index);
       return EpisodeItem(
         index: index,
         rawTitle: rawTitle,
+        number: _numbering.numberAt(index),
         isDownloadMode: true,
         isQueued: _queuedIndexes?.contains(index) ?? false,
         isDownloadSelected: selected,
@@ -620,9 +541,9 @@ class _EpisodeListDialogState extends State<EpisodeListDialog> {
     return EpisodeItem(
       index: index,
       rawTitle: rawTitle,
-      isSelected: index == widget.currentIndex,
+      isSelected: index == _currentIndex,
       number: _numbering.numberAt(index),
-      isWatched: widget.isWatched(index),
+      isWatched: widget.content.isEpisodeWatched(index),
       textColor: textColor,
       onTap: () => Navigator.pop(context, index),
       onLongPress: widget.onSetEpisodeWatched == null

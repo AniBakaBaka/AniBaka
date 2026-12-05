@@ -29,9 +29,15 @@ class TvSettingsPanel extends StatefulWidget {
 }
 
 class _TvSettingsPanelState extends State<TvSettingsPanel> {
-  static final _fontOptions = AppFonts.fontOptions.entries.toList(
-    growable: false,
-  );
+  final _hwdecOptions = PlaybackSettingsService
+      .hwdecModeLabelsForPlatform
+      .entries
+      .toList(growable: false);
+  final _rendererOptions = PlaybackSettingsService
+      .videoRendererLabelsForPlatform
+      .entries
+      .toList(growable: false);
+  final _fontOptions = AppFonts.fontOptions.entries.toList(growable: false);
 
   PlaybackController get _ctrl => widget.controller;
   DanmakuController get _danmaku => widget.danmakuController;
@@ -44,7 +50,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.danmakuController != _danmaku) {
       if (_optionChanged) {
-        DanmakuController.saveSettings(oldWidget.danmakuController);
+        oldWidget.danmakuController.saveOption();
       }
       _optionChanged = false;
       _options.value = _danmaku.option;
@@ -53,7 +59,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
 
   @override
   void dispose() {
-    if (_optionChanged) DanmakuController.saveSettings(_danmaku);
+    if (_optionChanged) _danmaku.saveOption();
     _options.dispose();
     super.dispose();
   }
@@ -336,76 +342,29 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
 
                   ValueListenableBuilder<PlaybackPreferences>(
                     valueListenable: _ctrl.preferences,
-                    builder: (context, preferences, _) {
-                      final hwdecOptions =
-                          PlaybackSettingsService.hwdecModeOptionsForPlatform;
-                      final hwdecIndex = hwdecOptions
-                          .indexOf(preferences.hwdecMode)
-                          .clamp(0, hwdecOptions.length - 1);
-                      return _TvSliderItem(
-                        icon: Icons.memory_rounded,
-                        title: '硬件解码',
-                        value: hwdecIndex.toDouble(),
-                        min: 0,
-                        max: (hwdecOptions.length - 1).toDouble(),
-                        step: 1,
-                        displayValue:
-                            preferences.videoRenderer == 'mediacodec_embed'
-                            ? 'mediacodec_embed'
-                            : (PlaybackSettingsService
-                                      .hwdecModeLabels[preferences.hwdecMode] ??
-                                  preferences.hwdecMode),
-                        onChanged: (v) {
-                          final index = v.toInt();
-                          if (index >= 0 && index < hwdecOptions.length) {
-                            _ctrl.updatePreferences(
-                              preferences.copyWith(
-                                hwdecMode: hwdecOptions[index],
-                              ),
-                            );
-                          }
-                        },
-                      );
-                    },
+                    builder: (context, p, _) => _TvSelectItem(
+                      icon: Icons.memory_rounded,
+                      title: '硬件解码',
+                      value: p.hwdecMode,
+                      options: _hwdecOptions,
+                      displayValue: p.videoRenderer == 'mediacodec_embed'
+                          ? 'mediacodec_embed'
+                          : null,
+                      onChanged: (mode) =>
+                          _ctrl.updatePreferences(p.copyWith(hwdecMode: mode)),
+                    ),
                   ),
                   const SizedBox(height: 8),
-
                   ValueListenableBuilder<PlaybackPreferences>(
                     valueListenable: _ctrl.preferences,
-                    builder: (context, preferences, _) => _TvSliderItem(
+                    builder: (context, p, _) => _TvSelectItem(
                       icon: Icons.monitor_rounded,
                       title: '视频渲染器',
-                      value: PlaybackSettingsService
-                          .videoRendererOptionsForPlatform
-                          .indexOf(preferences.videoRenderer)
-                          .toDouble(),
-                      min: 0,
-                      max:
-                          (PlaybackSettingsService
-                                      .videoRendererOptionsForPlatform
-                                      .length -
-                                  1)
-                              .toDouble(),
-                      step: 1,
-                      displayValue:
-                          PlaybackSettingsService
-                              .videoRendererLabels[preferences.videoRenderer] ??
-                          preferences.videoRenderer,
-                      onChanged: (value) {
-                        final index = value.toInt();
-                        if (index >= 0 &&
-                            index <
-                                PlaybackSettingsService
-                                    .videoRendererOptionsForPlatform
-                                    .length) {
-                          _ctrl.updatePreferences(
-                            preferences.copyWith(
-                              videoRenderer: PlaybackSettingsService
-                                  .videoRendererOptionsForPlatform[index],
-                            ),
-                          );
-                        }
-                      },
+                      value: p.videoRenderer,
+                      options: _rendererOptions,
+                      onChanged: (renderer) => _ctrl.updatePreferences(
+                        p.copyWith(videoRenderer: renderer),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -556,6 +515,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
 }
 
 class _TvSelectItem extends StatelessWidget {
+  final String? displayValue;
   final IconData icon;
   final String title;
   final String value;
@@ -568,6 +528,7 @@ class _TvSelectItem extends StatelessWidget {
     required this.value,
     required this.options,
     required this.onChanged,
+    this.displayValue,
   });
 
   @override
@@ -628,7 +589,7 @@ class _TvSelectItem extends StatelessWidget {
             SizedBox(
               width: 104,
               child: Text(
-                options[selectedIndex].value,
+                displayValue ?? options[selectedIndex].value,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,

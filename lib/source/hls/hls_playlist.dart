@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 /// Source offsets keep filtering and proxy rendering on the same playlist.
@@ -6,16 +7,16 @@ class HlsPlaylist {
     if (!body.startsWith('#EXTM3U')) {
       throw const FormatException('invalid HLS manifest');
     }
+    isMaster = masterTag.hasMatch(body);
+    if (isMaster) {
+      if (!_renditionTag.hasMatch(body)) variant = highestVariant(body, uri);
+      return;
+    }
     int? blockStart;
     var duration = 0.0;
     var discontinuity = false;
     var groupFirst = 0;
     var groupSeconds = 0.0;
-    String? attributes;
-    String? variantPath;
-    var bandwidth = -1;
-    String? resolution;
-    var alternativeRenditions = false;
 
     for (var start = 0; start < body.length;) {
       final newline = body.indexOf('\n', start);
@@ -26,17 +27,13 @@ class HlsPlaylist {
           ? contentEnd - 1
           : contentEnd;
       final line = body.substring(start, lineEnd).trim();
-      if (line.startsWith('#EXT-X-STREAM-INF:')) {
-        isMaster = true;
-        attributes = line.substring(18);
-      } else if (line.startsWith('#EXT-X-MEDIA:')) {
-        alternativeRenditions = true;
-      } else if (line == '#EXT-X-ENDLIST') {
+      if (line == '#EXT-X-ENDLIST') {
         isVod = true;
       } else if (line.startsWith('#EXTINF:')) {
         blockStart ??= start;
         final comma = line.indexOf(',', 8);
-        duration = double.parse(line.substring(8, comma < 0 ? null : comma));
+        duration =
+            double.tryParse(line.substring(8, comma < 0 ? null : comma)) ?? 0;
       } else if (line == '#EXT-X-DISCONTINUITY') {
         blockStart ??= start;
         discontinuity = true;
@@ -50,38 +47,29 @@ class HlsPlaylist {
           line.startsWith('#EXT-X-BITRATE:')) {
         blockStart ??= start;
       } else if (line.isNotEmpty && !line.startsWith('#')) {
-        if (attributes != null) {
-          final value = int.parse(_bandwidth.firstMatch(attributes)!.group(1)!);
-          if (value > bandwidth) {
-            bandwidth = value;
-            resolution = _resolution.firstMatch(attributes)?.group(1);
-            variantPath = line;
-          }
-          attributes = null;
-        } else if (!isMaster) {
-          if (discontinuity && segments.length > groupFirst) {
-            groups.add((
-              first: groupFirst,
-              end: segments.length,
-              seconds: groupSeconds,
-            ));
-            groupFirst = segments.length;
-            groupSeconds = 0;
-          }
-          segments.add((
-            start: blockStart ?? start,
-            end: end,
-            uriStart: start,
-            uriEnd: lineEnd,
-            duration: duration,
-            discontinuity: discontinuity,
+        if (!duration.isFinite || duration <= 0) canFilter = false;
+        if (discontinuity && segments.length > groupFirst) {
+          groups.add((
+            first: groupFirst,
+            end: segments.length,
+            seconds: groupSeconds,
           ));
-          groupSeconds += duration;
-          totalSeconds += duration;
-          blockStart = null;
-          duration = 0;
-          discontinuity = false;
+          groupFirst = segments.length;
+          groupSeconds = 0;
         }
+        segments.add((
+          start: blockStart ?? start,
+          end: end,
+          uriStart: start,
+          uriEnd: lineEnd,
+          duration: duration,
+          discontinuity: discontinuity,
+        ));
+        groupSeconds += duration;
+        totalSeconds += duration;
+        blockStart = null;
+        duration = 0;
+        discontinuity = false;
       }
       start = end;
     }
@@ -92,15 +80,45 @@ class HlsPlaylist {
         seconds: groupSeconds,
       ));
     }
-    if (!alternativeRenditions && variantPath != null) {
-      variant = (
-        uri: uri.resolve(variantPath),
-        bandwidth: bandwidth,
-        resolution: resolution,
-      );
-    }
   }
 
+  static ({Uri uri, int bandwidth, String? resolution})? highestVariant(
+    String body,
+    Uri uri,
+  ) {
+    String? attributes, selected, resolution;
+    var bandwidth = -1;
+    for (final raw in LineSplitter.split(body)) {
+      final line = raw.trim();
+      if (line.startsWith('#EXT-X-STREAM-INF:')) {
+        attributes = line.substring(18);
+      } else if (attributes != null &&
+          line.isNotEmpty &&
+          !line.startsWith('#')) {
+        final rawBandwidth = _bandwidth.firstMatch(attributes)?.group(1);
+        final value = rawBandwidth == null ? null : int.tryParse(rawBandwidth);
+        if (value != null && value > bandwidth) {
+          selected = line;
+          bandwidth = value;
+          resolution = _resolution.firstMatch(attributes)?.group(1);
+        }
+        attributes = null;
+      }
+    }
+    return selected == null
+        ? null
+        : (
+            uri: uri.resolve(selected),
+            bandwidth: bandwidth,
+            resolution: resolution,
+          );
+  }
+
+  static final masterTag = RegExp(
+    r'^[ \t]*#EXT-X-STREAM-INF:',
+    multiLine: true,
+  );
+  static final _renditionTag = RegExp(r'^[ \t]*#EXT-X-MEDIA:', multiLine: true);
   static final _bandwidth = RegExp(r'(?:^|,)BANDWIDTH=(\d+)(?=,|$)');
   static final _resolution = RegExp(
     r'(?:^|,)RESOLUTION=([0-9]+x[0-9]+)(?=,|$)',
@@ -155,22 +173,23 @@ class HlsPlaylist {
     var boundary = false;
     for (var i = 0; i < segments.length; i++) {
       final segment = segments[i];
-      writeTags(cursor, segment.start);
-      boundary |= segment.discontinuity;
-      if (removed?[i] != 1) {
-        if (boundary && !segment.discontinuity) {
-          output.write('#EXT-X-DISCONTINUITY\n');
-        }
-        writeTags(segment.start, segment.uriStart);
-        output.write(
-          rewrite == null
-              ? body.substring(segment.uriStart, segment.uriEnd)
-              : rewrite(segmentUri(i), true),
-        );
-        output.write(body.substring(segment.uriEnd, segment.end));
-        boundary = false;
+      if (removed?[i] == 1) {
+        writeTags(cursor, segment.start);
+        cursor = segment.end;
+        boundary |= segment.discontinuity;
+        continue;
       }
-      cursor = segment.end;
+      if (boundary && !segment.discontinuity) {
+        writeTags(cursor, segment.start);
+        cursor = segment.start;
+        output.write('#EXT-X-DISCONTINUITY\n');
+      }
+      boundary = false;
+      if (rewrite != null) {
+        writeTags(cursor, segment.uriStart);
+        output.write(rewrite(segmentUri(i), true));
+        cursor = segment.uriEnd;
+      }
     }
     writeTags(cursor, body.length);
     return output.toString();

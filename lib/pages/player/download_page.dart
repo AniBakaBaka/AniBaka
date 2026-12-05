@@ -40,9 +40,14 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
         actions: [
           PopupMenuButton<String>(
             onSelected: (val) {
-              if (val == 'pause_all') _service.pauseAll();
-              if (val == 'resume_all') _service.resumeAll();
-              if (val == 'clear_completed') _service.clearCompleted();
+              if (val == 'pause_all') _service.pause();
+              if (val == 'resume_all') _service.resume();
+              if (val == 'clear_completed') {
+                _service.deleteWhere(
+                  (task) => task.status == DownloadStatus.completed,
+                  deleteFiles: false,
+                );
+              }
             },
             itemBuilder: (context) => const [
               PopupMenuItem(value: 'pause_all', child: Text('全部暂停')),
@@ -97,7 +102,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
         });
         final group = completed[index];
         group.count++;
-        group.bytes += task.totalBytes;
+        group.bytes += task.progress.value.total;
       }
     }
     return CustomScrollView(
@@ -200,10 +205,10 @@ class _TaskCard extends StatelessWidget {
     final service = downloads;
     switch (task.status) {
       case DownloadStatus.downloading:
+      case DownloadStatus.waiting:
         service.pause(task);
       case DownloadStatus.paused:
       case DownloadStatus.failed:
-      case DownloadStatus.waiting:
         service.resume(task);
       case DownloadStatus.completed:
         if (task.filePath != null) {
@@ -227,7 +232,7 @@ class _TaskCard extends StatelessWidget {
 
   (String, IconData) _statusInfo(DownloadStatus status) {
     return switch (status) {
-      DownloadStatus.waiting => ('等待中', Icons.schedule_rounded),
+      DownloadStatus.waiting => ('等待中', Icons.pause_rounded),
       DownloadStatus.downloading => ('下载中', Icons.pause_rounded),
       DownloadStatus.paused => ('已暂停', Icons.play_arrow_rounded),
       DownloadStatus.completed => ('已完成', Icons.play_arrow_rounded),
@@ -251,7 +256,8 @@ class _TaskCard extends StatelessWidget {
     return Dismissible(
       key: ValueKey('dismiss_${task.id}'),
       direction: DismissDirection.endToStart,
-      onDismissed: (_) => downloads.delete(task),
+      onDismissed: (_) =>
+          downloads.deleteWhere((item) => identical(item, task)),
       background: _dismissBackground(theme),
       child: ValueListenableBuilder<DownloadStatus>(
         valueListenable: task.statusNotifier,
@@ -298,36 +304,48 @@ class _TaskCard extends StatelessWidget {
                           if (status == DownloadStatus.completed) ...[
                             const SizedBox(height: 4),
                             Text(
-                              formatBytes(task.totalBytes),
+                              formatBytes(task.progress.value.total),
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
                             ),
                           ] else ...[
                             const SizedBox(height: 8),
-                            ValueListenableBuilder<double>(
-                              valueListenable: task.progressNotifier,
-                              builder: (context, progress, _) => ClipRRect(
-                                borderRadius: BorderRadius.circular(2),
-                                child: LinearProgressIndicator(
-                                  value: progress.clamp(0.0, 1.0),
-                                  minHeight: 3,
-                                  backgroundColor: theme.colorScheme.onSurface
-                                      .withValues(alpha: 0.08),
-                                  color: statusColor,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            ValueListenableBuilder<int>(
-                              valueListenable: task.downloadedBytesNotifier,
-                              builder: (context, bytes, _) => Text(
-                                task.totalBytes > 0
-                                    ? '$statusText · ${formatBytes(bytes)} / ${formatBytes(task.totalBytes)}'
-                                    : '$statusText · ${(task.progress * 100).toStringAsFixed(0)}%',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: statusColor,
-                                ),
+                            ValueListenableBuilder<DownloadProgress>(
+                              valueListenable: task.progress,
+                              builder: (context, progress, _) => Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(2),
+                                    child: LinearProgressIndicator(
+                                      value:
+                                          task.kind == DownloadTaskKind.file &&
+                                              progress.total == 0 &&
+                                              status ==
+                                                  DownloadStatus.downloading
+                                          ? null
+                                          : progress.fraction,
+                                      minHeight: 3,
+                                      backgroundColor: theme
+                                          .colorScheme
+                                          .onSurface
+                                          .withValues(alpha: 0.08),
+                                      color: statusColor,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    progress.total > 0
+                                        ? '$statusText · ${formatBytes(progress.bytes)} / ${formatBytes(progress.total)}'
+                                        : task.kind == DownloadTaskKind.file
+                                        ? '$statusText · ${formatBytes(progress.bytes)}'
+                                        : '$statusText · ${(progress.fraction * 100).toStringAsFixed(0)}%',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: statusColor,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
@@ -485,7 +503,9 @@ class _AnimeGroupPageState extends State<_AnimeGroupPage> {
   void _readTasks() {
     _tasks = [
       for (final task in _service.tasks.reversed)
-        if (task.title == widget.title) task,
+        if (task.status == DownloadStatus.completed &&
+            task.title == widget.title)
+          task,
     ];
   }
 

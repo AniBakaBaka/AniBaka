@@ -42,35 +42,17 @@ class PlaybackSettingsService {
 
   static const hwdecModeLabels = {'auto': '自动', ..._tvHwdecModeLabels};
 
-  static const videoRendererLabels = {
-    'gpu': 'gpu',
-    'gpu-next': 'gpu-next',
-    'mediacodec_embed': 'mediacodec_embed',
-  };
-
   static const doubleTapActionLabels = <String, String>{
     'seek': '快进快退',
     'play_pause': '播放暂停',
   };
 
-  static final _hwdecModes = hwdecModeLabels.keys.toList(growable: false);
-  static final _tvHwdecModes = _tvHwdecModeLabels.keys.toList(growable: false);
-
-  static List<String> get hwdecModeOptionsForPlatform =>
-      Instances.isTV ? _tvHwdecModes : _hwdecModes;
-
   static Map<String, String> get hwdecModeLabelsForPlatform =>
       Instances.isTV ? _tvHwdecModeLabels : hwdecModeLabels;
 
-  static final videoRendererLabelsForPlatform = {
-    for (final entry in videoRendererLabels.entries)
-      if (entry.key != (Platform.isAndroid ? 'gpu-next' : 'mediacodec_embed'))
-        entry.key: entry.value,
-  };
-
-  static final videoRendererOptionsForPlatform = videoRendererLabelsForPlatform
-      .keys
-      .toList(growable: false);
+  static final videoRendererLabelsForPlatform = Platform.isAndroid
+      ? const {'gpu': 'gpu', 'mediacodec_embed': 'mediacodec_embed'}
+      : const {'gpu': 'gpu', 'gpu-next': 'gpu-next'};
 
   static const _defaults = PlaybackPreferences();
   static const playbackSpeedOptions = <double>[
@@ -99,7 +81,7 @@ class PlaybackSettingsService {
     final isAndroid = android ?? Platform.isAndroid;
     return switch (renderer) {
       'quality' || 'gpu-next' => isAndroid ? 'gpu' : 'gpu-next',
-      'mediacodec_embed' => 'mediacodec_embed',
+      'mediacodec_embed' when isAndroid => 'mediacodec_embed',
       _ => 'gpu',
     };
   }

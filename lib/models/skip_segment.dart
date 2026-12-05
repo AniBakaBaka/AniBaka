@@ -71,6 +71,7 @@ class SkipSegment {
   final bool automatic;
   String get label => type == 'op' ? '片头' : '片尾';
   bool contains(int position) => position >= startMs && position < endMs;
+  (String, int, int, int) get _range => (type, startMs, endMs, durationMs);
   bool get valid =>
       (type == 'op' || type == 'ed') &&
       startMs >= 0 &&
@@ -100,7 +101,7 @@ class SkipSegment {
     scope: json['scope'] as String? ?? 'episode',
   );
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({String? scope}) => {
     'id': id,
     'type': type,
     'start_ms': startMs,
@@ -111,7 +112,7 @@ class SkipSegment {
     'status': status,
     'confirms': confirms,
     'reports': reports,
-    'scope': scope,
+    'scope': scope ?? this.scope,
   };
 }
 
@@ -119,15 +120,14 @@ class SkipData {
   const SkipData({
     this.context,
     this.segments = const [],
-    this.availableSegments,
+    List<SkipSegment>? editableSegments,
     this.disabled = (op: false, ed: false),
     this.message = '等待视频信息',
-  });
+  }) : editableSegments = editableSegments ?? segments;
   final SkipContext? context;
   final List<SkipSegment> segments;
   // Includes disabled and duration-mismatched candidates for manual inspection.
-  final List<SkipSegment>? availableSegments;
-  List<SkipSegment> get editableSegments => availableSegments ?? segments;
+  final List<SkipSegment> editableSegments;
   final ({bool op, bool ed}) disabled;
   final String message;
 }
@@ -147,23 +147,21 @@ class SkipSession {
   }
 
   void install(List<SkipSegment> values, int position) {
-    final previousSegments = segments;
-    segments = values;
     // Late data and resumed playback must not suddenly seek mid-segment.
+    Set<(String, int, int, int)>? previous;
     for (final segment in values) {
-      final alreadyInstalled = previousSegments.any(
-        (previous) =>
-            previous.type == segment.type &&
-            previous.startMs == segment.startMs &&
-            previous.endMs == segment.endMs &&
-            previous.durationMs == segment.durationMs,
-      );
-      if (!alreadyInstalled &&
-          segment.contains(position) &&
-          position > segment.startMs) {
-        suppress(segment);
+      if (_suppressed.contains(segment.type) ||
+          position <= segment.startMs ||
+          position >= segment.endMs) {
+        continue;
       }
+      previous ??= {
+        for (final old in segments)
+          if (old.contains(position)) old._range,
+      };
+      if (!previous.contains(segment._range)) suppress(segment);
     }
+    segments = values;
     _previous = position;
   }
 

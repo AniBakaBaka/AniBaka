@@ -95,6 +95,8 @@ void main() {
         final saved =
             jsonDecode(Instances.sp.getString('danmaku_settings')!) as Map;
         expect(saved['hideTop'], isTrue);
+        expect(Instances.sp.containsKey('danmaku_block_words'), isFalse);
+        expect(Instances.sp.containsKey('danmaku_block_color'), isFalse);
         await tester.ensureVisible(find.text('屏蔽重复弹幕'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('屏蔽重复弹幕'));

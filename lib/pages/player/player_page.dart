@@ -28,9 +28,7 @@ import 'package:baka/services/playback/playback_progress.dart';
 import 'package:baka/services/playback/watch_party.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/runtime/source_operation.dart';
-import 'package:baka/source/source_registry.dart';
 import 'package:baka/utils/toast_utils.dart';
-import 'package:baka/widgets/anime_detail/anime_detail_placeholder.dart';
 import 'package:baka/widgets/anime_detail/collection_sheet.dart';
 import 'package:baka/widgets/anime_detail/controller/video_source_search_controller.dart';
 import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
@@ -40,11 +38,10 @@ import 'package:baka/widgets/common/scale_button.dart';
 import 'package:baka/widgets/common/tab_indicator.dart';
 import 'package:baka/widgets/episode/episode_list_dialog.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
-import 'package:baka/widgets/platform/tv/tv_anime_detail.dart';
 import 'package:baka/widgets/platform/tv/tv_player_layout.dart';
 import 'package:baka/widgets/platform/windows/windows_player_layout.dart';
 import 'package:baka/widgets/player/download_indicators.dart';
-import 'package:baka/widgets/player/player_tab.dart';
+import 'package:baka/widgets/common/retained_tab.dart';
 import 'package:baka/widgets/player/video_detail_card.dart';
 import 'package:baka/widgets/watch_party/watch_party_sheet.dart';
 
@@ -109,7 +106,6 @@ class _PlayerPageState extends State<PlayerPage>
   String _castUrl = '';
   int _generation = 0;
   bool _inited = false;
-  bool _opened = false;
   bool _recovering = false;
   bool _wasPlaying = false;
   bool _fullscreen = false;
@@ -119,7 +115,6 @@ class _PlayerPageState extends State<PlayerPage>
   bool _collectionSheetOpen = false;
 
   bool get _hidden => contentFilter.value && _content.isNsfw;
-  bool get _hasNext => _content.hasNextEpisode;
   VideoSourceSearchController get _manualSearch => _sourceSearch ??=
       VideoSourceSearchController(seedData: _content.detailData);
   bool _isStale(int id) => !mounted || id != _generation;
@@ -230,7 +225,7 @@ class _PlayerPageState extends State<PlayerPage>
       _operation?.cancel();
       _releaseAutoMatch();
       unawaited(ctr.pause());
-    } else if (_content.isNsfw && !_inited) {
+    } else if (_content.isNsfw && _progress == null) {
       unawaited(_loadBgmMeta());
       unawaited(_loadInitialData());
     }
@@ -241,7 +236,7 @@ class _PlayerPageState extends State<PlayerPage>
     final core = ctr.core.value;
     if (_wasPlaying && !core.playing) unawaited(_save(_progress));
     _wasPlaying = core.playing;
-    if (core.failed) {
+    if (_progress != null && core.failed && _failure == null && !_hidden) {
       _scheduleRecovery(
         core.errorMessage.isNotEmpty ? core.errorMessage : '视频播放异常',
       );
@@ -302,11 +297,14 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _loadInitialData({bool allowSourceMatch = true}) async {
     if (_hidden) return;
     final id = _generation;
+    _operation?.cancel();
+    final operation = _operation = SourceOperation();
     var ready = false;
     Object? error;
     try {
-      ready = await _content.prepareInitialPlayback();
+      ready = await operation.run(_content.prepareInitialPlayback);
     } catch (e) {
+      if (operation.isCancelled) return;
       Log.w('Player', '加载初始数据失败: $e');
       error = e;
     }
@@ -357,7 +355,7 @@ class _PlayerPageState extends State<PlayerPage>
         .then((_) async {
           if (_isStale(id) ||
               !_content.isAdapter ||
-              ctr.currentMediaUri == null ||
+              _progress == null ||
               ctr.preferences.value.filterHlsAds != enabled) {
             return;
           }
@@ -375,7 +373,9 @@ class _PlayerPageState extends State<PlayerPage>
             autoplay: core.playing,
             filterHlsAds: enabled,
           );
-          if (!_isStale(id) && _opened) await ctr.setRate(core.playbackRate);
+          if (!_isStale(id) && _progress != null) {
+            await ctr.setRate(core.playbackRate);
+          }
         })
         .catchError((Object _) {
           if (!_isStale(id)) {
@@ -391,7 +391,7 @@ class _PlayerPageState extends State<PlayerPage>
     bool? filterHlsAds,
   }) {
     if (_hidden || _isStale(id)) return Future<void>.value();
-    if (!identical(SourceOperation.current, _operation)) _operation?.cancel();
+    _operation?.cancel();
     final operation = _operation = SourceOperation();
     return operation
         .run(
@@ -419,7 +419,6 @@ class _PlayerPageState extends State<PlayerPage>
       _failure = null;
       _refresh();
     }
-    _opened = false;
     _lastError = null;
     _castUrl = '';
     ctr.setSkipContext(null);
@@ -439,13 +438,9 @@ class _PlayerPageState extends State<PlayerPage>
 
       if (adapter != null) {
         content.stopAdapterPlaybackKeepAlive();
-        final media = await content.resolveAdapterPlaybackMedia(
-          adapter,
-          content.currentEpisodeId,
-        );
+        final media = await content.resolveAdapterPlaybackMedia(adapter);
         if (media.url.isEmpty) {
-          content.clearPrefetchedPlaybackMedia();
-          throw Exception('Unable to resolve media url');
+          throw Exception('无法获取视频播放地址');
         }
         if (_isStale(id)) return;
         keepAlive = await content.startAdapterPlaybackKeepAlive(
@@ -479,26 +474,26 @@ class _PlayerPageState extends State<PlayerPage>
       }
 
       final bgmId = content.bgmInfo.subjectId;
+      final episodeNumber = content.currentBgmEpisodeSort;
       final start =
           resumeAt ??
           (ctr.preferences.value.rememberLastPosition
               ? historyRepository.getResumePosition(
                   videoKey: content.videoKey,
                   request: content.request,
-                  episodeNumber: content.currentBgmEpisodeSort,
+                  episodeNumber: episodeNumber,
                   bgmId: bgmId,
                 )
               : Duration.zero);
       final progress = PlaybackProgress(
         history: historyRepository,
-        request: content.request.copyWith(
-          metadataUpdates: {'nsfw': content.isNsfw},
-        ),
+        request: content.request,
+        nsfw: content.isNsfw,
         videoKey: content.videoKey,
         start: start,
         bgmId: bgmId,
         cover: content.coverImageUrl,
-        bgmEpisodeSort: content.currentBgmEpisodeSort,
+        bgmEpisodeSort: episodeNumber,
       );
       await ctr.open(
         url,
@@ -507,38 +502,39 @@ class _PlayerPageState extends State<PlayerPage>
         start: start > Duration.zero ? start : null,
       );
       if (_isStale(id)) return;
+      if (ctr.core.value.failed) throw StateError(ctr.core.value.errorMessage);
       _progress = progress;
-      _opened = true;
+      if (!_inited) setState(() => _inited = true);
       final skip = content.buildSkipContext(timeline);
       ctr.setSkipContext(skip);
       unawaited(_bindSkipEpisode(id, skip));
       if (!content.isLocalSource && content.videoList.isNotEmpty) {
-        await historyRepository.rememberEpisode(
-          request: content.request,
-          bgmId: bgmId,
-          episodeIndex: content.currPlayIndex,
-          urlIndex: content.currUrl,
-          episodeNumber: content.currentBgmEpisodeSort,
+        unawaited(
+          historyRepository
+              .rememberEpisode(
+                request: content.request,
+                bgmId: bgmId,
+                episodeIndex: content.currPlayIndex,
+                urlIndex: content.currUrl,
+                episodeNumber: episodeNumber,
+              )
+              .catchError((Object error) => Log.w('Player', '记录选集失败: $error')),
         );
-        if (_isStale(id)) return;
-      }
-      if (!_inited || _failure != null) {
-        _inited = true;
-        _failure = null;
-        _refresh();
       }
       if (resumeAt == null) {
         final episode = content.currPlayIndex;
-        await _danmaku.load(
-          (abort) => content.fetchDanmakuData(episode, abortTrigger: abort),
+        unawaited(
+          _danmaku.load(
+            (abort) => content.fetchDanmakuData(episode, abortTrigger: abort),
+          ),
         );
       }
     } catch (error) {
       if (_isStale(id) || SourceOperation.current?.isCancelled == true) return;
       Log.w('Player', '打开视频失败: $error');
       _lastError = error;
-      if (_opened) return;
-      content.clearPrefetchedPlaybackMedia();
+      if (_progress != null) return;
+      content.request.prefetched = null;
       if (keepAlive != null) content.stopAdapterPlaybackKeepAlive(keepAlive);
       _scheduleRecovery(error);
     }
@@ -550,7 +546,10 @@ class _PlayerPageState extends State<PlayerPage>
     try {
       final episodeId = matchSkipEpisode(
         _content.currentEpisodeTitle,
-        await getBgmEpisodes(subjectId),
+        _content.bgmInfo.subjectId == subjectId &&
+                _content.bgmEpisodes.isNotEmpty
+            ? _content.bgmEpisodes
+            : await getBgmEpisodes(subjectId),
       );
       if (episodeId != null &&
           !_isStale(id) &&
@@ -577,7 +576,7 @@ class _PlayerPageState extends State<PlayerPage>
     _recovering = true;
     final tried = _failedRoutes;
     bool current() => mounted && identical(tried, _failedRoutes);
-    bool playing() => _opened && !ctr.core.value.failed;
+    bool playing() => _progress != null && !ctr.core.value.failed;
     try {
       final refreshKey =
           '${content.request.source}|${content.currentEpisodeId}';
@@ -588,12 +587,12 @@ class _PlayerPageState extends State<PlayerPage>
         content.sources
             .adapterFor(content.request.source)
             ?.invalidatePlaybackMedia(content.currentEpisodeId);
-        content.clearPrefetchedPlaybackMedia();
-        await _open(_generation);
+        content.request.prefetched = null;
+        await _open(++_generation);
         if (!current() || playing()) return;
       }
       // A remembered dead match or prefetch must not be hit again.
-      content.clearPrefetchedPlaybackMedia();
+      content.request.prefetched = null;
       if (content.title.isNotEmpty) {
         await MatchMemoryService.remove(
           bgmId: content.bgmInfo.subjectId,
@@ -664,13 +663,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (failure == null || Instances.isTV) return;
     await sourceRepository.init();
     final key = failure.sourceKey;
-    final config = AdapterRegistry.isCustomSource(key)
-        ? sourceCatalog.customSourceById(
-            key.substring(AdapterRegistry.customSourcePrefix.length),
-          )
-        : AdapterRegistry.isBuiltinSource(key)
-        ? sourceCatalog.builtinSourceById(key)
-        : null;
+    final config = sourceCatalog.sourceForKey(key);
     if (!mounted) return;
     final repairing = config != null;
     final saved = await Navigator.of(context).push<bool>(
@@ -682,7 +675,6 @@ class _PlayerPageState extends State<PlayerPage>
                 : RuleAuthoringMode.create,
             siteUrl: config?.baseUrl ?? '',
             keyword: failure.title,
-            sourceKey: repairing ? key : null,
             currentConfig: config,
             seriesId: failure.seriesId,
             episodeId: failure.episodeId,
@@ -711,9 +703,11 @@ class _PlayerPageState extends State<PlayerPage>
     if (!recovering) {
       _failedRoutes = {};
       _recovering = false;
+      _refreshedMediaKey = null;
     }
     _operation?.cancel();
     final id = ++_generation;
+    _castUrl = '';
     await _flushProgress();
     if (_isStale(id)) return;
     _danmaku.reset();
@@ -722,16 +716,15 @@ class _PlayerPageState extends State<PlayerPage>
     await ctr.stop();
     if (_isStale(id)) return;
     _content.stopAdapterPlaybackKeepAlive();
+    await _content.torrent.stopStream();
+    if (_isStale(id)) return;
     await _open(id);
     if (!_isStale(id)) _party.publishCurrentMedia();
   }
 
   Future<void> _switchEpisode(int episodeIndex, {int? lineIndex}) {
     final content = _content;
-    final selection = content.normalizeSelection(
-      episodeIndex,
-      lineIndex ?? content.currUrl,
-    );
+    final selection = content.normalizeSelection(episodeIndex, lineIndex);
     if (selection.episodeIndex == content.currPlayIndex &&
         selection.lineIndex == content.currUrl) {
       return Future<void>.value();
@@ -776,27 +769,25 @@ class _PlayerPageState extends State<PlayerPage>
   /// Episode picking and caching share one panel; only the mode differs.
   Future<void> _showEpisodePicker({bool downloadMode = false}) async {
     final content = _content;
+    final catalog = content.videoList;
     final index = await showEpisodeListDialog(
       context: context,
-      videoList: content.videoList,
-      currentIndex: content.currPlayIndex,
-      isWatched: content.isEpisodeWatched,
+      content: content,
       isFullScreen:
           _fullscreen && (downloadMode || !Instances.isDesktopPlatform),
-      postDetail: content.detailData,
-      urlResolver: content.resolveEpisodeUrl,
       startInDownloadMode: downloadMode,
-      currentLineIndex: downloadMode ? null : content.currUrl,
-      bgmSubjectId: content.bgmInfo.subjectId,
-      bgmEpisodes: content.bgmEpisodes,
-      coverUrl: content.coverImageUrl,
-      sourceNames: downloadMode ? null : content.sourceNames,
-      onLineChanged: downloadMode ? null : _changeLine,
+      onLineChanged: downloadMode
+          ? null
+          : (line) {
+              if (identical(catalog, content.videoList)) _changeLine(line);
+            },
       onSetEpisodeWatched: downloadMode || !bangumiSession.quickMarkGrid
           ? null
           : _setEpisodeWatched,
     );
-    if (mounted && index != null) await _switchEpisode(index);
+    if (mounted && index != null && identical(catalog, content.videoList)) {
+      await _switchEpisode(index);
+    }
   }
 
   /// 手动点格子：先记本地，连着 Bangumi 时再后台同步。
@@ -849,7 +840,7 @@ class _PlayerPageState extends State<PlayerPage>
     DlnaCastPanel.show(
       context,
       _cast ??= DlnaCastController(_content, onEpisodeChanged: _switchEpisode),
-      url: _castUrl,
+      url: () => _castUrl,
     );
   }
 
@@ -940,21 +931,6 @@ class _PlayerPageState extends State<PlayerPage>
     }
     final content = _content;
     if (content.isLocalSource) return _immersive(_buildLocalLayout());
-    final source = content.request.source.trim();
-    if ((source.isEmpty || source == 'bgm') &&
-        _autoMatch == null &&
-        _failure == null) {
-      return Instances.isTV
-          ? TvAnimeDetailPlaceholder(
-              data: content.detailData,
-              episodes: content.videoList,
-              episodeIndex: content.request.episodeIndex,
-            )
-          : AnimeDetailPlaceholder(
-              data: content.detailData,
-              episodeIndex: content.request.episodeIndex,
-            );
-    }
     if (Instances.isTV) {
       return TvPlayerLayout(
         content: content,
@@ -1040,7 +1016,7 @@ class _PlayerPageState extends State<PlayerPage>
               controller: ctr,
               full: true,
               danmakuEnabled: true,
-              hasNextEpisode: _hasNext,
+              hasNextEpisode: _content.nextEpisodeIndex() != null,
               onNextEpisode: _playNext,
               headerControl: _headerButtons(
                 [
@@ -1107,7 +1083,7 @@ class _PlayerPageState extends State<PlayerPage>
           (Icons.more_horiz_rounded, _showSettings),
         ]),
         onPickEpisode: _showEpisodePicker,
-        hasNextEpisode: _hasNext,
+        hasNextEpisode: _content.nextEpisodeIndex() != null,
         onNextEpisode: _playNext,
         onFullScreenChanged: (value) => _fullscreen = value,
         showPlaybackError: _failure != null,
@@ -1178,6 +1154,7 @@ class _PlayerPageState extends State<PlayerPage>
         if ((details.primaryVelocity ?? 0) > 300) _showDetail.value = false;
       },
       child: BgmDetailPage(
+        key: ValueKey(_content.bgmInfo.subjectId),
         subjectId: _content.bgmInfo.subjectId,
         title: _content.title,
         imageUrl: _content.coverImageUrl ?? '',
@@ -1233,7 +1210,7 @@ class _PlayerPageState extends State<PlayerPage>
             controller: _tabs,
             physics: const BouncingScrollPhysics(),
             children: [
-              PlayerTab(child: _buildEpisodeTab(context)),
+              RetainedTab(child: _buildEpisodeTab(context)),
               _buildCommentTab(),
             ],
           ),
@@ -1272,7 +1249,9 @@ class _PlayerPageState extends State<PlayerPage>
             onSourceTap: _openSourceSheet,
             isSearching: _autoMatch != null,
           ),
-          ActiveDownloadIndicator(taskIdPrefix: content.downloadTaskPrefix),
+          ActiveDownloadIndicator(
+            taskIdPrefix: content.request.downloadTaskPrefix,
+          ),
           BtProgressIndicator(torrent: content.torrent),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),

@@ -218,6 +218,35 @@ void main() {
       );
     });
 
+    test('snapshot and live chat share a 100-message window', () {
+      final json = _snapshot()['payload'] as Map<String, dynamic>;
+      json['chat'] = List.generate(
+        102,
+        (i) => {
+          'id': '$i',
+          'memberId': 'member-1',
+          'username': 'Tester',
+          'message': '$i',
+        },
+      );
+      final snapshot = WatchPartySnapshot.fromJson(json);
+      final appended = snapshot.appendChat(
+        const WatchPartyChatMessage(
+          id: '102',
+          memberId: 'member-1',
+          username: 'Tester',
+          message: 'next',
+        ),
+        2,
+      );
+      expect(snapshot.chat.length, 100);
+      expect(snapshot.chat.first.id, '2');
+      expect(appended.chat.first.id, '3');
+      expect(appended.chat.last.id, '102');
+      expect(appended.self, same(snapshot.self));
+      expect(appended.members, same(snapshot.members));
+    });
+
     test('failed join request leaves connecting state retryable', () async {
       var ticketRequested = false;
       final service = WatchPartyService(
@@ -439,56 +468,75 @@ void main() {
         await ready[1].future.timeout(const Duration(seconds: 5));
         expect(service.state.value.connected, isTrue);
         expect(player.permissions, [true, false, true, false, true]);
-      },
-    );
+        final closed = Completer<void>();
+        void onClose() {
+          if (service.state.value.snapshot == null && !closed.isCompleted) {
+            closed.complete();
+          }
+        }
 
-    test(
-      'invalid initial snapshot fails immediately with a specific error',
-      () async {
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        addTearDown(() => server.close(force: true));
-        server.listen((request) async {
-          final socket = await WebSocketTransformer.upgrade(request);
-          socket.listen((raw) {
-            final message = jsonDecode(raw as String) as Map<String, dynamic>;
-            if (message['type'] == 'ping') {
-              socket.add(
-                jsonEncode({
-                  'v': 1,
-                  'type': 'room.snapshot',
-                  'revision': 1,
-                  'payload': {'roomId': 'incomplete'},
-                }),
-              );
-            }
-          });
-        });
-
-        final service = WatchPartyService(
-          session: AccountSession(
-            Instances.sp,
-            refreshTokens: (_) async => null,
-          ),
-          getInviteRequest: (_) async => _invite,
-          joinRoomRequest: (_, _) async =>
-              'ws://${server.address.address}:${server.port}/room',
-        );
-        addTearDown(service.leave);
-
-        await expectLater(
-          service.joinInvite('invite-1', nickname: 'Tester'),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              '无法解析一起看房间状态',
-            ),
-          ),
-        );
-
+        service.state.addListener(onClose);
+        sockets[1].add(jsonEncode({'type': 'room.closed'}));
+        await closed.future.timeout(const Duration(seconds: 5));
+        service.state.removeListener(onClose);
         expect(service.state.value.status, WatchPartyConnectionStatus.failed);
+        expect(service.state.value.error, '房间已结束');
       },
     );
+
+    for (final (type, reason) in [
+      ('room.snapshot', '无法解析一起看房间状态'),
+      ('room.closed', '房间已结束'),
+    ]) {
+      test(
+        '$type before the first snapshot reports the reason for failing to join',
+        () async {
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => server.close(force: true));
+          server.listen((request) async {
+            final socket = await WebSocketTransformer.upgrade(request);
+            socket.listen((raw) {
+              final message = jsonDecode(raw as String) as Map<String, dynamic>;
+              if (message['type'] == 'ping') {
+                socket.add(
+                  jsonEncode({
+                    'v': 1,
+                    'type': type,
+                    'revision': 1,
+                    'payload': {'roomId': 'incomplete'},
+                  }),
+                );
+              }
+            });
+          });
+
+          final service = WatchPartyService(
+            session: AccountSession(
+              Instances.sp,
+              refreshTokens: (_) async => null,
+            ),
+            getInviteRequest: (_) async => _invite,
+            joinRoomRequest: (_, _) async =>
+                'ws://${server.address.address}:${server.port}/room',
+          );
+          addTearDown(service.leave);
+
+          await expectLater(
+            service.joinInvite('invite-1', nickname: 'Tester'),
+            throwsA(
+              isA<StateError>().having(
+                (error) => error.message,
+                'message',
+                reason,
+              ),
+            ),
+          );
+
+          expect(service.state.value.status, WatchPartyConnectionStatus.failed);
+          expect(service.state.value.error, reason);
+        },
+      );
+    }
   });
 
   group('playback sync', () {

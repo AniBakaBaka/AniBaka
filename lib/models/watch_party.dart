@@ -1,3 +1,4 @@
+import 'dart:math' show max;
 import 'page.dart';
 
 enum WatchPartyConnectionStatus {
@@ -114,12 +115,14 @@ class WatchPartyChatMessage {
 }
 
 class WatchPartySnapshot {
-  const WatchPartySnapshot({
+  static const _chatLimit = 100;
+  const WatchPartySnapshot._({
     required this.roomId,
     required this.inviteCode,
     required this.syncplayRoom,
     required this.ownerId,
     required this.selfId,
+    required this.self,
     required this.revision,
     required this.serverTime,
     required this.playback,
@@ -129,20 +132,32 @@ class WatchPartySnapshot {
   });
 
   factory WatchPartySnapshot.fromJson(Map<String, dynamic> json) {
-    return WatchPartySnapshot(
+    final selfId = json['selfId'] as String? ?? '';
+    WatchPartyMember? self;
+    final members = parseList(json['members'], (item) {
+      final member = WatchPartyMember.fromJson(item);
+      if (member.id == selfId) self ??= member;
+      return member;
+    });
+    final chat = json['chat'] as List? ?? const [];
+    return WatchPartySnapshot._(
       roomId: json['roomId'] as String,
       inviteCode: json['inviteCode'] as String,
       syncplayRoom: json['syncplayRoom'] as String,
       ownerId: json['ownerId'] as String? ?? '',
-      selfId: json['selfId'] as String? ?? '',
+      selfId: selfId,
+      self: self,
       revision: (json['revision'] as num).toInt(),
       serverTime: (json['serverTime'] as num).toInt(),
       playback: WatchPartyPlayback.fromJson(
         json['playback'] as Map<String, dynamic>,
       ),
       media: WatchPartyMedia.fromJson(json['media'] as Map<String, dynamic>),
-      members: parseList(json['members'], WatchPartyMember.fromJson),
-      chat: parseList(json['chat'], WatchPartyChatMessage.fromJson),
+      members: members,
+      chat: [
+        for (var i = max(0, chat.length - _chatLimit); i < chat.length; i++)
+          WatchPartyChatMessage.fromJson(chat[i] as Map<String, dynamic>),
+      ],
     );
   }
 
@@ -158,33 +173,34 @@ class WatchPartySnapshot {
   final List<WatchPartyMember> members;
   final List<WatchPartyChatMessage> chat;
 
-  WatchPartyMember? get self {
-    for (final member in members) {
-      if (member.id == selfId) return member;
-    }
-    return null;
-  }
+  final WatchPartyMember? self;
 
   bool get canControl => self?.controller ?? false;
   bool get isOwner => selfId.isNotEmpty && selfId == ownerId;
 
-  WatchPartySnapshot copyWith({
-    int? revision,
-    int? serverTime,
-    List<WatchPartyChatMessage>? chat,
-  }) => WatchPartySnapshot(
-    roomId: roomId,
-    inviteCode: inviteCode,
-    syncplayRoom: syncplayRoom,
-    ownerId: ownerId,
-    selfId: selfId,
-    revision: revision ?? this.revision,
-    serverTime: serverTime ?? this.serverTime,
-    playback: playback,
-    media: media,
-    members: members,
-    chat: chat ?? this.chat,
-  );
+  WatchPartySnapshot appendChat(WatchPartyChatMessage message, int? revision) =>
+      WatchPartySnapshot._(
+        roomId: roomId,
+        inviteCode: inviteCode,
+        syncplayRoom: syncplayRoom,
+        ownerId: ownerId,
+        selfId: selfId,
+        self: self,
+        revision: revision ?? this.revision,
+        serverTime: serverTime,
+        playback: playback,
+        media: media,
+        members: members,
+        chat: [
+          for (
+            var i = max(0, chat.length + 1 - _chatLimit);
+            i < chat.length;
+            i++
+          )
+            chat[i],
+          message,
+        ],
+      );
 }
 
 class WatchPartyInvite {

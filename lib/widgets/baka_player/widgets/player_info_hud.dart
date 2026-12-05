@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:baka/models/playback_state.dart';
-import 'package:baka/services/playback/playback_settings.dart';
 import '../controller.dart';
 import 'package:flutter/material.dart';
 
@@ -207,9 +206,7 @@ class _PlayerInfoHudState extends State<PlayerInfoHud> {
   }
 
   String _formatRenderer(PlaybackTechnicalInfo info) {
-    final profile =
-        PlaybackSettingsService.videoRendererLabels[info.rendererProfile] ??
-        info.rendererProfile;
+    final profile = info.rendererProfile;
     if (info.videoOutput != null && info.videoOutput!.isNotEmpty) {
       return '${info.videoOutput} ($profile)';
     }

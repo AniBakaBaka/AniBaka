@@ -223,13 +223,6 @@ Future<List<Map<String, dynamic>>> searchBgm({
   return (response['data'] as List<dynamic>).cast<Map<String, dynamic>>();
 }
 
-Future<BgmInfo> resolveBgmFromData(Map data) async {
-  final existing = BgmInfo.fromData(data);
-  if (existing.subjectId != null) return existing;
-  return await resolveBgmSubject(title: data['title'] as String? ?? '') ??
-      const BgmInfo();
-}
-
 Future<List<BgmInfo>> searchBgmSubjects(String keyword) {
   final clean = keyword.replaceAll(_spaces, ' ').trim();
   if (keepTitleUnits(clean).isEmpty) {

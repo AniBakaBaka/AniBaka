@@ -173,12 +173,12 @@ class WatchPartyService {
         _setFailure('无法连接一起看房间');
         await _disconnect();
       } else {
-        await channel.sink.close(ws_status.goingAway);
+        await channel.sink.close(ws_status.normalClosure);
       }
       rethrow;
     }
     if (!_isCurrentConnection(generation, channel)) {
-      await channel.sink.close(ws_status.goingAway);
+      await channel.sink.close(ws_status.normalClosure);
       return;
     }
     _channelSubscription = channel.stream.listen(
@@ -194,7 +194,6 @@ class WatchPartyService {
       status: WatchPartyConnectionStatus.connected,
       error: '',
     );
-    _reconnectAttempt = 0;
     _send('ping', const {});
     _heartbeat?.cancel();
     _heartbeat = Timer.periodic(
@@ -202,15 +201,16 @@ class WatchPartyService {
       (_) => _send('ping', const {}),
     );
     try {
-      await initialSnapshot.future.timeout(const Duration(seconds: 5));
-    } on TimeoutException {
-      if (_isCurrentConnection(generation, channel)) {
-        _setFailure('连接成功，但未收到房间状态');
-        await _disconnect();
-      }
-      throw StateError('连接成功，但未收到房间状态');
+      await initialSnapshot.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => throw StateError('连接成功，但未收到房间状态'),
+      );
+    } catch (_) {
+      if (_isCurrentConnection(generation, channel)) await _disconnect();
+      rethrow;
     }
     if (!_isCurrentConnection(generation, channel)) return;
+    _reconnectAttempt = 0;
     _send('ready.set', const {'ready': true});
   }
 
@@ -281,18 +281,28 @@ class WatchPartyService {
     _send('controller.set', {'memberId': memberId, 'controller': controller});
   }
 
-  Future<void> leave() async {
-    final generation = ++_connectionGeneration;
+  Future<void> leave({bool roomClosed = false}) async {
+    final generation = roomClosed
+        ? _connectionGeneration
+        : ++_connectionGeneration;
     _intentionalDisconnect = true;
     _reconnectTimer?.cancel();
-    final disconnect = _disconnect(ws_status.normalClosure);
-    state.value = const WatchPartyViewState();
+    const closed = WatchPartyViewState(
+      status: WatchPartyConnectionStatus.failed,
+      error: '房间已结束',
+    );
+    final initial = _initialSnapshot;
+    if (roomClosed && initial != null && !initial.isCompleted) {
+      initial.completeError(StateError(closed.error));
+    }
+    final disconnect = _disconnect();
+    state.value = roomClosed ? closed : const WatchPartyViewState();
     await disconnect;
     if (!_isCurrentConnection(generation)) return;
     await _controller?.configureWatchParty(connected: false, canControl: true);
   }
 
-  Future<void> _disconnect([int closeCode = ws_status.goingAway]) async {
+  Future<void> _disconnect() async {
     _heartbeat?.cancel();
     _heartbeat = null;
     final initial = _initialSnapshot;
@@ -304,7 +314,7 @@ class WatchPartyService {
     _channelSubscription = null;
     _channel = null;
     await subscription?.cancel();
-    await channel?.sink.close(closeCode);
+    await channel?.sink.close(ws_status.normalClosure);
   }
 
   Future<void> closeRoom() async {
@@ -331,8 +341,7 @@ class WatchPartyService {
         return;
       }
       if (type == 'room.closed') {
-        _setFailure('房间已结束');
-        unawaited(leave());
+        unawaited(leave(roomClosed: true));
         return;
       }
       if (type == 'chat.message') {
@@ -342,21 +351,10 @@ class WatchPartyService {
           final message = WatchPartyChatMessage.fromJson(
             payload as Map<String, dynamic>,
           );
-          const maxChatMessages = 100;
-          final currentChat = current.chat;
-          final history = [
-            ...currentChat.skip(
-              (currentChat.length - maxChatMessages + 1).clamp(
-                0,
-                currentChat.length,
-              ),
-            ),
-            message,
-          ];
           state.value = state.value.copyWith(
-            snapshot: current.copyWith(
-              revision: (envelope['revision'] as num?)?.toInt(),
-              chat: history,
+            snapshot: current.appendChat(
+              message,
+              (envelope['revision'] as num?)?.toInt(),
             ),
             error: '',
           );

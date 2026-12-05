@@ -21,7 +21,7 @@ const _palette = <Color>[
   Color(0xFF3B82F6),
 ];
 
-class SubtitleSettingsPage extends StatefulWidget {
+class SubtitleSettingsPage extends StatelessWidget {
   const SubtitleSettingsPage({required this.controller, super.key});
 
   final PlaybackController controller;
@@ -34,27 +34,15 @@ class SubtitleSettingsPage extends StatefulWidget {
     SubtitleSettingsPage(controller: controller),
   );
 
-  @override
-  State<SubtitleSettingsPage> createState() => _SubtitleSettingsPageState();
-}
-
-class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
-  late SubtitleTrack _track = widget.controller.currentSubtitleTrack;
-
-  void _selectTrack(SubtitleTrack? track) {
-    setState(() => _track = track!);
-    widget.controller.setSubtitleTrack(track!);
-  }
-
   static String _label(SubtitleTrack track) {
     if (track.id == 'no') return '关闭';
+    if (track.id == 'auto') return '自动';
     final name = [?track.title, ?track.language].join(' · ');
     return name.isEmpty ? '轨道 ${track.id}' : name;
   }
 
   @override
   Widget build(BuildContext context) {
-    final controller = widget.controller;
     final gap = SizedBox(height: isCompactPlayerPanel(context) ? 12 : 24);
     return PanelContainer(
       title: '字幕设置',
@@ -84,24 +72,32 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
             padding: playerPanelContentPadding(context),
             children: [
               const PanelSectionTitle('字幕轨道'),
-              RadioGroup<SubtitleTrack>(
-                groupValue: _track,
-                onChanged: _selectTrack,
-                child: PanelSettingsGroup(
-                  children: [
-                    for (final track in [
-                      SubtitleTrack.no(),
-                      ...controller.subtitleTracks.where(
-                        (t) => t.id != 'auto' && t.id != 'no',
+              ValueListenableBuilder(
+                valueListenable: controller.videoController,
+                builder: (context, video, _) {
+                  if (video == null) return const SizedBox.shrink();
+                  final player = video.player;
+                  return StreamBuilder<Tracks>(
+                    stream: player.stream.tracks,
+                    builder: (context, _) => StreamBuilder<Track>(
+                      stream: player.stream.track,
+                      builder: (context, _) => RadioGroup<SubtitleTrack>(
+                        groupValue: player.state.track.subtitle,
+                        onChanged: (track) => player.setSubtitleTrack(track!),
+                        child: PanelSettingsGroup(
+                          children: [
+                            for (final track in player.state.tracks.subtitle)
+                              RadioListTile<SubtitleTrack>(
+                                contentPadding: EdgeInsets.zero,
+                                value: track,
+                                title: Text(_label(track)),
+                              ),
+                          ],
+                        ),
                       ),
-                    ])
-                      RadioListTile<SubtitleTrack>(
-                        contentPadding: EdgeInsets.zero,
-                        value: track,
-                        title: Text(_label(track)),
-                      ),
-                  ],
-                ),
+                    ),
+                  );
+                },
               ),
               gap,
               const PanelSectionTitle('字幕外观'),

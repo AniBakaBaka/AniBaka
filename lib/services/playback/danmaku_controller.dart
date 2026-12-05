@@ -24,28 +24,36 @@ class DanmakuController extends ChangeNotifier {
   static final LinkedHashMap<String, List<DanmakuItem>> _cache =
       LinkedHashMap<String, List<DanmakuItem>>();
 
-  static Future<void> saveSettings(DanmakuController controller) async {
-    final option = controller.option;
-    final preferences = Instances.sp;
-    await Future.wait([
-      preferences.setString(_settingsKey, jsonEncode(_optionToJson(option))),
-      preferences.setString(_blockWordsKey, jsonEncode(controller.blockWords)),
-      preferences.setBool(_blockRepeatKey, controller.blockRepeat),
-      preferences.setBool(_blockColorKey, controller.blockColor),
+  Future<void> saveOption() => Instances.sp.setString(
+    _settingsKey,
+    jsonEncode({
+      'fontSize': option.fontSize,
+      'fontFamily': option.fontFamily,
+      'area': option.area,
+      'opacity': option.opacity,
+      'duration': option.duration,
+      'hideTop': option.hideTop,
+      'hideBottom': option.hideBottom,
+      'hideScroll': option.hideScroll,
+      'strokeWidth': option.strokeWidth,
+    }),
+  );
+
+  Future<void> editSettings(VoidCallback edit) {
+    final before = option;
+    final words = blockWords;
+    final repeat = blockRepeat;
+    final color = blockColor;
+    edit();
+    final sp = Instances.sp;
+    return Future.wait<void>([
+      if (option != before) saveOption(),
+      if (blockWords != words)
+        sp.setString(_blockWordsKey, jsonEncode(blockWords)),
+      if (blockRepeat != repeat) sp.setBool(_blockRepeatKey, blockRepeat),
+      if (blockColor != color) sp.setBool(_blockColorKey, blockColor),
     ]);
   }
-
-  static Map<String, dynamic> _optionToJson(DanmakuOption option) => {
-    'fontSize': option.fontSize,
-    'fontFamily': option.fontFamily,
-    'area': option.area,
-    'opacity': option.opacity,
-    'duration': option.duration,
-    'hideTop': option.hideTop,
-    'hideBottom': option.hideBottom,
-    'hideScroll': option.hideScroll,
-    'strokeWidth': option.strokeWidth,
-  };
 
   static void loadSettings(DanmakuController controller) {
     final preferences = Instances.sp;

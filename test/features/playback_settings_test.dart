@@ -42,6 +42,23 @@ void main() {
       },
     );
 
+    test('播放器处理字幕期间，后一次设置仍按操作顺序保存', () async {
+      final controller = PlaybackController();
+      addTearDown(controller.dispose);
+      final first = controller.updateSubtitleConfig(
+        controller.preferences.value.subtitleConfig.copyWith(fontSize: 30),
+      );
+      final second = controller.updatePreferences(
+        controller.preferences.value.copyWith(
+          showSystemTime: !controller.preferences.value.showSystemTime,
+        ),
+      );
+      await Future.wait([first, second]);
+      final saved = PlaybackSettingsService.loadAll();
+      expect(saved.subtitleConfig.fontSize, 30);
+      expect(saved.showSystemTime, controller.preferences.value.showSystemTime);
+    });
+
     test('persists and migrates the video renderer selection', () async {
       const previous = PlaybackPreferences();
       final next = previous.copyWith(videoRenderer: 'gpu-next');
@@ -64,8 +81,11 @@ void main() {
         'gpu-next',
       );
       expect(
-        PlaybackSettingsService.normalizeVideoRenderer('mediacodec_embed'),
-        'mediacodec_embed',
+        PlaybackSettingsService.normalizeVideoRenderer(
+          'mediacodec_embed',
+          android: false,
+        ),
+        'gpu',
       );
       expect(PlaybackSettingsService.normalizeVideoRenderer(null), 'gpu');
 

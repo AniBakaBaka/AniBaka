@@ -780,8 +780,7 @@ class _Repository extends SourceAdapterService {
   Future<List<SourceSearchResult>> search(
     String sourceKey,
     String query, {
-    String fallbackDescription = '',
-    bool skipBgmEnhancement = false,
+    bool enhanceWithBgm = true,
   }) {
     searchOperations.add(SourceOperation.current!);
     return searcher(sourceKey, query);

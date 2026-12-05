@@ -38,18 +38,14 @@ abstract final class AppStorage {
     playHistoryBoxName,
     videoProgressBoxName,
   };
-  static const _listBoxes = {
-    customSourcesBoxName,
-    downloadTasksBoxName,
-    playHistoryBoxName,
-  };
 
   static Directory? _directory;
   static final _opening = <String, Future<void>>{};
 
   static Box<Map> get videoProgressBox => Hive.box<Map>(videoProgressBoxName);
   static Box<List> get customSourcesBox => Hive.box<List>(customSourcesBoxName);
-  static Box<List> get downloadTasksBox => Hive.box<List>(downloadTasksBoxName);
+  // The download box also accepts the legacy single-list entry during migration.
+  static Box<dynamic> get downloadTasksBox => Hive.box(downloadTasksBoxName);
   static Box<List> get playHistoryBox => Hive.box<List>(playHistoryBoxName);
   static Box<Map> get collectionsBox => Hive.box<Map>(collectionsBoxName);
   static const threadComments = TtlCache._(
@@ -73,8 +69,12 @@ abstract final class AppStorage {
     if (Hive.isBoxOpen(name)) return Future.value();
     return _opening.putIfAbsent(
       name,
-      () => (_listBoxes.contains(name) ? _open<List>(name) : _open<Map>(name))
-          .whenComplete(() {
+      () =>
+          (switch (name) {
+            downloadTasksBoxName => _open<dynamic>(name),
+            customSourcesBoxName || playHistoryBoxName => _open<List>(name),
+            _ => _open<Map>(name),
+          }).whenComplete(() {
             _opening.remove(name);
           }),
     );

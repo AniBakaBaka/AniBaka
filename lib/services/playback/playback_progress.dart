@@ -8,11 +8,16 @@ class PlaybackProgress {
     required this.history,
     required PlaybackRequest request,
     required this.videoKey,
+    required bool nsfw,
     required Duration start,
     this.bgmId,
     this.cover,
     this.bgmEpisodeSort,
-  }) : request = request.copyWith(),
+  }) : request = request.copyWith(
+         metadataUpdates: nsfw && request.metadata['nsfw'] != true
+             ? const {'nsfw': true}
+             : null,
+       ),
        _pendingStart = start;
 
   final HistoryRepository history;

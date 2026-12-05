@@ -1,10 +1,12 @@
-import 'package:baka/core/app_logger.dart';
 import 'dart:async';
 
 import 'package:dlna_dart/dlna.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:baka/core/app_logger.dart';
+import 'package:baka/models/playback_request.dart';
+import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/services/playback/playback_content.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/player/settings_panel.dart';
@@ -44,17 +46,16 @@ class DlnaCastController extends ChangeNotifier {
   List<DLNADevice> devices = const [];
   bool searching = false;
   DLNADevice? device;
-  int episodeIndex = 0;
+  late PlaybackRequest _request = content.request;
+  int get episodeIndex => _request.episodeIndex ?? 0;
   DlnaCastState state = DlnaCastState.loading;
   bool autoNext = true;
 
   bool get connected => device != null;
   bool get busy => state == DlnaCastState.loading;
-  bool get hasPrevious => episodeIndex > 0;
-  bool get hasNext => episodeIndex + 1 < content.videoList.length;
-  String get episodeTitle => episodeIndex < content.videoList.length
-      ? content.videoList[episodeIndex].title
-      : '第 ${episodeIndex + 1} 集';
+  EpisodeNumbering get _numbering =>
+      EpisodeNumbering.forEpisodes(_request.episodes);
+  String get episodeTitle => _request.episodes[episodeIndex].title;
 
   Future<void> startSearch() async {
     if (searching) return;
@@ -94,8 +95,8 @@ class DlnaCastController extends ChangeNotifier {
   Future<void> select(DLNADevice target, String url) {
     _stopSearch(notify: false);
     device = target;
-    episodeIndex = content.currPlayIndex;
-    return _cast(url);
+    _request = content.request.copyWith();
+    return _playEpisode(episodeIndex, url: url);
   }
 
   void _setState(DlnaCastState next) {
@@ -104,8 +105,11 @@ class DlnaCastController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _cast(String url) async {
-    final target = device!;
+  Future<void> _playEpisode(int index, {String? url}) async {
+    final target = device;
+    if (target == null || index < 0 || index >= _request.episodes.length) {
+      return;
+    }
     final session = ++_session;
     _poll?.cancel();
     _started = false;
@@ -114,7 +118,14 @@ class DlnaCastController extends ChangeNotifier {
     progress.value = (Duration.zero, Duration.zero);
     notifyListeners();
     try {
-      await target.setUrl(url, title: '${content.title} P${episodeIndex + 1}');
+      final media =
+          url ?? await content.sources.resolveEpisodeUrl(_request, index);
+      if (session != _session) return;
+      if (media == null || media.isEmpty) throw StateError('无法获取投屏地址');
+      await target.setUrl(
+        media,
+        title: '${_request.title} · ${_request.episodes[index].title}',
+      );
       if (session != _session) return;
       await target.play();
     } catch (error) {
@@ -123,39 +134,12 @@ class DlnaCastController extends ChangeNotifier {
       return;
     }
     if (session != _session) return;
+    _request.episodeIndex = index;
+    if (url == null && identical(_request.episodes, content.videoList)) {
+      onEpisodeChanged(index);
+    }
     _setState(DlnaCastState.playing);
-    _schedulePoll(session);
-  }
-
-  Future<void> playEpisode(int index) async {
-    if (device == null || index < 0 || index >= content.videoList.length) {
-      return;
-    }
-    final session = ++_session;
-    _poll?.cancel();
-    _setState(DlnaCastState.loading);
-    String? url;
-    try {
-      url = await content.resolveEpisodeUrl(index);
-    } catch (error) {
-      Log.w('Dlna', 'DLNA 解析剧集失败: $error');
-    }
-    if (session != _session) return;
-    if (url == null || url.isEmpty) {
-      _setState(DlnaCastState.error);
-      return;
-    }
-    episodeIndex = index;
-    onEpisodeChanged(index);
-    await _cast(url);
-  }
-
-  /// One request pair in flight at a time; the next poll is scheduled after.
-  void _schedulePoll(int session) {
-    _poll = Timer(
-      const Duration(seconds: 2),
-      () => unawaited(_pollOnce(session)),
-    );
+    unawaited(_pollOnce(session));
   }
 
   Future<void> _pollOnce(int session) async {
@@ -164,7 +148,13 @@ class DlnaCastController extends ChangeNotifier {
     try {
       final (info, position) = await (
         target.getTransportInfo(),
-        hasListeners ? target.position() : Future<String?>.value(),
+        // Some renderers implement transport state without position reporting.
+        hasListeners
+            ? target.position().then<String?>(
+                (value) => value,
+                onError: (Object _) => null,
+              )
+            : Future<String?>.value(),
       ).wait;
       if (session != _session) return;
       if (position != null && !_seeking) {
@@ -186,8 +176,9 @@ class DlnaCastController extends ChangeNotifier {
         case 'STOPPED' when _started:
           _started = false;
           if (autoNext) {
-            if (hasNext) {
-              unawaited(playEpisode(episodeIndex + 1));
+            final next = _numbering.nextIndex(episodeIndex);
+            if (next != null) {
+              unawaited(_playEpisode(next));
             } else {
               _setState(DlnaCastState.finished);
             }
@@ -200,7 +191,9 @@ class DlnaCastController extends ChangeNotifier {
     } catch (_) {
       // 渲染器偶尔丢弃轮询请求；保持连接，下一轮再取状态。
     }
-    if (session == _session) _schedulePoll(session);
+    if (session == _session) {
+      _poll = Timer(const Duration(seconds: 2), () => _pollOnce(session));
+    }
   }
 
   Future<void> seek(Duration position) async {
@@ -244,6 +237,7 @@ class DlnaCastController extends ChangeNotifier {
     _poll?.cancel();
     _seeking = false;
     device = null;
+    _request = content.request;
     progress.value = (Duration.zero, Duration.zero);
     notifyListeners();
     try {
@@ -290,12 +284,12 @@ class DlnaCastPanel extends StatelessWidget {
   final DlnaCastController controller;
 
   /// Cast when a device is picked; ignored while already connected.
-  final String url;
+  final String Function() url;
 
   static Future<void> show(
     BuildContext context,
     DlnaCastController controller, {
-    required String url,
+    required String Function() url,
   }) {
     if (!controller.connected) unawaited(controller.startSearch());
     return showPlayerSettingsPanel(
@@ -411,7 +405,7 @@ class DlnaCastPanel extends StatelessWidget {
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () {
                         HapticFeedback.mediumImpact();
-                        controller.select(device, url);
+                        controller.select(device, url());
                       },
                     ),
                   ),
@@ -443,9 +437,11 @@ class DlnaCastPanel extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
     );
 
-    void step(int delta) {
+    final previous = c._numbering.previousIndex(c.episodeIndex);
+    final next = c._numbering.nextIndex(c.episodeIndex);
+    void step(int index) {
       HapticFeedback.lightImpact();
-      c.playEpisode(c.episodeIndex + delta);
+      c._playEpisode(index);
     }
 
     return SingleChildScrollView(
@@ -494,7 +490,7 @@ class DlnaCastPanel extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    '${c.content.title} · ${c.episodeTitle}',
+                    '${c._request.title} · ${c.episodeTitle}',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleMedium?.copyWith(
@@ -520,8 +516,8 @@ class DlnaCastPanel extends StatelessWidget {
                         tooltip: '上一集',
                         iconSize: 28,
                         style: stepStyle,
-                        onPressed: !busy && c.hasPrevious
-                            ? () => step(-1)
+                        onPressed: !busy && previous != null
+                            ? () => step(previous)
                             : null,
                         icon: const Icon(Icons.skip_previous_rounded),
                       ),
@@ -560,7 +556,9 @@ class DlnaCastPanel extends StatelessWidget {
                         tooltip: '下一集',
                         iconSize: 28,
                         style: stepStyle,
-                        onPressed: !busy && c.hasNext ? () => step(1) : null,
+                        onPressed: !busy && next != null
+                            ? () => step(next)
+                            : null,
                         icon: const Icon(Icons.skip_next_rounded),
                       ),
                     ],
@@ -581,8 +579,8 @@ class DlnaCastPanel extends StatelessWidget {
               contentPadding: const EdgeInsets.symmetric(horizontal: 16),
               title: Text('自动播放下一集', style: theme.textTheme.bodyLarge),
               subtitle: Text(
-                c.hasNext
-                    ? '剩余 ${c.content.videoList.length - c.episodeIndex - 1} 集'
+                next != null
+                    ? '剩余 ${c._numbering.remainingAfter(c.episodeIndex)} 集'
                     : '已是最后一集',
                 style: mutedSmall,
               ),

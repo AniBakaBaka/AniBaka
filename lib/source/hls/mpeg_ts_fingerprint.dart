@@ -4,40 +4,12 @@ import 'dart:typed_data';
 ///
 /// 用于判断某个分片是否与清单主体来自同一次编码。拼接进来的广告通常与正片
 /// 不是同一次编码，宽高、H.264 level、profile 至少有一项不同。
-class HlsVideoFingerprint {
-  const HlsVideoFingerprint({
-    required this.width,
-    required this.height,
-    required this.levelIdc,
-    required this.profileIdc,
-  });
-
-  /// 显示宽度（已扣除 SPS 里的 frame cropping）。
-  final int width;
-
-  /// 显示高度（已扣除 SPS 里的 frame cropping）。
-  final int height;
-
-  /// H.264 `level_idc`，如 40 = level 4.0、50 = level 5.0。
-  final int levelIdc;
-
-  /// H.264 `profile_idc`，如 100 = High。
-  final int profileIdc;
-
-  @override
-  String toString() => '${width}x$height/L$levelIdc/P$profileIdc';
-
-  @override
-  bool operator ==(Object other) =>
-      other is HlsVideoFingerprint &&
-      other.width == width &&
-      other.height == height &&
-      other.levelIdc == levelIdc &&
-      other.profileIdc == profileIdc;
-
-  @override
-  int get hashCode => Object.hash(width, height, levelIdc, profileIdc);
-}
+typedef HlsVideoFingerprint = ({
+  int width,
+  int height,
+  int levelIdc,
+  int profileIdc,
+});
 
 /// 从 MPEG-TS 分片前缀里读视频编码参数。
 ///
@@ -140,7 +112,7 @@ class MpegTsFingerprint {
   }
 
   /// 找到连续三个同步字节对齐的位置，避开少数播放器在流前塞入的杂字节。
-  static int? findPacketStart(Uint8List bytes, {int from = 0}) {
+  static int? findPacketStart(List<int> bytes, {int from = 0}) {
     final limit = bytes.length - packetSize * 2;
     for (var offset = from; offset < limit; offset++) {
       if (bytes[offset] != _syncByte) continue;
@@ -262,7 +234,7 @@ class MpegTsFingerprint {
           (2 - frameMbsOnly) * heightInMapUnits * 16 -
           cropUnitY * (cropTop + cropBottom);
       if (width <= 0 || height <= 0) return null;
-      return HlsVideoFingerprint(
+      return (
         width: width,
         height: height,
         levelIdc: levelIdc,

@@ -164,13 +164,4 @@ class PrefetchedMedia {
   final String source, episodeId;
   final int episodeIndex, lineIndex, resolvedAt;
   final PlaybackMedia media;
-
-  bool matches(String sourceKey, int episode, int line, String id, int now) =>
-      source == sourceKey &&
-      episodeIndex == episode &&
-      lineIndex == line &&
-      episodeId == id &&
-      media.url.isNotEmpty &&
-      now >= resolvedAt &&
-      now - resolvedAt <= const Duration(minutes: 10).inMilliseconds;
 }

@@ -48,30 +48,25 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
     super.dispose();
   }
 
-  Future<void> _save() => DanmakuController.saveSettings(_controller);
-
-  void _update(DanmakuOption option) {
-    setState(() => _controller.updateOption(option));
-    _save();
+  void _edit(VoidCallback change) {
+    _controller.editSettings(() => setState(change));
   }
 
   void _addWord() {
     final word = _word.text.trim();
     _word.clear();
     if (word.isEmpty) return;
-    setState(() => _controller.addBlockWord(word));
-    _save();
+    _edit(() => _controller.addBlockWord(word));
   }
 
   void _reset() {
-    setState(
+    _edit(
       () => _controller
         ..updateOption(DanmakuOption(fontSize: DanmakuOption.defaultFontSize))
         ..blockWords = const []
         ..blockRepeat = false
         ..blockColor = false,
     );
-    _save();
     showSnackBar('已恢复默认设置');
   }
 
@@ -95,7 +90,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
       min: min,
       max: max,
       divisions: divisions,
-      onChanged: (v) => _update(change(v)),
+      onChanged: (v) => _edit(() => _controller.updateOption(change(v))),
     );
 
     return PanelContainer(
@@ -137,11 +132,13 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               if (!o.hideTop) 1,
               if (!o.hideBottom) 2,
             },
-            onSelectionChanged: (shown) => _update(
-              o.copyWith(
-                hideScroll: !shown.contains(0),
-                hideTop: !shown.contains(1),
-                hideBottom: !shown.contains(2),
+            onSelectionChanged: (shown) => _edit(
+              () => _controller.updateOption(
+                o.copyWith(
+                  hideScroll: !shown.contains(0),
+                  hideTop: !shown.contains(1),
+                  hideBottom: !shown.contains(2),
+                ),
               ),
             ),
           ),
@@ -203,7 +200,9 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
                 title: '字体',
                 value: o.fontFamily,
                 options: AppFonts.fontOptions,
-                onChanged: (v) => _update(o.copyWith(fontFamily: v)),
+                onChanged: (v) => _edit(
+                  () => _controller.updateOption(o.copyWith(fontFamily: v)),
+                ),
               ),
             ],
           ),
@@ -212,18 +211,12 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
           PanelSwitchTile(
             title: '屏蔽重复弹幕',
             value: _controller.blockRepeat,
-            onChanged: (v) {
-              setState(() => _controller.blockRepeat = v);
-              _save();
-            },
+            onChanged: (v) => _edit(() => _controller.blockRepeat = v),
           ),
           PanelSwitchTile(
             title: '屏蔽彩色弹幕',
             value: _controller.blockColor,
-            onChanged: (v) {
-              setState(() => _controller.blockColor = v);
-              _save();
-            },
+            onChanged: (v) => _edit(() => _controller.blockColor = v),
           ),
           const SizedBox(height: 8),
           TextField(
@@ -255,10 +248,8 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
                   InputChip(
                     label: Text(word),
                     deleteButtonTooltipMessage: '移除屏蔽词',
-                    onDeleted: () {
-                      setState(() => _controller.removeBlockWord(word));
-                      _save();
-                    },
+                    onDeleted: () =>
+                        _edit(() => _controller.removeBlockWord(word)),
                   ),
               ],
             ),

@@ -1,217 +1,232 @@
 import 'dart:convert';
-import 'package:baka/core/network_service.dart';
 
+import 'package:baka/core/network_service.dart';
+import 'package:baka/storage/storage_config.dart';
 import 'package:baka/storage/storage_provider.dart';
 import 'package:dio/dio.dart';
 import 'package:http_parser/http_parser.dart';
 import 'package:xml/xml_events.dart';
 
 class WebDavStorageProvider extends StorageProvider {
-  static const _propfindBody = '''<?xml version="1.0" encoding="utf-8"?>
-<D:propfind xmlns:D="DAV:">
-  <D:prop>
-    <D:displayname/>
-    <D:getcontentlength/>
-    <D:getlastmodified/>
-    <D:resourcetype/>
-  </D:prop>
-</D:propfind>''';
-
-  final String _baseUrl;
-  final String rootPath;
-  final Dio _dio;
-
-  @override
-  final String displayName;
-
-  @override
-  final Map<String, String>? httpHeaders;
-
-  late final Uri _baseUri = Uri.parse(_baseUrl);
-  late final String _basePath = StoragePath.trimTrailingSlash(_baseUri.path);
-
-  WebDavStorageProvider({
-    required String baseUrl,
-    required String username,
-    required String password,
-    this.rootPath = '/',
-    String? name,
-  }) : _baseUrl = StoragePath.trimTrailingSlash(baseUrl.trim()),
-       displayName = name ?? 'WebDAV',
-       httpHeaders = username.isEmpty && password.isEmpty
-           ? null
-           : Map.unmodifiable({
-               'Authorization': _basicAuth(username, password),
-             }),
-       _dio = NetworkService.createDio(
-         BaseOptions(
-           baseUrl: StoragePath.trimTrailingSlash(baseUrl.trim()),
-           connectTimeout: const Duration(seconds: 15),
-           receiveTimeout: const Duration(seconds: 30),
-           headers: username.isEmpty && password.isEmpty
-               ? null
-               : {'Authorization': _basicAuth(username, password)},
-           validateStatus: (status) => status != null && status < 600,
-         ),
-       );
-
-  static String _basicAuth(String username, String password) =>
-      'Basic ${base64Encode(utf8.encode('$username:$password'))}';
-
-  Future<bool> testConnection() async {
-    try {
-      final response = await _dio.request<Object?>(
-        rootPath,
-        options: Options(method: 'PROPFIND', headers: const {'Depth': '0'}),
-      );
-      return response.statusCode == 200 || response.statusCode == 207;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  @override
-  Future<List<StorageItem>> listDirectory(String path) async {
-    final requestPath = path.endsWith('/') ? path : '$path/';
-    try {
-      final response = await _dio.request<Object?>(
-        requestPath,
-        data: _propfindBody,
-        options: Options(
-          method: 'PROPFIND',
-          headers: const {'Depth': '1', 'Content-Type': 'application/xml'},
-        ),
-      );
-      if (response.statusCode != 207) return const [];
-
-      return _parseMultiStatus(response.data?.toString() ?? '', requestPath);
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  @override
-  String playableUrl(String path) {
-    final baseSegments = _baseUri.pathSegments.where((part) => part.isNotEmpty);
-    final fileSegments = path
-        .replaceAll('\\', '/')
-        .split('/')
-        .where((part) => part.isNotEmpty);
-    return _baseUri
-        .replace(userInfo: '', pathSegments: [...baseSegments, ...fileSegments])
+  WebDavStorageProvider(StorageConfig config)
+    : displayName = config.name,
+      httpHeaders = config.username.isEmpty && config.password.isEmpty
+          ? null
+          : {
+              'Authorization':
+                  'Basic ${base64Encode(utf8.encode('${config.username}:${config.password}'))}',
+            } {
+    final base = Uri.parse(config.path.trim());
+    // A configured root may already contain URL escapes. Keep those escapes
+    // while letting Uri encode spaces, '#' and '?' entered as path characters.
+    final path = [base.path, config.rootPath]
+        .expand((part) => part.split('/'))
+        .where((part) => part.isNotEmpty)
+        .join('/');
+    rootPath = base
+        .replace(userInfo: '', path: path.isEmpty ? '/' : '/$path/')
         .toString();
   }
 
+  static const _ns = 'DAV:';
+  static final _success = RegExp(r'^HTTP/\S+ 2\d\d\b');
+  static const _properties =
+      '<propfind xmlns="DAV:"><prop><displayname/>'
+      '<getcontentlength/><getlastmodified/><resourcetype/></prop></propfind>';
+
   @override
-  void dispose() => _dio.close();
+  final String displayName;
+  @override
+  late final String rootPath;
+  @override
+  final Map<String, String>? httpHeaders;
+  CancelToken? _request;
 
-  List<StorageItem> _parseMultiStatus(String xml, String requestPath) {
-    final requestedPath = StoragePath.trimTrailingSlash(
-      '$_basePath$requestPath',
-    );
-    final items = <StorageItem>[];
+  late final _dio = NetworkService.createDio(
+    BaseOptions(
+      headers: httpHeaders,
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 30),
+      validateStatus: (status) => status == 207,
+      receiveDataWhenStatusError: false,
+    ),
+  );
 
-    var inResponse = false;
-    var isDirectory = false;
-    String? activeField;
-    StringBuffer? text;
-    String? href;
-    String? displayName;
-    String? sizeText;
-    String? modifiedText;
+  Future<void> testConnection() async {
+    await _readDirectory(rootPath, depth: '0');
+  }
 
-    for (final event in parseEvents(xml, validateNesting: true)) {
-      if (event is XmlStartElementEvent) {
-        final tag = event.localName.toLowerCase();
-        if (tag == 'response') {
-          inResponse = true;
-          isDirectory = false;
-          href = null;
-          displayName = null;
-          sizeText = null;
-          modifiedText = null;
-        } else if (inResponse && tag == 'collection') {
-          isDirectory = true;
-        } else if (inResponse &&
-            (tag == 'href' ||
-                tag == 'displayname' ||
-                tag == 'getcontentlength' ||
-                tag == 'getlastmodified')) {
-          activeField = tag;
-          text = StringBuffer();
-        }
-        continue;
-      }
+  @override
+  Future<StorageDirectory> listDirectory(String path) =>
+      _readDirectory(path, depth: '1');
 
-      if (event is XmlTextEvent && text != null) {
-        text.write(event.value);
-        continue;
-      }
-      if (event is XmlCDATAEvent && text != null) {
-        text.write(event.value);
-        continue;
-      }
-      if (event is! XmlEndElementEvent) continue;
-
-      final tag = event.localName.toLowerCase();
-      if (activeField == tag) {
-        final value = text.toString().trim();
-        switch (tag) {
-          case 'href':
-            href = value;
-          case 'displayname':
-            displayName = value;
-          case 'getcontentlength':
-            sizeText = value;
-          case 'getlastmodified':
-            modifiedText = value;
-        }
-        activeField = null;
-        text = null;
-      }
-
-      if (tag != 'response') continue;
-      inResponse = false;
-
-      final rawHref = href;
-      if (rawHref == null || rawHref.isEmpty) continue;
-      final hrefUri = Uri.tryParse(rawHref);
-      var hrefPath = Uri.decodeFull(hrefUri?.path ?? rawHref);
-      if (StoragePath.trimTrailingSlash(hrefPath) == requestedPath) continue;
-
-      final name = displayName?.isNotEmpty == true
-          ? displayName!
-          : StoragePath.name(hrefPath);
-      if (name.isEmpty || name.startsWith('.')) continue;
-
-      if (_basePath.isNotEmpty &&
-          _basePath != '/' &&
-          (hrefPath == _basePath || hrefPath.startsWith('$_basePath/'))) {
-        hrefPath = hrefPath.substring(_basePath.length);
-        if (hrefPath.isEmpty) hrefPath = '/';
-      }
-
-      DateTime? modified;
-      if (modifiedText?.isNotEmpty == true) {
-        try {
-          modified = parseHttpDate(modifiedText!);
-        } on FormatException {
-          modified = DateTime.tryParse(modifiedText!);
-        }
-      }
-
-      items.add(
-        StorageItem(
-          name: name,
-          path: hrefPath,
-          type: isDirectory ? StorageItemType.directory : StorageItemType.file,
-          size: int.tryParse(sizeText ?? ''),
-          modified: modified,
+  Future<StorageDirectory> _readDirectory(
+    String path, {
+    required String depth,
+  }) async {
+    final uri = Uri.parse(path);
+    final directory = uri.path.endsWith('/')
+        ? uri
+        : uri.replace(path: '${uri.path}/');
+    _request?.cancel();
+    final request = _request = CancelToken();
+    try {
+      final response = await _dio.requestUri<ResponseBody>(
+        directory,
+        cancelToken: request,
+        data: _properties,
+        options: Options(
+          method: 'PROPFIND',
+          headers: {'Depth': depth},
+          contentType: 'application/xml; charset=utf-8',
+          responseType: ResponseType.stream,
         ),
       );
-    }
+      final items = <StorageItem>[];
+      var hasOtherFiles = false;
+      var foundDirectory = false;
+      await _readResponses(response.data!.stream, (fields) {
+        final href = directory.resolve(fields['href']!);
+        final self =
+            href.path == directory.path || '${href.path}/' == directory.path;
+        if (!self && !href.path.startsWith(directory.path)) return;
+        final status = fields['status'];
+        if (status != null && !_success.hasMatch(status)) {
+          if (self) throw FormatException('无法读取目录：$status');
+          return;
+        }
+        final isDirectory = fields['resourcetype'] == 'collection';
+        if (self) {
+          foundDirectory = isDirectory;
+          return;
+        }
 
-    StoragePath.sort(items);
-    return items;
+        final label = fields['displayname'];
+        final size = fields['getcontentlength'];
+        final modified = fields['getlastmodified'];
+        final filename = href.pathSegments.lastWhere((part) => part.isNotEmpty);
+        final name = label == null || label.isEmpty ? filename : label;
+        if (name.startsWith('.')) return;
+        if (!isDirectory &&
+            !StorageItem.isVideoName(filename) &&
+            (name == filename || !StorageItem.isVideoName(name))) {
+          hasOtherFiles = true;
+          return;
+        }
+        DateTime? lastModified;
+        if (modified != null && modified.isNotEmpty) {
+          try {
+            lastModified = parseHttpDate(modified);
+          } on FormatException {
+            lastModified = DateTime.tryParse(modified);
+          }
+        }
+        // Keep the escaped href and the configured origin for listing and playback.
+        items.add(
+          StorageItem(
+            name: name,
+            path: directory
+                .replace(
+                  path: href.path,
+                  query: href.hasQuery ? href.query : null,
+                )
+                .toString(),
+            isDirectory: isDirectory,
+            size: size == null ? null : int.tryParse(size),
+            modified: lastModified,
+          ),
+        );
+      });
+      if (!foundDirectory) throw const FormatException('服务器未返回请求的目录');
+      return StorageDirectory(items, hasOtherFiles: hasOtherFiles);
+    } finally {
+      if (_request == request) _request = null;
+    }
+  }
+
+  static Future<void> _readResponses(
+    Stream<List<int>> body,
+    void Function(Map<String, String>) onResponse,
+  ) async {
+    final batches = utf8.decoder
+        .bind(body)
+        .toXmlEvents(
+          validateNesting: true,
+          validateDocument: true,
+          withParent: true,
+        )
+        .normalizeEvents();
+    const children = {
+      '/': {'multistatus'},
+      'multistatus': {'response'},
+      'response': {'href', 'status', 'propstat'},
+      'propstat': {'prop', 'status'},
+      'prop': {
+        'displayname',
+        'getcontentlength',
+        'getlastmodified',
+        'resourcetype',
+      },
+      'resourcetype': {'collection'},
+    };
+    final path = <String>[];
+    final response = <String, String>{};
+    final group = <String, String>{};
+    final text = StringBuffer();
+    var textDepth = 0;
+    await for (final batch in batches) {
+      for (final event in batch) {
+        if (event is XmlStartElementEvent) {
+          final name = event.localName;
+          final parent = path.lastOrNull ?? '/';
+          // An unknown parent or namespace excludes its subtree.
+          final tag =
+              children[parent]?.contains(name) == true &&
+                  event.namespaceUri == _ns
+              ? name
+              : '';
+          path.add(tag);
+          if (tag == 'resourcetype') {
+            group[tag] = '';
+          } else if (tag == 'collection') {
+            group['resourcetype'] = tag;
+          } else if (tag == 'href' ||
+              tag == 'status' ||
+              (parent == 'prop' && tag.isNotEmpty)) {
+            textDepth = path.length;
+          }
+          if (!event.isSelfClosing) continue;
+        } else if (event is! XmlEndElementEvent) {
+          if (textDepth != 0) {
+            if (event is XmlTextEvent) text.write(event.value);
+            if (event is XmlCDATAEvent) text.write(event.value);
+          }
+          continue;
+        }
+        final tag = path.removeLast();
+        if (textDepth == path.length + 1) {
+          final target = path.last == 'response' ? response : group;
+          target[tag] = text.toString().trim();
+          text.clear();
+          textDepth = 0;
+        } else if (tag == 'propstat') {
+          // A propstat's status can follow its properties.
+          final status = group.remove('status');
+          if (status == null || _success.hasMatch(status)) {
+            response.addAll(group);
+          }
+          group.clear();
+        } else if (tag == 'response') {
+          onResponse(response);
+          response.clear();
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _request?.cancel();
+    _dio.close(force: true);
   }
 }

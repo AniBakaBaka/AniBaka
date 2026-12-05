@@ -14,7 +14,7 @@ import 'package:baka/widgets/anime_detail/anime_detail_placeholder.dart';
 import 'package:baka/widgets/baka_player/controller.dart';
 import 'package:baka/widgets/baka_player/view.dart';
 import 'package:baka/widgets/comment/comment_widget.dart';
-import 'package:baka/widgets/player/player_tab.dart';
+import 'package:baka/widgets/common/retained_tab.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
 import 'package:baka/widgets/platform/windows/windows_episode_list.dart';
 import 'package:baka/widgets/platform/windows/windows_title_bar.dart';
@@ -460,7 +460,7 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
               child: TabBarView(
                 physics: const NeverScrollableScrollPhysics(),
                 children: [
-                  PlayerTab(
+                  RetainedTab(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: WindowsEpisodeList(

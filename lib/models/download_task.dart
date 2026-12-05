@@ -4,7 +4,10 @@ enum DownloadStatus { waiting, downloading, paused, completed, failed }
 
 enum DownloadTaskKind { file, hls }
 
+typedef DownloadProgress = ({int bytes, int total, double fraction});
+
 class DownloadTask {
+  static final _kinds = DownloadTaskKind.values.asNameMap();
   final String id;
   final String url;
   final String filename;
@@ -13,15 +16,13 @@ class DownloadTask {
   final String? thumbnail;
   final int? bgmId;
   final int? episodeIndex;
+  final int? episodeNumber;
   final DownloadTaskKind kind;
   String? danmakuPath;
   String? filePath;
 
   final ValueNotifier<DownloadStatus> statusNotifier;
-  final ValueNotifier<double> progressNotifier;
-  final ValueNotifier<int> downloadedBytesNotifier;
-
-  int totalBytes;
+  final ValueNotifier<DownloadProgress> progress;
   final DateTime createdAt;
   DateTime? completedAt;
 
@@ -34,34 +35,26 @@ class DownloadTask {
     this.thumbnail,
     this.bgmId,
     this.episodeIndex,
+    int? episodeNumber,
     DownloadTaskKind? kind,
     this.danmakuPath,
     DownloadStatus status = DownloadStatus.waiting,
-    double progress = 0.0,
-    int downloadedBytes = 0,
-    this.totalBytes = 0,
+    DownloadProgress progress = (bytes: 0, total: 0, fraction: 0),
     this.filePath,
     DateTime? createdAt,
     this.completedAt,
   }) : statusNotifier = ValueNotifier(status),
-       progressNotifier = ValueNotifier(progress),
-       downloadedBytesNotifier = ValueNotifier(downloadedBytes),
+       progress = ValueNotifier(progress),
+       episodeNumber = episodeNumber ?? episodeIndex,
        kind = kind ?? inferKind(url),
        createdAt = createdAt ?? DateTime.now();
 
   DownloadStatus get status => statusNotifier.value;
   set status(DownloadStatus s) => statusNotifier.value = s;
 
-  double get progress => progressNotifier.value;
-  set progress(double p) => progressNotifier.value = p;
-
-  int get downloadedBytes => downloadedBytesNotifier.value;
-  set downloadedBytes(int b) => downloadedBytesNotifier.value = b;
-
   void dispose() {
     statusNotifier.dispose();
-    progressNotifier.dispose();
-    downloadedBytesNotifier.dispose();
+    progress.dispose();
   }
 
   Map<String, dynamic> toJson() => {
@@ -73,18 +66,19 @@ class DownloadTask {
     'thumbnail': thumbnail,
     'bgmId': bgmId,
     'episodeIndex': episodeIndex,
+    'episodeNumber': episodeNumber,
     'kind': kind.name,
     'danmakuPath': danmakuPath,
     'status': status.index,
-    'progress': progress,
-    'downloadedBytes': downloadedBytes,
-    'totalBytes': totalBytes,
+    'progress': progress.value.fraction,
+    'downloadedBytes': progress.value.bytes,
+    'totalBytes': progress.value.total,
     'createdAt': createdAt.millisecondsSinceEpoch,
     'completedAt': completedAt?.millisecondsSinceEpoch,
     'filePath': filePath,
   };
 
-  factory DownloadTask.fromJson(Map<String, dynamic> json) => DownloadTask(
+  factory DownloadTask.fromJson(Map json) => DownloadTask(
     id: json['id'],
     url: json['url'],
     filename: json['filename'],
@@ -93,12 +87,15 @@ class DownloadTask {
     thumbnail: json['thumbnail'],
     bgmId: json['bgmId'],
     episodeIndex: json['episodeIndex'],
-    kind: DownloadTaskKind.values.asNameMap()[json['kind']],
+    episodeNumber: json['episodeNumber'],
+    kind: _kinds[json['kind']],
     danmakuPath: json['danmakuPath'],
     status: DownloadStatus.values[json['status'] ?? 0],
-    progress: (json['progress'] ?? 0.0).toDouble(),
-    downloadedBytes: json['downloadedBytes'] ?? 0,
-    totalBytes: json['totalBytes'] ?? 0,
+    progress: (
+      fraction: (json['progress'] as num?)?.toDouble() ?? 0,
+      bytes: json['downloadedBytes'] as int? ?? 0,
+      total: json['totalBytes'] as int? ?? 0,
+    ),
     createdAt: json['createdAt'] != null
         ? DateTime.fromMillisecondsSinceEpoch(json['createdAt'])
         : null,
@@ -108,7 +105,6 @@ class DownloadTask {
     filePath: json['filePath'],
   );
 
-  /// `.m3u8` 是 `m3u8` 的子串，两次扫描里第一次恒被第二次覆盖。
   static DownloadTaskKind inferKind(String url) =>
       url.toLowerCase().contains('m3u8')
       ? DownloadTaskKind.hls

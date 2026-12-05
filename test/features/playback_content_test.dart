@@ -2,20 +2,29 @@ import '../support/app_dependencies.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:baka/core/app_storage.dart';
 import 'package:hive/hive.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/models/app_user.dart';
+import 'package:baka/models/token_response.dart';
+import 'package:baka/models/download_task.dart';
 import 'package:baka/models/playback_episode.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/models/skip_segment.dart';
+import 'package:baka/pages/player/dlna_page.dart';
 import 'package:baka/services/collection/collection_repository.dart';
+import 'package:baka/services/download/download_manager.dart';
 import 'package:baka/services/playback/history_repository.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
 import 'package:baka/services/playback/playback_content.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/source_adapter.dart';
+import 'package:baka/widgets/episode/episode_list_dialog.dart';
+import 'package:dlna_dart/dlna.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -23,7 +32,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Replaces the shared transport with one that records request paths.
 List<String> _recordRequestPaths(
-  http.Response Function(http.Request request) respond,
+  FutureOr<http.Response> Function(http.Request request) respond,
 ) {
   final paths = <String>[];
   final client = MockClient((request) async {
@@ -46,6 +55,39 @@ http.Response _jsonResponse(Map<String, Object?> envelope) => http.Response(
   200,
   headers: const {'content-type': 'application/json; charset=utf-8'},
 );
+
+class _Renderer extends Fake implements DLNADevice {
+  final urls = <String>[];
+  var transport = 'PLAYING';
+
+  @override
+  Future<String> setUrl(String url, {String title = '', Object? type}) async {
+    urls.add(url);
+    return '';
+  }
+
+  @override
+  Future<String> play() async => transport = 'PLAYING';
+
+  @override
+  Future<String> position() async => throw UnsupportedError('GetPositionInfo');
+
+  @override
+  Future<String> getTransportInfo() async =>
+      '<CurrentTransportState>$transport</CurrentTransportState>';
+}
+
+class _DownloadQueue extends DownloadService {
+  final batch = <DownloadTask>[];
+  @override
+  Future<void> init() async {}
+  @override
+  int addTasks(Iterable<DownloadTask> newTasks) {
+    final previous = batch.length;
+    batch.addAll(newTasks);
+    return batch.length - previous;
+  }
+}
 
 class _KeepAliveAdapter extends SourceAdapter {
   _KeepAliveAdapter()
@@ -121,6 +163,68 @@ void main() {
       Instances.sp = await SharedPreferences.getInstance();
       configurePlaybackServices();
     });
+    test(
+      'clearing history discards an older read and orders the next sync after deletion',
+      () async {
+        await Hive.openBox<List>(
+          AppStorage.playHistoryBoxName,
+          bytes: Uint8List(0),
+        );
+        addTearDown(Hive.close);
+        await historyRepository.session.login(
+          const TokenResponse('access'),
+          const AppUser(id: 1, name: 'user', qq: '', sign: '', level: 0),
+        );
+        final old = Completer<http.Response>();
+        final deletion = Completer<http.Response>();
+        final reading = Completer<void>();
+        final deleting = Completer<void>();
+        final paths = _recordRequestPaths((request) {
+          if (request.method == 'DELETE') {
+            deleting.complete();
+            return deletion.future;
+          }
+          if (!reading.isCompleted) {
+            reading.complete();
+            return old.future;
+          }
+          return _jsonResponse({
+            'code': 0,
+            'data': {'list': []},
+          });
+        });
+        final stale = historyRepository.syncRemoteToLocal();
+        await reading.future;
+        final clear = historyRepository.clearHistory();
+        await deleting.future;
+        final next = historyRepository.syncRemoteToLocal();
+        old.complete(
+          _jsonResponse({
+            'code': 0,
+            'data': {
+              'list': [
+                {
+                  'video_id': 1,
+                  'video_title': 'Old',
+                  'play_progress': 30,
+                  'video_duration': 60,
+                },
+              ],
+            },
+          }),
+        );
+        await stale;
+        expect(historyRepository.getHistoryList(), isEmpty);
+        expect(paths, hasLength(2));
+        deletion.complete(_jsonResponse({'code': 0}));
+        await Future.wait([clear, next]);
+        expect(paths, [
+          '/api/v1/play-history',
+          '/api/v1/play-history-clear',
+          '/api/v1/play-history',
+        ]);
+      },
+    );
     test(
       'history matches an episode by number after a source reorders its catalog',
       () async {
@@ -216,6 +320,35 @@ void main() {
       },
     );
 
+    test('不同源未绑定的同名同编号作品分别保留续播选集', () async {
+      await Hive.openBox<List>(
+        AppStorage.playHistoryBoxName,
+        bytes: Uint8List(0),
+      );
+      addTearDown(Hive.close);
+      final a = PlaybackRequest(
+        source: 'a',
+        metadata: {'id': 1, 'title': 'Show'},
+      );
+      final b = PlaybackRequest(source: 'b', metadata: a.metadata);
+      await historyRepository.rememberEpisode(
+        request: a,
+        episodeIndex: 3,
+        episodeNumber: 4,
+        urlIndex: 2,
+      );
+      expect(historyRepository.getResumeSelection(b), isNull);
+      await historyRepository.rememberEpisode(
+        request: b,
+        episodeIndex: 0,
+        urlIndex: 1,
+      );
+      expect(historyRepository.getResumeSelection(a)?.lineIndex, 2);
+      expect(historyRepository.getResumeSelection(b)?.episodeIndex, 0);
+      await AppStorage.playHistoryBox.delete('resume');
+      expect(historyRepository.getResumeSelection(a), isNull);
+    });
+
     test('leaving playback cancels danmaku without a network notice', () async {
       DanmakuController.clearCache();
       final client = _PendingDanmakuClient();
@@ -300,6 +433,99 @@ void main() {
         expect(content.request.prefetched, isNull);
       },
     );
+    testWidgets('投屏按集号续播，缺集时跳到下一部可播剧集', (tester) async {
+      final content = PlaybackContent(
+        sources: sourceRepository,
+        collections: collections,
+        history: historyRepository,
+        request: PlaybackRequest(
+          source: '_local',
+          episodeIndex: 1,
+          episodes: const [
+            PlaybackEpisode(title: 'EP3', lines: ['three']),
+            PlaybackEpisode(title: 'EP1', lines: ['one']),
+          ],
+        ),
+      );
+      final changed = <int>[];
+      final cast = DlnaCastController(content, onEpisodeChanged: changed.add);
+      cast.addListener(() {}); // 投屏面板打开时也会读取可选的播放进度。
+      final renderer = _Renderer();
+      await cast.select(renderer, 'one');
+      await tester.pump();
+      renderer.transport = 'STOPPED';
+      await tester.pump(const Duration(seconds: 2));
+      expect(renderer.urls, ['one', 'three']);
+      expect(changed, [0]);
+      renderer.transport = 'STOPPED';
+      await tester.pump(const Duration(seconds: 2));
+      expect(cast.state, DlnaCastState.finished);
+      cast.dispose();
+      await content.dispose();
+    });
+
+    testWidgets('缓存面板关闭、播放页换源退出后仍按提交时的线路入队', (tester) async {
+      final queue = _DownloadQueue();
+      downloads = queue;
+      addTearDown(queue.dispose);
+      final gate = Completer<void>();
+      _recordRequestPaths((r) async {
+        await gate.future;
+        return _jsonResponse({
+          'code': 200,
+          'data': {
+            'url': 'https://cdn.test/${r.url.queryParameters['url']}.mp4',
+          },
+        });
+      });
+      final content = PlaybackContent(
+        sources: sourceRepository,
+        collections: collections,
+        history: historyRepository,
+        request: PlaybackRequest(
+          source: 'internal',
+          lineIndex: 2,
+          metadata: const {'bgmId': 42, 'id': 17, 'title': '原番剧'},
+          episodes: const [
+            PlaybackEpisode(title: 'EP9', lines: ['a', 'b']),
+            PlaybackEpisode(title: 'EP7', lines: ['c', 'd']),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showEpisodeListDialog(
+                  context: context,
+                  content: content,
+                  startInDownloadMode: true,
+                ),
+                child: const Text('打开缓存'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开缓存'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全选'));
+      await tester.pump();
+      await tester.tap(find.text('开始缓存 (2)'));
+      await tester.pumpAndSettle();
+      expect(find.text('取消全选'), findsNothing);
+      content.applySelection((episodeIndex: 0, lineIndex: 1));
+      content.adoptPlaybackRequest(PlaybackRequest(source: '_local'));
+      await content.dispose();
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(queue.batch.map((t) => (t.id, t.url, t.episodeNumber)), [
+        ('internal_17_1', 'https://cdn.test/b.mp4', 9),
+        ('internal_17_2', 'https://cdn.test/d.mp4', 7),
+      ]);
+    });
+
     test('Bangumi subject ids are never queried as post ids', () async {
       final requested = _recordRequestPaths(
         (_) => _jsonResponse(const {'code': 200, 'data': null}),
@@ -317,7 +543,7 @@ void main() {
       );
       addTearDown(service.dispose);
 
-      await service.loadDetail();
+      await service.prepareInitialPlayback();
 
       expect(requested, isEmpty, reason: 'BGM 条目 id 不是贴文 id');
       expect(service.validPostId, isNull);
@@ -346,7 +572,7 @@ void main() {
       );
       addTearDown(service.dispose);
 
-      await service.loadDetail();
+      await service.prepareInitialPlayback();
 
       expect(requested, contains('/post/42'));
       expect(service.validPostId, 42);
@@ -370,7 +596,7 @@ void main() {
           }),
         );
         addTearDown(content.dispose);
-        await content.loadDetail();
+        await content.prepareInitialPlayback();
         expect(content.videoList, hasLength(2));
         expect(content.localFilePath, 'second.mp4');
       },
@@ -420,13 +646,14 @@ void main() {
     test(
       'prefetched media is reused and invalidated by selection and source',
       () async {
+        const episodes = [
+          PlaybackEpisode(title: 'Episode', lines: ['first', 'second']),
+        ];
         final request = PlaybackRequest(
           source: 'fixture',
+          episodes: episodes,
           metadata: {'title': 'Example'},
         );
-        final episodes = [
-          const PlaybackEpisode(title: 'Episode', lines: ['first', 'second']),
-        ];
         request.storePrefetched(
           episodeIndex: 0,
           lineIndex: 1,
@@ -442,12 +669,8 @@ void main() {
           history: historyRepository,
           request: request,
         );
-        service.syncVideoData(episodes);
         final adapter = _KeepAliveAdapter();
-        final media = await service.resolveAdapterPlaybackMedia(
-          adapter,
-          'first',
-        );
+        final media = await service.resolveAdapterPlaybackMedia(adapter);
         expect(media.url, 'https://fixture.test/prefetched.mp4');
         expect(media.httpHeaders['Referer'], 'https://fixture.test');
         service.applySelection((episodeIndex: 0, lineIndex: 2));
@@ -473,7 +696,7 @@ void main() {
       () async {
         final data = <String, Object>{
           'source': 'internal',
-          'videos': '01. 正片\$line-a\n1 正片\$line-b\n02. 下一集\$line-c',
+          'videos': '01. 正片\$line-a\n1 正片\$line-b\n02. 正片\$line-c',
         };
         final service = PlaybackContent(
           sources: sourceRepository,
@@ -481,17 +704,15 @@ void main() {
           history: historyRepository,
           request: PlaybackRequest.fromMap(data),
         );
-        await service.loadDetail();
+        await service.prepareInitialPlayback();
         final episodes = service.videoList;
 
         expect(episodes, hasLength(2));
         expect(episodes.first.title, '01. 正片');
         expect(episodes.first.lines, ['line-a', 'line-b']);
-        service.syncVideoData(
-          episodes,
-          preferredEpisodeIndex: 99,
-          preferredLineIndex: 9,
-        );
+        expect(episodes.last.lines, ['line-c']);
+        expect(PlaybackEpisodeCatalog.countFrom(data), episodes.length);
+        service.applySelection(service.normalizeSelection(99, 9));
         expect(service.currPlayIndex, 1);
         expect(service.currUrl, 1);
         expect(service.currentVideoItem, isA<PlaybackEpisode>());
@@ -503,14 +724,14 @@ void main() {
         sources: sourceRepository,
         collections: collections,
         history: historyRepository,
-        request: PlaybackRequest.fromMap(<String, Object>{
-          'source': 'internal',
-        }),
+        request: PlaybackRequest(
+          source: 'internal',
+          episodes: const [
+            PlaybackEpisode(title: '第一集', lines: ['a', 'b']),
+            PlaybackEpisode(title: '第二集', lines: ['c']),
+          ],
+        ),
       );
-      service.syncVideoData(const [
-        PlaybackEpisode(title: '第一集', lines: ['a', 'b']),
-        PlaybackEpisode(title: '第二集', lines: ['c']),
-      ]);
 
       service.applySelection(service.normalizeSelection(0, 2));
       expect(service.currentEpisodeId, 'b');
@@ -534,7 +755,7 @@ void main() {
       expect(episodes, hasLength(3));
       final episode = episodes[1];
       expect(episode.title, 'ep2');
-      expect(episode.lineCount, 3);
+      expect(episode.lines, ['first', 'second', 'third']);
       expect(episode.lineAt(1), 'first');
       expect(episode.lineAt(2), 'second');
       expect(episode.lineAt(3), 'third');
@@ -557,6 +778,25 @@ void main() {
         expect(PlaybackEpisodeCatalog.episodesOf(data), isEmpty);
       },
     );
+
+    test('混合目录保留半集、空线路和原始的只读线路列表', () {
+      const first = PlaybackEpisode(title: '01. 正片', lines: ['a']);
+      final data = {
+        'videoList': [first, r'1 正片$$b$', r'1.5 正片$c', r'2 正片$d'],
+      };
+      final episodes = PlaybackEpisodeCatalog.episodesOf(data);
+      expect(episodes.map((ep) => ep.lines), [
+        ['a', '', 'b', ''],
+        ['c'],
+        ['d'],
+      ]);
+      expect(PlaybackEpisodeCatalog.countFrom(data), 3);
+      expect(first.lines, ['a']);
+      expect(
+        PlaybackEpisodeCatalog.episodesOf({'videoList': episodes}),
+        same(episodes),
+      );
+    });
 
     test('playback keep-alive follows the active media lifecycle', () async {
       final service = PlaybackContent(
@@ -601,17 +841,16 @@ void main() {
           sources: sourceRepository,
           collections: collections,
           history: historyRepository,
-          request: PlaybackRequest.fromMap(<String, Object>{
-            'source': 'internal',
-          }),
+          request: PlaybackRequest(
+            source: 'internal',
+            episodes: const [
+              PlaybackEpisode(title: 'Episode', lines: ['blocked', 'good']),
+            ],
+          ),
         );
-        service.syncVideoData(const [
-          PlaybackEpisode(title: 'Episode', lines: ['blocked', 'good']),
-        ]);
 
         final media = await service.resolveAdapterPlaybackMedia(
           _KeepAliveAdapter(),
-          'blocked',
         );
 
         expect(media.url, isEmpty);
@@ -619,7 +858,6 @@ void main() {
         service.applySelection(service.normalizeSelection(0, 2));
         final next = await service.resolveAdapterPlaybackMedia(
           _KeepAliveAdapter(),
-          service.currentEpisodeId,
         );
         expect(next.url, 'https://example.com/good.mp4');
         service.dispose();
@@ -656,7 +894,7 @@ void main() {
           }),
         );
 
-        await service.loadDetail();
+        await service.prepareInitialPlayback();
 
         expect(service.isLocalSource, isTrue);
         expect(service.videoList, hasLength(3));

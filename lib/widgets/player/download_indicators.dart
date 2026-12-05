@@ -135,8 +135,8 @@ class _ActiveDownloadIndicatorState extends State<ActiveDownloadIndicator> {
               ],
             ),
             const SizedBox(height: 8),
-            ValueListenableBuilder<double>(
-              valueListenable: current.progressNotifier,
+            ValueListenableBuilder<DownloadProgress>(
+              valueListenable: current.progress,
               child: ValueListenableBuilder<DownloadStatus>(
                 valueListenable: current.statusNotifier,
                 builder: (context, status, _) => Text(
@@ -161,7 +161,7 @@ class _ActiveDownloadIndicatorState extends State<ActiveDownloadIndicator> {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(4),
                       child: LinearProgressIndicator(
-                        value: progress.clamp(0.0, 1.0),
+                        value: progress.fraction,
                         minHeight: 4,
                         backgroundColor: theme.colorScheme.primary.withValues(
                           alpha: 0.1,
@@ -177,7 +177,10 @@ class _ActiveDownloadIndicatorState extends State<ActiveDownloadIndicator> {
                       children: [
                         status!,
                         Text(
-                          '${(progress * 100).toStringAsFixed(0)}%',
+                          current.kind == DownloadTaskKind.file &&
+                                  progress.total == 0
+                              ? formatBytes(progress.bytes)
+                              : '${(progress.fraction * 100).toStringAsFixed(0)}%',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,

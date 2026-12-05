@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:baka/api/api_config.dart';
@@ -22,17 +23,37 @@ class SkipSegmentsService {
     );
   }
 
-  Map<String, dynamic> _read() {
+  String? _savedJson;
+  (String, String, String?)? _savedKeys;
+  Map<String, dynamic> _selected = const {};
+
+  Map<String, dynamic> _read([SkipContext? context]) {
+    final json = Instances.sp.getString(_storageKey);
+    final keys = context == null
+        ? null
+        : (context.sourceKey, context.localKey, context.seriesLocalKey);
+    if (keys != null && keys == _savedKeys && identical(json, _savedJson)) {
+      return _selected;
+    }
+    final Map<String, dynamic> data;
     try {
-      return jsonDecode(Instances.sp.getString(_storageKey) ?? '{}')
-          as Map<String, dynamic>;
-    } catch (_) {
+      final decoded = json == null ? null : jsonDecode(json);
+      data = decoded is Map<String, dynamic> ? decoded : {};
+    } on FormatException {
       return {};
     }
+    if (keys == null) return data;
+    _savedJson = json;
+    _savedKeys = keys;
+    return _selected = {
+      keys.$1: data[keys.$1],
+      keys.$2: data[keys.$2],
+      if (keys.$3 != null) keys.$3!: data[keys.$3],
+    };
   }
 
   SkipContext restoreBinding(SkipContext context) {
-    final saved = _read()[context.sourceKey];
+    final saved = _read(context)[context.sourceKey];
     if (saved is Map && saved['bgm_id'] is int && saved['episode_id'] is int) {
       return context.bind(saved['bgm_id'] as int, saved['episode_id'] as int);
     }
@@ -65,10 +86,9 @@ class SkipSegmentsService {
     if (key == null) throw const FormatException('当前视频没有番剧信息');
     final data = _read();
     final local = data[key] as Map<String, dynamic>? ?? {};
-    local[segment.type] = {
-      ...segment.toJson(),
-      'scope': allEpisodes ? 'series' : 'episode',
-    };
+    local[segment.type] = segment.toJson(
+      scope: allEpisodes ? 'series' : 'episode',
+    );
     local.remove('disabled_${segment.type}');
     data.remove(key);
     data[key] = local;
@@ -99,40 +119,44 @@ class SkipSegmentsService {
     Iterable<SkipSegment> remote, {
     required String message,
   }) {
-    final stored = _read();
-    final local = stored[context.localKey] as Map? ?? {};
-    final series = stored[context.seriesLocalKey] as Map? ?? {};
-    final available = <SkipSegment>[];
+    final stored = _read(context);
+    final local = stored[context.localKey] as Map? ?? const {};
+    final series = stored[context.seriesLocalKey] as Map? ?? const {};
     final enabled = <SkipSegment>[];
+    List<SkipSegment>? available;
+    void add(SkipSegment segment, bool active) {
+      if (active) {
+        enabled.add(segment);
+      } else {
+        available ??= enabled.toList();
+      }
+      available?.add(segment);
+    }
+
     for (final type in const ['op', 'ed']) {
       final value = local[type] ?? series[type];
       final disabled = local['disabled_$type'] == true;
       if (value is Map) {
         final segment = SkipSegment.fromJson(value as Map<String, dynamic>);
-        if (segment.fits(duration)) {
-          available.add(segment);
-          if (!disabled) enabled.add(segment);
-        }
+        if (segment.fits(duration)) add(segment, !disabled);
         // A saved correction for another cut must not fall back to public data.
         continue;
       }
       for (final segment in remote) {
         if (segment.type != type || !segment.canPreview(duration)) continue;
-        available.add(segment);
-        if (!disabled && segment.fits(duration)) enabled.add(segment);
+        add(segment, !disabled && segment.fits(duration));
       }
     }
-    final segments = List<SkipSegment>.unmodifiable(enabled);
     return SkipData(
       context: context,
       disabled: (
         op: local['disabled_op'] == true,
         ed: local['disabled_ed'] == true,
       ),
-      segments: segments,
-      availableSegments: enabled.length == available.length
+      segments: UnmodifiableListView(enabled),
+      editableSegments: available == null
           ? null
-          : List<SkipSegment>.unmodifiable(available),
+          : UnmodifiableListView(available!),
       message: message,
     );
   }

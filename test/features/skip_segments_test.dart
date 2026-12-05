@@ -61,6 +61,22 @@ void main() {
       service.mergeLocal(context, duration, const [], message: 'test');
 
   test(
+    'local reads follow edits and clearing from outside the current player',
+    () async {
+      await service.saveLocal(current, opening);
+      final data = local(current);
+      expect(data.editableSegments, same(data.segments));
+      final other = SkipSegmentsService();
+      await other.disable(current, 'op', true);
+      expect(local(current).segments, isEmpty);
+      expect(local(current).editableSegments.single.id, opening.id);
+      await Instances.sp.clear();
+      expect(local(current).editableSegments, isEmpty);
+      expect(data.segments.single.id, opening.id);
+    },
+  );
+
+  test(
     'OP and ED can be applied independently across episodes and durations',
     () async {
       await service.saveLocal(current, opening, allEpisodes: true);

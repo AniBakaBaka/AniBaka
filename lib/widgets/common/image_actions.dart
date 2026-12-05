@@ -5,11 +5,10 @@ import 'package:baka/instance.dart';
 import 'package:baka/services/download/download_manager.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:device_info_plus/device_info_plus.dart';
+import 'package:baka/utils/gallery_permission.dart';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:saver_gallery/saver_gallery.dart';
 
 final _invalidFileCharsRe = RegExp(r'[<>:"/\\|?*]');
@@ -88,7 +87,7 @@ Future<void> previewImage(String imagePath) async {
 /// 返回保存后的文件名/路径，用户取消时返回 null。
 Future<String?> saveImage(String imagePath, {CancelToken? cancelToken}) async {
   if (Platform.isAndroid || Platform.isIOS) {
-    final granted = await _ensureGalleryPermission();
+    final granted = await requestGalleryWritePermission();
     if (cancelToken?.isCancelled == true) return null;
     if (!granted) {
       throw Exception('Gallery permission denied');
@@ -152,19 +151,6 @@ Future<String?> saveImage(String imagePath, {CancelToken? cancelToken}) async {
       await temporary.delete();
     }
   }
-}
-
-Future<bool> _ensureGalleryPermission() async {
-  if (Platform.isAndroid) {
-    final androidInfo = await DeviceInfoPlugin().androidInfo;
-    if (androidInfo.version.sdkInt >= 29) return true;
-    return (await Permission.storage.request()).isGranted;
-  }
-  if (Platform.isIOS) {
-    final status = await Permission.photosAddOnly.request();
-    return status.isGranted || status.isLimited;
-  }
-  return true;
 }
 
 bool _isNetworkPath(String path) {
