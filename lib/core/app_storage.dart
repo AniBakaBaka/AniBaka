@@ -15,6 +15,7 @@ abstract final class AppStorage {
   static const customSourcesBoxName = 'custom_sources_box';
   static const downloadTasksBoxName = 'download_tasks_box';
   static const playHistoryBoxName = 'play_history_box';
+  static const collectionsBoxName = 'local_collections_box';
   static const threadCommentsBoxName = 'thread_comments_box';
   static const bgmCacheBoxName = 'bgm_cache_box';
   static const homeCacheBoxName = 'home_cache_box';
@@ -24,6 +25,7 @@ abstract final class AppStorage {
     customSourcesBoxName,
     downloadTasksBoxName,
     playHistoryBoxName,
+    collectionsBoxName,
     threadCommentsBoxName,
     bgmCacheBoxName,
     homeCacheBoxName,
@@ -49,6 +51,7 @@ abstract final class AppStorage {
   static Box<List> get customSourcesBox => Hive.box<List>(customSourcesBoxName);
   static Box<List> get downloadTasksBox => Hive.box<List>(downloadTasksBoxName);
   static Box<List> get playHistoryBox => Hive.box<List>(playHistoryBoxName);
+  static Box<Map> get collectionsBox => Hive.box<Map>(collectionsBoxName);
   static const threadComments = TtlCache._(
     threadCommentsBoxName,
     Duration(hours: 1),

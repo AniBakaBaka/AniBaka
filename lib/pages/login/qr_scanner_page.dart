@@ -1,11 +1,13 @@
 import 'package:baka/app/watch_party_links.dart';
 import 'package:baka/core/account_session.dart';
-import 'dart:convert';
 import 'dart:io';
 
+import 'package:baka/core/api_transport.dart';
+import 'package:baka/services/account/qr_login_server.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart' hide ContextExtensionss;
+import 'package:http/io_client.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'package:baka/utils/toast_utils.dart';
@@ -25,12 +27,12 @@ class _QrScannerPageState extends State<QrScannerPage> {
   final _controller = MobileScannerController(
     formats: const [BarcodeFormat.qrCode],
   );
-  final _client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  final _client = IOClient(HttpClient()..findProxy = (_) => 'DIRECT');
   bool _isSending = false;
 
   @override
   void dispose() {
-    _client.close(force: true);
+    _client.close();
     _controller.dispose();
     super.dispose();
   }
@@ -52,7 +54,8 @@ class _QrScannerPageState extends State<QrScannerPage> {
       return;
     }
 
-    if (!value.contains('/auth?session=')) {
+    final uri = QrLoginServer.parseAddress(value);
+    if (uri == null) {
       showSnackBar('不是有效的 TV 登录或一起看二维码');
       return;
     }
@@ -68,34 +71,27 @@ class _QrScannerPageState extends State<QrScannerPage> {
       return;
     }
 
+    final revision = session.generation;
     try {
       await _controller.pause();
       if (!mounted) return;
-      final uri = Uri.parse(value);
-      final request = await _client
-          .postUrl(uri)
-          .timeout(const Duration(seconds: 10));
-      request.headers.contentType = ContentType.json;
-      request.write(
-        jsonEncode({
+      if (revision != session.generation) throw StateError('账号已变更');
+      await sendHttp(
+        _client,
+        'POST',
+        uri,
+        data: {
           ...session.credentials.toJson(),
           'user': session.user.value.toJson(),
-        }),
-      );
-      final response = await request.close().timeout(
-        const Duration(seconds: 10),
+        },
+        timeout: const Duration(seconds: 10),
       );
       if (!mounted) return;
-      if (response.statusCode == HttpStatus.ok) {
-        showSnackBar('TV 端登录成功');
-        Navigator.of(context).pop();
-        return;
-      }
-      final body = await response
-          .transform(utf8.decoder)
-          .timeout(const Duration(seconds: 10))
-          .join();
-      if (mounted) showSnackBar('登录失败: $body');
+      showSnackBar('登录信息已发送到 TV');
+      Navigator.of(context).pop();
+      return;
+    } on ApiException catch (error) {
+      if (mounted) showSnackBar(error.serverMessage ?? 'TV 未接受登录，请刷新二维码');
     } catch (_) {
       if (mounted) showSnackBar('连接 TV 失败，请确保在同一局域网');
     }

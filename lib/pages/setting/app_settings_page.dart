@@ -7,15 +7,12 @@ import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:open_filex/open_filex.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
-import 'package:baka/app/update_presenter.dart';
 import 'package:baka/app_state.dart';
 import 'package:baka/core/account_session.dart';
-import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/pages/setting/ai_rule_settings_page.dart';
 import 'package:baka/pages/setting/bangumi_sync_page.dart';
 import 'package:baka/pages/login/account_security_page.dart';
@@ -30,7 +27,6 @@ import 'package:baka/theme.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
-import 'package:baka/widgets/dialog/update_dialog.dart';
 import 'package:baka/widgets/platform/tv/tv_log_export_dialog.dart';
 import 'package:baka/widgets/settings/settings_widgets.dart';
 
@@ -59,7 +55,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
   }
 
   Future<void> _run(String action, Future<void> Function() task) async {
-    if (_busy != null) return;
+    if (!mounted || _busy != null) return;
     setState(() => _busy = action);
     try {
       await task();
@@ -97,15 +93,6 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
     );
   });
 
-  Future<void> _checkUpdate() => _run('检查更新', () async {
-    final info = await VersionService.checkUpdateInfo();
-    if (info.hasUpdate) {
-      showAnnouncementDialog(content: '', updateInfo: info);
-    } else {
-      showSnackBar('已是最新版本');
-    }
-  });
-
   Future<void> _importFont() => _run('导入字体', () async {
     final result = await FilePicker.pickFiles(
       type: Platform.isAndroid ? FileType.any : FileType.custom,
@@ -122,29 +109,33 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
     _appState.setFontFamily(await AppFonts.importFont(File(path)));
   });
 
-  Future<void> _editUser(String title, String field) async {
-    final value = await showAppInputDialog(context, title: title);
-    if (value == null || (value.isEmpty && field != 'qq')) return;
-    var currentPassword = '';
-    if (field == 'qq' && value.trim() != _session.user.value.qq) {
-      if (!mounted) return;
-      final password = await showAppInputDialog(
-        context,
-        title: '修改 QQ 需验证当前密码',
-        obscureText: true,
+  Future<void> _editUser(String title, ProfileField field) => _run(
+    title,
+    () async {
+      final revision = _session.generation;
+      final value = await showAppInputDialog(context, title: title);
+      if (value == null || (value.isEmpty && field != ProfileField.qq)) return;
+      var currentPassword = '';
+      if (field == ProfileField.qq && value.trim() != _session.user.value.qq) {
+        if (!mounted) return;
+        final password = await showAppInputDialog(
+          context,
+          title: '修改 QQ 需验证当前密码',
+          obscureText: true,
+        );
+        if (password == null || password.isEmpty) return;
+        currentPassword = password;
+      }
+      if (_session.generation != revision) return;
+      final result = await LoginService().updateUser(
+        field,
+        value,
+        currentPassword: currentPassword,
       );
-      if (password == null || password.isEmpty) return;
-      currentPassword = password;
-    }
-    final result = await LoginService(_session, apiTransport).updateUser(
-      _session.user.value,
-      field,
-      value,
-      currentPassword: currentPassword,
-    );
-    showSnackBar(result.message, isError: !result.success);
-    if (result.user case final user?) await _session.saveUser(user);
-  }
+      if (_session.generation != revision) return;
+      showSnackBar(result.message, isError: !result.success);
+    },
+  );
 
   Future<void> _logout() async {
     final confirmed = await showAppConfirmDialog(
@@ -155,14 +146,8 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
       isDestructive: true,
     );
     if (!confirmed) return;
-    _session.logout();
+    await _session.logout();
     if (mounted) Navigator.pop(context);
-  }
-
-  void _switchHost() {
-    _session.switchHost();
-    setState(() {});
-    showSnackBar('已切换至 ${_session.currentHost}，重启生效');
   }
 
   @override
@@ -181,19 +166,19 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                   icon: Icons.person_outline_rounded,
                   title: '昵称',
                   value: user.name,
-                  onTap: () => _editUser('修改昵称', 'name'),
+                  onTap: () => _editUser('修改昵称', ProfileField.name),
                 ),
                 SettingsTile(
                   icon: Icons.chat_bubble_outline_rounded,
                   title: 'QQ',
                   value: user.qq,
-                  onTap: () => _editUser('修改 QQ', 'qq'),
+                  onTap: () => _editUser('修改 QQ', ProfileField.qq),
                 ),
                 SettingsTile(
                   icon: Icons.edit_note_rounded,
                   title: '个性签名',
                   value: user.sign,
-                  onTap: () => _editUser('修改签名', 'sign'),
+                  onTap: () => _editUser('修改签名', ProfileField.sign),
                 ),
                 SettingsTile(
                   icon: Icons.verified_user_outlined,
@@ -217,13 +202,10 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                 icon: Icons.sync_alt_rounded,
                 title: 'Bangumi 同步',
                 value: bangumiSession.account?.nickname ?? '未关联',
-                onTap: () async {
-                  await NavigationService.push<void>(
-                    context,
-                    const BangumiSyncPage(),
-                  );
-                  _session.user.refresh();
-                },
+                onTap: () => NavigationService.push<void>(
+                  context,
+                  const BangumiSyncPage(),
+                ),
               ),
               if (loggedIn)
                 SettingsTile(
@@ -362,13 +344,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
         SettingsSection(
           title: '网络',
           children: [
-            SettingsTile(
-              icon: Icons.swap_calls_outlined,
-              title: 'APP 线路',
-              value: _session.currentHost,
-              trailingIcon: Icons.swap_horiz_rounded,
-              onTap: _switchHost,
-            ),
+            const ApiHostTile(),
             SettingsTile(
               icon: Icons.security_outlined,
               title: '网络设置',
@@ -409,13 +385,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
         SettingsSection(
           title: '关于',
           children: [
-            SettingsTile(
-              icon: Icons.system_update_alt_rounded,
-              title: '检查更新',
-              value: 'v${Instances.appVersion}',
-              busy: _busy == '检查更新',
-              onTap: _checkUpdate,
-            ),
+            const AppUpdateTile(),
             SettingsTile(
               icon: Icons.gavel_outlined,
               title: '免责声明',

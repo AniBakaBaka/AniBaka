@@ -11,19 +11,18 @@ class ApiException implements Exception {
     this.message, {
     this.statusCode,
     this.code,
-    this.responseBody,
+    this.serverMessage,
   });
 
   final String message;
   final int? statusCode;
   final int? code;
-  final String? responseBody;
+  final String? serverMessage;
 
   /// The explanation in a JSON error body (AniBaka `msg`/`message`, Bangumi
   /// `description`/`title`); null for gateway pages and empty bodies.
-  String? get serverMessage {
-    final body = responseBody;
-    if (body == null || !body.trimLeft().startsWith('{')) return null;
+  static String? _readMessage(String body) {
+    if (!body.trimLeft().startsWith('{')) return null;
     try {
       final json = jsonDecode(body) as Map<String, dynamic>;
       for (final key in const ['msg', 'message', 'description', 'title']) {
@@ -82,14 +81,13 @@ Future<http.Response> sendHttp(
     throw ApiException(
       'HTTP ${response.statusCode}: $method ${uri.origin}${uri.path}',
       statusCode: response.statusCode,
-      responseBody: response.body,
+      serverMessage: ApiException._readMessage(response.body),
     );
   }
   return response;
 }
 
 T decodeJson<T>(String body) {
-  if (body.trim().isEmpty) throw const FormatException('空 JSON 响应');
   final value = jsonDecode(body);
   if (value is! T) throw FormatException('JSON 响应类型错误，预期 $T');
   return value;
@@ -162,10 +160,11 @@ class ApiTransport {
       throw const ApiException('登录已过期，请重新登录', statusCode: 401);
     }
 
-    if (carriesCredentials && session.expiresSoon && !await session.refresh()) {
+    final expiredAtStart = carriesCredentials && session.credentials.isExpired;
+    if (expiredAtStart && !await session.refresh()) {
       await expired();
     }
-    for (var attempt = 0; ; attempt++) {
+    for (var refreshed = expiredAtStart; ; refreshed = true) {
       ensureCurrent();
       final token = carriesCredentials ? session.token : '';
       try {
@@ -191,10 +190,11 @@ class ApiTransport {
         if (error.statusCode != 401 || !carriesCredentials || upstreamAuth) {
           rethrow;
         }
-        if (attempt == 0 &&
-            (token != session.token || await session.refresh())) {
+        if (token != session.token) {
+          if (refreshed) rethrow;
           continue;
         }
+        if (!refreshed && await session.refresh()) continue;
         await expired();
       }
     }
@@ -311,12 +311,14 @@ class ApiTransport {
     String url,
     Object? data, {
     bool notifyOnError = true,
+    Future<void>? abortTrigger,
   }) => _request(
     'POST',
     url,
     data: data,
     envelope: true,
     notifyOnError: notifyOnError,
+    abortTrigger: abortTrigger,
   );
 
   Future<T> putData<T>(String url, Object? data, {bool notifyOnError = true}) =>

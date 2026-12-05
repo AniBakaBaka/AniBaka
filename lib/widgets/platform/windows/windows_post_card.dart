@@ -19,14 +19,15 @@ Widget _buildTag(String text, {Color? backgroundColor}) {
 }
 
 class WindowsCard extends StatelessWidget {
-  final Map data;
+  final String title, subtitle;
   final String tagText;
   final String? scoreText;
   final Object heroTag;
   final Widget image;
 
   const WindowsCard({
-    required this.data,
+    required this.title,
+    required this.subtitle,
     required this.tagText,
     required this.scoreText,
     required this.heroTag,
@@ -36,9 +37,6 @@ class WindowsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final title = data['title']?.toString() ?? '';
-    final subtitle = data['subtitle']?.toString() ?? '';
-
     return AspectRatio(
       aspectRatio: 2 / 3,
       child: ClipRRect(

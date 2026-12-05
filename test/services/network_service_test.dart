@@ -8,6 +8,7 @@ import 'package:baka/api/bgm.dart';
 import 'package:baka/api/post.dart';
 import 'package:baka/app/app_runtime.dart' show MonitoredImageCache;
 import 'package:baka/services/account/login_service.dart';
+import 'package:baka/services/account/qr_login_server.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/api/playback.dart';
 import 'package:baka/models/collection.dart';
@@ -18,12 +19,16 @@ import 'package:baka/pages/login/login_page.dart';
 import 'package:baka/pages/login/account_security_page.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:http/testing.dart';
+import 'package:http/io_client.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:baka/instance.dart';
 import 'package:baka/core/api_transport.dart';
+import 'package:baka/core/app_storage.dart';
+import 'package:hive/hive.dart';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:file/memory.dart';
@@ -133,13 +138,13 @@ void main() {
           succeeded: false,
         );
       }
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
       expect(imageNotices, 0, reason: 'Seven unique failures are insufficient');
       policy.reportImageResult('https://images.test/7.jpg', succeeded: false);
       for (var i = 0; i < 4; i++) {
         policy.reportImageStarted('https://images.test/ok$i.jpg');
       }
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
       expect(
         imageNotices,
         0,
@@ -157,7 +162,7 @@ void main() {
           succeeded: false,
         );
       }
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
       expect(imageNotices, 1);
       policy.reportNetworkError(http.ClientException('offline'));
       expect(
@@ -191,7 +196,7 @@ void main() {
       failImages(0, 4);
       now = now.add(const Duration(seconds: 61));
       failImages(4, 8);
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
       expect(
         imageNotices,
         0,
@@ -199,23 +204,23 @@ void main() {
       );
       failImages(8, 12);
       policy.reportImageResult('https://images.test/8.jpg', succeeded: true);
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
       expect(imageNotices, 0, reason: 'A successful retry cancels the hint');
       failImages(8, 9);
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
       expect(imageNotices, 1);
       now = now.add(const Duration(minutes: 9, seconds: 59));
       failImages(12, 24);
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
       expect(imageNotices, 1);
       now = now.add(const Duration(seconds: 1));
       failImages(24, 25);
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
       expect(imageNotices, 2);
       now = now.add(const Duration(minutes: 10));
       failImages(25, 33);
       policy.dispose();
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
       expect(imageNotices, 2);
     },
   );
@@ -243,7 +248,7 @@ void main() {
         emitsInOrder([isA<FileInfo>(), emitsError(same(offline)), emitsDone]),
       );
     }
-    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
     expect(imageNotices, 0);
     for (var i = 0; i < 20; i++) {
       await expectLater(
@@ -251,7 +256,7 @@ void main() {
         emitsInOrder([emitsError(same(offline)), emitsDone]),
       );
     }
-    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
     expect(imageNotices, 1);
   });
 
@@ -507,7 +512,6 @@ void main() {
         }),
       );
       final result = await LoginService(
-        apiTransport.session,
         apiTransport,
       ).performLogin(name: ' name ', pwd: 'password');
       expect(result.success, isTrue);
@@ -543,7 +547,7 @@ void main() {
         ),
         onError: (_) => notices++,
       );
-      final service = LoginService(apiTransport.session, apiTransport);
+      final service = LoginService(apiTransport);
       for (final reason in ['QQ已存在', '用户名已存在']) {
         body = {'code': 400, 'msg': reason};
         final result = await service.performRegister(
@@ -570,12 +574,12 @@ void main() {
         '用户名或密码错误',
       );
       body = {'code': 400, 'msg': 'QQ已存在'};
+      await apiTransport.session.login(
+        const TokenResponse('access'),
+        const AppUser(id: 1, name: 'name', qq: '12345', sign: '', level: 1),
+      );
       expect(
-        (await service.updateUser(
-          const AppUser(id: 1, name: 'name', qq: '12345', sign: '', level: 1),
-          'qq',
-          '23456',
-        )).message,
+        (await service.updateUser(ProfileField.qq, '23456')).message,
         'QQ已存在',
       );
       // Older servers can return an error envelope with HTTP 200.
@@ -633,7 +637,6 @@ void main() {
         );
         expect(
           await LoginService(
-            apiTransport.session,
             apiTransport,
           ).performRegister(name: 'name', pwd: 'password', qq: '12345'),
           (success: false, message: scenario.message),
@@ -678,10 +681,8 @@ void main() {
     Get.put<AccountSession>(apiTransport.session);
     Get.put<ApiTransport>(apiTransport);
     bangumiSession = BangumiSession(
-      Instances.sp,
       apiTransport.session,
       BangumiApi(client: apiTransport.client),
-      const BangumiOAuthBroker(),
     );
     await tester.pumpWidget(
       MaterialApp(
@@ -727,7 +728,6 @@ void main() {
       }),
     );
     final result = await LoginService(
-      apiTransport.session,
       apiTransport,
     ).performRegister(name: 'no-contact', pwd: 'password');
     expect(result.success, isTrue);
@@ -750,7 +750,7 @@ void main() {
         return http.Response('{"code":200}', 200);
       }),
     );
-    final service = LoginService(apiTransport.session, apiTransport);
+    final service = LoginService(apiTransport);
     expect(
       (await service.sendEmailCode(
         email: ' 123456 ',
@@ -770,7 +770,15 @@ void main() {
   });
 
   test('changing QQ submits current password with the profile', () async {
-    const user = AppUser(id: 1, name: 'user', qq: '123456', sign: '', level: 1);
+    const user = AppUser(
+      id: 1,
+      name: 'user',
+      qq: '123456',
+      sign: '',
+      level: 1,
+      email: 'stale@example.test',
+      emailVerified: true,
+    );
     await apiTransport.session.login(const TokenResponse('access'), user);
     useClient(
       MockClient((request) async {
@@ -792,12 +800,14 @@ void main() {
         );
       }),
     );
-    final result = await LoginService(
-      apiTransport.session,
-      apiTransport,
-    ).updateUser(user, 'qq', '654321', currentPassword: 'current-password');
+    final result = await LoginService(apiTransport).updateUser(
+      ProfileField.qq,
+      '654321',
+      currentPassword: 'current-password',
+    );
     expect(result.success, isTrue);
-    expect(result.user?.recoveryEmail, '654321@qq.com');
+    expect(apiTransport.session.user.value.recoveryEmail, '654321@qq.com');
+    expect(apiTransport.session.user.value.emailVerified, isFalse);
   });
 
   test(
@@ -831,7 +841,7 @@ void main() {
           );
         }),
       );
-      final service = LoginService(apiTransport.session, apiTransport);
+      final service = LoginService(apiTransport);
       expect(
         (await service.sendEmailCode(
           email: ' new@example.com ',
@@ -883,7 +893,7 @@ void main() {
           );
         }),
       );
-      final service = LoginService(apiTransport.session, apiTransport);
+      final service = LoginService(apiTransport);
       final result = await service.bindEmail(
         email: 'bound@example.com',
         code: '042815',
@@ -1106,6 +1116,236 @@ void main() {
     },
   );
 
+  test('TV login accepts one parsed account per QR code', () async {
+    final server = QrLoginServer(
+      findAddress: () async => InternetAddress.loopbackIPv4,
+    );
+    addTearDown(server.stop);
+    final address = (await server.address)!;
+    final phone = IOClient(HttpClient()..findProxy = (_) => 'DIRECT');
+    addTearDown(phone.close);
+    final data = {
+      ...const TokenResponse('access', refreshToken: 'refresh').toJson(),
+      'user': const AppUser(
+        id: 4,
+        name: 'tv',
+        qq: '',
+        sign: '',
+        level: 0,
+      ).toJson(),
+    };
+    expect((await phone.post(address, body: '{}')).statusCode, 400);
+    expect((await phone.post(address, body: jsonEncode(data))).statusCode, 200);
+    final result = (await server.loginResult)!;
+    expect(result.credentials.refreshToken, 'refresh');
+    expect(result.user.id, 4);
+    expect((await phone.post(address, body: jsonEncode(data))).statusCode, 409);
+    expect(
+      QrLoginServer.parseAddress(
+        address.replace(host: '192.168.1.42').toString(),
+      ),
+      isNotNull,
+    );
+    expect(
+      QrLoginServer.parseAddress(
+        address.replace(host: 'example.org').toString(),
+      ),
+      isNull,
+    );
+  });
+
+  test('stopping during address discovery releases the QR waiter', () async {
+    final ip = Completer<InternetAddress?>();
+    final server = QrLoginServer(findAddress: () => ip.future);
+    final address = server.address;
+    await server.stop();
+    ip.complete(InternetAddress.loopbackIPv4);
+    expect(await address, isNull);
+    expect(await server.loginResult, isNull);
+  });
+
+  test('Bangumi uses the reported expiry and shares a token renewal', () async {
+    await apiTransport.session.login(
+      const TokenResponse('site'),
+      const AppUser(id: 2, name: 'site', qq: '', sign: '', level: 0),
+    );
+    final pending = Completer<http.Response>();
+    var refreshes = 0;
+    useClient(
+      MockClient((request) {
+        expect(request.url.path, '/api/v1/bangumi/oauth/refresh');
+        refreshes++;
+        return pending.future;
+      }),
+    );
+    final prefs = Instances.sp;
+    await prefs.setString('bangumi_access_token', 'old');
+    await prefs.setString('bangumi_refresh_token', 'keep');
+    await prefs.setString(
+      'bangumi_token_expires_at',
+      DateTime.now().add(const Duration(seconds: 45)).toIso8601String(),
+    );
+    final session = BangumiSession(
+      apiTransport.session,
+      BangumiApi(client: apiTransport.client),
+    );
+    expect(await session.accessToken(), 'old');
+    expect(refreshes, 0);
+    await prefs.setString(
+      'bangumi_token_expires_at',
+      DateTime.utc(2000).toIso8601String(),
+    );
+    final waiting = Future.wait(
+      List.generate(16, (_) => session.accessToken()),
+    );
+    pending.complete(
+      http.Response(
+        '{"code":0,"data":{"access_token":"new","expires_in":60}}',
+        200,
+      ),
+    );
+    expect(await waiting, everyElement('new'));
+    expect(refreshes, 1);
+    expect(prefs.getString('bangumi_refresh_token'), 'keep');
+  });
+
+  test(
+    'episode lookup stops on a match and bulk progress orders all pages',
+    () async {
+      final offsets = <int>[], writes = <Map<String, dynamic>>[];
+      final api = BangumiApi(
+        client: MockClient((request) async {
+          if (request.method == 'PATCH') {
+            writes.add(jsonDecode(request.body) as Map<String, dynamic>);
+            return http.Response('', 204);
+          }
+          final offset = int.parse(request.url.queryParameters['offset']!);
+          offsets.add(offset);
+          final sorts = offset == 0 ? [3, 1] : [2];
+          return http.Response(
+            jsonEncode({
+              'total': 3,
+              'data': [
+                for (final sort in sorts)
+                  {
+                    'type': sort == 3 ? 2 : 0,
+                    'episode': {'id': 10 + sort, 'sort': sort},
+                  },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(api.close);
+      expect(await api.setEpisodeWatched('token', 1, 3, watched: true), isTrue);
+      expect(offsets, [0]);
+      expect(writes, isEmpty);
+      offsets.clear();
+      expect(await api.setEpisodeWatched('token', 1, 2, watched: true), isTrue);
+      expect(offsets, [0, 2]);
+      expect(writes.single, {
+        'episode_id': [12],
+        'type': 2,
+      });
+      writes.clear();
+      await api.putEpisodeProgress('token', 1, 2);
+      expect(writes, [
+        {
+          'episode_id': [11, 12],
+          'type': 2,
+        },
+        {
+          'episode_id': [13],
+          'type': 0,
+        },
+      ]);
+    },
+  );
+
+  test(
+    'repeated episode changes share the write and preserve undo order',
+    () async {
+      await Instances.sp.setString('bangumi_access_token', 'token');
+      final firstPatch = Completer<void>();
+      final started = Completer<void>();
+      final types = <int>[];
+      var type = 0;
+      final api = BangumiApi(
+        client: MockClient((request) async {
+          if (request.method == 'PATCH') {
+            types.add(jsonDecode(request.body)['type'] as int);
+            if (types.length == 1) {
+              started.complete();
+              await firstPatch.future;
+            }
+            type = types.last;
+            return http.Response('', 204);
+          }
+          return http.Response(
+            '{"total":1,"data":[{"type":$type,"episode":{"id":1,"sort":1}}]}',
+            200,
+          );
+        }),
+      );
+      addTearDown(api.close);
+      final session = BangumiSession(apiTransport.session, api);
+      Future<bool> mark(bool watched) => session.setEpisodeWatched(
+        subjectId: 1,
+        episodeNumber: 1,
+        watched: watched,
+      );
+      final first = mark(true);
+      await started.future;
+      expect(mark(true), same(first));
+      final undo = mark(false);
+      expect(mark(false), same(undo));
+      firstPatch.complete();
+      expect(await Future.wait([first, undo]), everyElement(isTrue));
+      expect(types, [2, 0]);
+    },
+  );
+
+  test(
+    'switching site accounts during Bangumi verification discards the binding',
+    () async {
+      useClient(
+        MockClient(
+          (request) async => http.Response(
+            request.url.path.endsWith('/start')
+                ? '{"code":0,"data":{"authorization_url":"https://bgm.tv/oauth","state":"one","expires_in":600}}'
+                : '{"code":0,"data":{"status":"complete","access_token":"first","expires_in":60}}',
+            200,
+          ),
+        ),
+      );
+      final me = Completer<http.Response>(), started = Completer<void>();
+      final api = BangumiApi(
+        client: MockClient((_) {
+          started.complete();
+          return me.future;
+        }),
+      );
+      addTearDown(api.close);
+      final session = BangumiSession(apiTransport.session, api);
+      final result = session.loginWithOAuth(
+        (_) async {},
+        cancellation: Completer<void>(),
+      );
+      await started.future;
+      await apiTransport.session.login(
+        const TokenResponse('other'),
+        const AppUser(id: 2, name: 'other', qq: '', sign: '', level: 0),
+      );
+      me.complete(
+        http.Response('{"username":"first","nickname":"First"}', 200),
+      );
+      await expectLater(result, throwsA(isA<BangumiSyncException>()));
+      expect(session.isConnected, isFalse);
+      expect(session.generation, 0);
+    },
+  );
+
   test('OAuth stops on completion, cancellation and deadline', () async {
     var requests = 0;
     useClient(
@@ -1118,7 +1358,13 @@ void main() {
       }),
     );
     const broker = BangumiOAuthBroker();
-    expect((await broker.waitForCompletion('state')).accessToken, 'bgm');
+    expect(
+      (await broker.waitForCompletion(
+        'state',
+        timeout: const Duration(minutes: 10),
+      )).token,
+      'bgm',
+    );
     expect(requests, 1);
 
     for (final timeout in [false, true]) {
@@ -1152,6 +1398,34 @@ void main() {
     }
   });
 
+  testWidgets('cancelling a pending authorization releases its poll timer', (
+    tester,
+  ) async {
+    var polls = 0;
+    useClient(
+      MockClient((_) async {
+        polls++;
+        return http.Response('{"code":0,"data":{"status":"pending"}}', 200);
+      }),
+    );
+    final cancel = Completer<void>();
+    final result = const BangumiOAuthBroker().waitForCompletion(
+      'state',
+      timeout: const Duration(minutes: 10),
+      abortTrigger: cancel.future,
+    );
+    final stopped = expectLater(
+      result,
+      throwsA(isA<http.RequestAbortedException>()),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    expect(polls, 2);
+    cancel.complete();
+    await tester.pump();
+    await stopped;
+  });
+
   test(
     'leaving OAuth login aborts its request without connecting Bangumi',
     () async {
@@ -1162,7 +1436,7 @@ void main() {
             return http.StreamedResponse(
               Stream.value(
                 utf8.encode(
-                  '{"code":0,"data":{"authorization_url":"https://bgm.tv/oauth","state":"state"}}',
+                  '{"code":0,"data":{"authorization_url":"https://bgm.tv/oauth","state":"state","expires_in":600}}',
                 ),
               ),
               200,
@@ -1179,33 +1453,27 @@ void main() {
         ),
       );
       addTearDown(api.close);
-      final session = BangumiSession(
-        Instances.sp,
-        apiTransport.session,
-        api,
-        const BangumiOAuthBroker(),
+      final session = BangumiSession(apiTransport.session, api);
+      final cancellation = Completer<void>();
+      final complete = session.loginWithOAuth(
+        (_) async {},
+        cancellation: cancellation,
       );
-      final login = await session.beginOAuthLogin();
-      final complete = session.completeOAuthLogin(login.state);
       final assertion = expectLater(
         complete,
         throwsA(isA<http.RequestAbortedException>()),
       );
       await pollStarted.future;
-      session.cancelOAuthLogin();
+      cancellation.complete();
       await assertion;
       expect(session.isConnected, isFalse);
     },
   );
 
   test(
-    'BGM lookup does not mutate input and failed searches can be retried',
+    'empty BGM titles skip lookup and failed searches can be retried',
     () async {
-      final data = Map<String, dynamic>.unmodifiable({
-        'title': '',
-        'content': '<img src="https://image.test/cover.jpg">',
-      });
-      expect((await resolveBgmFromData(data)).subjectId, isNull);
+      expect(await resolveBgmSubject(title: ''), isNull);
       var attempts = 0;
       useClient(
         MockClient(
@@ -1220,6 +1488,47 @@ void main() {
       );
       expect(await searchBgmSubjects('retry-regression'), isEmpty);
       expect(attempts, 2);
+    },
+  );
+
+  test(
+    'cached Bangumi matches retain titles and the adult-content flag',
+    () async {
+      await Hive.openBox<Map>(AppStorage.bgmCacheBoxName, bytes: Uint8List(0));
+      addTearDown(Hive.close);
+      await AppStorage.bgmCache.write('bgm_score_cachematch', {
+        'subjectId': 55,
+      });
+      var calls = 0;
+      useClient(
+        MockClient((_) async {
+          calls++;
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {
+                  'id': 55,
+                  'name': 'Original',
+                  'name_cn': 'CacheMatch',
+                  'nsfw': true,
+                  'rating': {'score': 7.5},
+                  'images': {'large': 'large.jpg'},
+                  'summary': 'description',
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      final first = (await resolveBgmSubject(title: 'CacheMatch'))!;
+      expect(first.nsfw, isTrue);
+      expect(first.displayTitle, 'CacheMatch');
+      final coldCalls = calls;
+      final cached = (await resolveBgmSubject(title: 'CacheMatch'))!;
+      expect(cached.toSearchCard(), first.toSearchCard());
+      expect(cached.searchTitles, first.searchTitles);
+      expect(calls, coldCalls);
     },
   );
 

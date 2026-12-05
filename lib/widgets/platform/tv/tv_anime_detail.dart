@@ -86,7 +86,11 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
   Future<void> _fetchBgmData() async {
     try {
       if (_bgmInfo.subjectId == null) {
-        _bgmInfo = await resolveBgmFromData(widget.data);
+        _bgmInfo =
+            await resolveBgmSubject(
+              title: widget.data['title'] as String? ?? '',
+            ) ??
+            _bgmInfo;
         if (!mounted) return;
       }
 
@@ -133,16 +137,10 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
     setState(() => _isCollectionLoading = true);
     AnimeCollection? collection;
     try {
-      final bgmId = _subjectId;
-      if (bgmId != null) {
-        collection = await collections.getByBgmId(bgmId);
-      }
-      if (collection == null) {
-        final postId = _validPostId;
-        if (postId != null) {
-          collection = await collections.getByPostId(postId);
-        }
-      }
+      collection = await collections.find(
+        bgmId: _subjectId,
+        postId: _validPostId,
+      );
     } catch (e) {
       Log.w('TvDetail', '获取收藏状态失败: $e');
     } finally {
@@ -188,18 +186,10 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
   }
 
   Future<void> _deleteCollection() async {
-    if (_collection == null) return;
+    final collection = _collection;
+    if (collection == null) return;
     try {
-      final bgmId = _collection!.bgmId ?? _subjectId;
-      bool success = false;
-      if (bgmId != null) {
-        success = await collections.deleteByBgmId(bgmId);
-      } else {
-        final postId = _validPostId;
-        if (postId != null) {
-          success = await collections.delete(postId);
-        }
-      }
+      final success = await collections.delete(collection);
       if (success && mounted) {
         setState(() => _collection = null);
         showSnackBar('已取消收藏');

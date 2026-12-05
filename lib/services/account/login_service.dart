@@ -6,20 +6,21 @@ import 'package:baka/core/account_session.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/models/app_user.dart';
 import 'package:baka/models/token_response.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:http/http.dart' as http;
 
+typedef AccountActionResult = ({bool success, String message});
+
+enum ProfileField { name, qq, sign }
+
 class LoginService {
-  LoginService([AccountSession? session, ApiTransport? client])
-    : session = session ?? Get.find<AccountSession>(),
-      client = client ?? Get.find<ApiTransport>();
+  LoginService([ApiTransport? client]) : client = client ?? apiTransport;
 
   static final qqPattern = AppUser.qqPattern;
   static final emailPattern = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
   static final codePattern = RegExp(r'^\d{6}$');
 
-  final AccountSession session;
   final ApiTransport client;
+  AccountSession get session => client.session;
 
   static String normalizeRecoveryAddress(String value) {
     final address = value.trim().toLowerCase();
@@ -43,7 +44,7 @@ class LoginService {
     return null;
   }
 
-  Future<({bool success, String message})> performLogin({
+  Future<AccountActionResult> performLogin({
     required String name,
     required String pwd,
   }) => _accountAction(
@@ -55,10 +56,9 @@ class LoginService {
       AppUser.fromJson(res['user'] as Map<String, dynamic>),
     ),
     successMessage: '登录成功',
-    defaultErrorMessage: '登录失败，请检查账号密码',
   );
 
-  Future<({bool success, String message})> performRegister({
+  Future<AccountActionResult> performRegister({
     required String name,
     required String pwd,
     String qq = '',
@@ -68,42 +68,30 @@ class LoginService {
     'qq': qq.trim(),
   }, '注册');
 
-  Future<({bool success, String message, AppUser? user})> updateUser(
-    AppUser current,
-    String field,
+  Future<AccountActionResult> updateUser(
+    ProfileField field,
     String value, {
     String currentPassword = '',
   }) async {
-    try {
-      final result = await client
-          .postJson<Map<String, dynamic>>('${ApiConfig.host}/user/register', {
-            'id': current.id,
-            'name': field == 'name' ? value : current.name,
-            'qq': field == 'qq' ? value : current.qq,
-            'sign': field == 'sign' ? value : current.sign,
-            'level': current.level,
-            'pwd': field == 'pwd' ? value : '',
-            if (currentPassword.isNotEmpty) 'current_password': currentPassword,
-          }, notifyOnError: false);
-      if (result['code'] != 200) {
-        return (
-          success: false,
-          message: _responseMessage(result) ?? '更新失败',
-          user: null,
-        );
-      }
-      final updated = AppUser.fromJson({
-        'email': current.email,
-        'email_verified': current.emailVerified,
-        ...result['data'] as Map<String, dynamic>,
-      }, retainedPasswordMarker: current.passwordMarker ?? '');
-      return (success: true, message: '更新成功', user: updated);
-    } catch (e) {
-      return (success: false, message: _failureMessage(e, '更新'), user: null);
-    }
+    final current = session.user.value;
+    if (!current.isLoggedIn) return (success: false, message: '请先登录');
+    return _accountAction(
+      '/user/register',
+      {
+        'id': current.id,
+        'name': current.name,
+        'qq': current.qq,
+        'sign': current.sign,
+        field.name: value,
+        'level': current.level,
+        if (currentPassword.isNotEmpty) 'current_password': currentPassword,
+      },
+      '更新',
+      onSuccess: _saveProfile,
+    );
   }
 
-  Future<({bool success, String message})> sendEmailCode({
+  Future<AccountActionResult> sendEmailCode({
     required String email,
     required String purpose,
     String currentPassword = '',
@@ -115,7 +103,7 @@ class LoginService {
     if (purpose == 'bind_email') 'current_password': currentPassword,
   }, '发送验证码');
 
-  Future<({bool success, String message})> resetPassword({
+  Future<AccountActionResult> resetPassword({
     required String email,
     required String code,
     required String password,
@@ -125,7 +113,7 @@ class LoginService {
     'new_password': password,
   }, '重置密码');
 
-  Future<({bool success, String message})> sendPasswordChangeCode() {
+  Future<AccountActionResult> sendPasswordChangeCode() {
     final account = session.user.value;
     if (!account.isLoggedIn || account.recoveryEmail.isEmpty) {
       return Future.value((success: false, message: '请先绑定找回邮箱'));
@@ -136,7 +124,7 @@ class LoginService {
     );
   }
 
-  Future<({bool success, String message})> changePassword({
+  Future<AccountActionResult> changePassword({
     required String code,
     required String password,
   }) async {
@@ -150,16 +138,19 @@ class LoginService {
     if (password.runes.length < 8) {
       return (success: false, message: '密码至少需要 8 位');
     }
+    final revision = session.generation;
     final result = await resetPassword(
       email: account.recoveryEmail,
       code: code,
       password: password,
     );
-    if (result.success) await session.logout();
+    if (result.success && revision == session.generation) {
+      await session.logout();
+    }
     return result;
   }
 
-  Future<({bool success, String message})> bindEmail({
+  Future<AccountActionResult> bindEmail({
     required String email,
     required String code,
     required String currentPassword,
@@ -171,53 +162,43 @@ class LoginService {
       'current_password': currentPassword,
     },
     '绑定邮箱',
-    onSuccess: (response) => session.saveUser(
-      AppUser.fromJson(
-        response['data'] as Map<String, dynamic>,
-        retainedPasswordMarker: session.user.value.passwordMarker,
-      ),
-    ),
+    onSuccess: _saveProfile,
     successMessage: '邮箱已验证并绑定',
   );
 
-  Future<({bool success, String message})> _accountAction(
+  Future<void> _saveProfile(Map<String, dynamic> response) => session.saveUser(
+    AppUser.fromJson(response['data'] as Map<String, dynamic>),
+  );
+
+  Future<AccountActionResult> _accountAction(
     String path,
     Map<String, dynamic> body,
     String action, {
-    FutureOr<void> Function(Map<String, dynamic> result)? onSuccess,
+    Future<void> Function(Map<String, dynamic> result)? onSuccess,
     String? successMessage,
-    String? defaultErrorMessage,
   }) async {
+    final revision = session.generation;
     try {
       final result = await client.postJson<Map<String, dynamic>>(
         '${ApiConfig.host}$path',
         body,
         notifyOnError: false,
       );
-      final code = result['code'];
-      if (code != 200 && code != 0) {
-        return (
-          success: false,
-          message:
-              _responseMessage(result) ?? defaultErrorMessage ?? '$action失败',
-        );
+      ApiTransport.accepted(result);
+      if (revision != session.generation) {
+        return (success: false, message: '账号已变更');
       }
       await onSuccess?.call(result);
       return (
         success: true,
-        message: successMessage ?? _responseMessage(result) ?? '$action成功',
+        message:
+            successMessage ??
+            (result['msg'] ?? result['message']) as String? ??
+            '$action成功',
       );
     } catch (error) {
       return (success: false, message: _failureMessage(error, action));
     }
-  }
-
-  static String? _responseMessage(Map<String, dynamic> response) {
-    for (final key in ['msg', 'message']) {
-      final message = response[key];
-      if (message is String && message.trim().isNotEmpty) return message.trim();
-    }
-    return null;
   }
 
   static String _failureMessage(Object error, String action) {

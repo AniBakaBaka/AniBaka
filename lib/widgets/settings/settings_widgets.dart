@@ -1,5 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:baka/api/api_config.dart';
+import 'package:baka/app/update_presenter.dart';
+import 'package:baka/instance.dart';
+import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/common/expressive_slider_theme.dart';
+import 'package:baka/widgets/dialog/update_dialog.dart';
+import 'package:flutter/material.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({required this.title, required this.children, super.key});
@@ -362,4 +367,68 @@ class _SettingsValue extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> switchApiHost() async {
+  try {
+    await ApiConfig.server.switchHost();
+    showSnackBar('已切换至 ${ApiConfig.server.value}');
+  } catch (error) {
+    showSnackBar('无法保存线路：$error', isError: true);
+  }
+}
+
+class ApiHostTile extends StatelessWidget {
+  const ApiHostTile({super.key});
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String>(
+    valueListenable: ApiConfig.server,
+    builder: (context, host, _) => SettingsTile(
+      icon: Icons.swap_calls_outlined,
+      title: 'APP 线路',
+      value: host,
+      trailingIcon: Icons.swap_horiz_rounded,
+      onTap: switchApiHost,
+    ),
+  );
+}
+
+class AppUpdateTile extends StatefulWidget {
+  const AppUpdateTile({super.key, this.title = '检查更新'});
+  final String title;
+
+  @override
+  State<AppUpdateTile> createState() => _AppUpdateTileState();
+}
+
+class _AppUpdateTileState extends State<AppUpdateTile> {
+  bool _checking = false;
+
+  Future<void> _check() async {
+    if (_checking) return;
+    setState(() => _checking = true);
+    try {
+      final info = await VersionService.checkUpdateInfo();
+      if (!mounted) return;
+      if (info.hasUpdate) {
+        await showAnnouncementDialog(content: '', updateInfo: info);
+      } else {
+        showSnackBar('当前已是最新版本 (v${Instances.appVersion})');
+      }
+    } catch (error) {
+      if (mounted) showSnackBar('检查更新失败：$error', isError: true);
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsTile(
+    icon: Icons.system_update_alt_rounded,
+    title: widget.title,
+    value: 'v${Instances.appVersion}',
+    busy: _checking,
+    onTap: _check,
+  );
 }

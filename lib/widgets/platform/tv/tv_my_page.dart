@@ -1,8 +1,8 @@
+import 'package:baka/api/api_config.dart';
+import 'package:baka/widgets/settings/settings_widgets.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/core/account_session.dart';
-import 'package:baka/models/app_user.dart';
-import 'package:baka/models/token_response.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -41,8 +41,6 @@ class _TvMyPageState extends State<TvMyPage> {
   int _userGeneration = -1;
 
   CollectionStats? _stats;
-  int _historyCount = 0;
-  Timer? _statsTimer;
 
   @override
   void initState() {
@@ -54,15 +52,8 @@ class _TvMyPageState extends State<TvMyPage> {
       }
     });
     // 追番状态在别处改了，数字要跟着变。
-    collections.revision.addListener(_onCollectionChanged);
+    collections.revision.addListener(_loadStats);
     _loadUserData();
-  }
-
-  void _onCollectionChanged() {
-    _statsTimer?.cancel();
-    _statsTimer = Timer(const Duration(milliseconds: 200), () {
-      if (mounted) _loadStats();
-    });
   }
 
   void _loadUserData() {
@@ -71,7 +62,6 @@ class _TvMyPageState extends State<TvMyPage> {
     _userGeneration = session.generation;
     if (!session.isLoggedIn) {
       _stats = null;
-      _historyCount = 0;
       _startQrServer();
     } else {
       _qrServer?.stop();
@@ -81,15 +71,15 @@ class _TvMyPageState extends State<TvMyPage> {
   }
 
   Future<void> _loadStats() async {
+    if (!_account.isLoggedIn) return;
     final generation = _account.generation;
+    final revision = collections.revision.value;
     try {
       final stats = await collections.getStats();
-      final history = groupAnimeHistory(historyRepository.getHistoryList());
-      if (mounted && generation == _account.generation) {
-        setState(() {
-          _stats = stats;
-          _historyCount = history.length;
-        });
+      if (mounted &&
+          generation == _account.generation &&
+          revision == collections.revision.value) {
+        setState(() => _stats = stats);
       }
     } catch (e) {
       Log.w('TvMine', '加载统计失败: $e');
@@ -108,23 +98,17 @@ class _TvMyPageState extends State<TvMyPage> {
     try {
       await previous?.stop();
       if (!mounted || _qrServer != server) return;
-      await server.start();
-      if (!mounted || _qrServer != server) return;
-      if (server.localIp == null) {
-        throw StateError('无法获取本机 IP，请检查网络');
-      }
+      final uri = await server.address;
+      if (!mounted || _qrServer != server || uri == null) return;
       setState(() {
-        _qrContent = server.qrContent;
+        _qrContent = uri.toString();
         _isQrLoading = false;
       });
       final result = await server.loginResult.timeout(
         const Duration(minutes: 5),
       );
       if (!mounted || _qrServer != server || result == null) return;
-      await _account.login(
-        TokenResponse.fromJson(result),
-        AppUser.fromJson(result['user'] as Map<String, dynamic>),
-      );
+      await _account.login(result.credentials, result.user);
 
       if (mounted) showSnackBar('登录成功');
     } catch (e) {
@@ -194,8 +178,7 @@ class _TvMyPageState extends State<TvMyPage> {
 
   @override
   void dispose() {
-    collections.revision.removeListener(_onCollectionChanged);
-    _statsTimer?.cancel();
+    collections.revision.removeListener(_loadStats);
     _loginWorker.dispose();
     _qrServer?.stop();
     _qrServer = null;
@@ -478,12 +461,16 @@ class _TvMyPageState extends State<TvMyPage> {
           subtitle: '想看/看过/在看',
           color: Colors.amber,
         ),
-        _buildStatsCard(
-          icon: Icons.history_toggle_off_rounded,
-          title: '播放历史',
-          value: '$_historyCount',
-          subtitle: '部已观看番剧',
-          color: Colors.blueAccent,
+        ListenableBuilder(
+          listenable: historyRepository.revision,
+          builder: (context, _) => _buildStatsCard(
+            icon: Icons.history_toggle_off_rounded,
+            title: '播放历史',
+            value:
+                '${groupAnimeHistory(historyRepository.getHistoryList()).length}',
+            subtitle: '部已观看番剧',
+            color: Colors.blueAccent,
+          ),
         ),
         _buildStatsCard(
           icon: Icons.library_books_rounded,
@@ -526,17 +513,16 @@ class _TvMyPageState extends State<TvMyPage> {
             onPressed: () => NavigationService.toSourceManagement(context),
           ),
         ),
-        _buildStatsCard(
-          icon: Icons.alt_route_rounded,
-          title: '应用线路',
-          value: '切换',
-          subtitle: '当前: ${_account.currentHost}',
-          color: Colors.tealAccent,
-          onPressed: () {
-            _account.switchHost();
-            setState(() {});
-            showSnackBar('线路已切换至 ${_account.currentHost}');
-          },
+        ValueListenableBuilder<String>(
+          valueListenable: ApiConfig.server,
+          builder: (context, host, _) => _buildStatsCard(
+            icon: Icons.alt_route_rounded,
+            title: '应用线路',
+            value: '切换',
+            subtitle: '当前: $host',
+            color: Colors.tealAccent,
+            onPressed: switchApiHost,
+          ),
         ),
         _buildStatsCard(
           icon: Icons.bug_report_rounded,

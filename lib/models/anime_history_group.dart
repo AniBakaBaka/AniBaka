@@ -2,53 +2,70 @@ import 'package:baka/utils/json_values.dart';
 
 typedef HistoryRecord = Map<String, dynamic>;
 
-/// Group only for display. Every record keeps its playback route and position.
+(String, String)? historyRoute(Map data, {String? source}) {
+  final id = trimmed(data['id']);
+  if (id == null) return null;
+  final name = trimmed(source ?? data['source']);
+  return (name == null || name == 'history' ? 'internal' : name, id);
+}
+
 class AnimeHistoryGroup {
-  AnimeHistoryGroup(this.identity);
-  final HistoryRecord identity;
+  AnimeHistoryGroup(this.bgmId);
+  final int? bgmId;
   final records = <HistoryRecord>[];
   HistoryRecord get latest => records.first;
 }
 
-String _historySource(Map record) {
-  final source = record['source']?.toString().trim() ?? '';
-  return source.isEmpty || source == 'history' ? 'internal' : source;
-}
-
-int? _subject(Map record) {
-  final id = toInt(record['bgmId']);
-  return id != null && id > 0 ? id : null;
-}
-
-List<AnimeHistoryGroup> groupAnimeHistory(List<HistoryRecord> history) {
-  final bySubject = <int, AnimeHistoryGroup>{};
-  final byId = <(String, String), Set<AnimeHistoryGroup>>{};
-  final byTitle = <String, Set<AnimeHistoryGroup>>{};
-  final membership = Map<HistoryRecord, AnimeHistoryGroup>.identity();
-  // Resolve known subjects first so a legacy title cannot join two seasons.
-  for (final known in [true, false]) {
-    for (final record in history) {
-      final subject = _subject(record);
-      if ((subject != null) != known) continue;
-      final id = record['id']?.toString().trim() ?? '';
-      final route = (_historySource(record), id);
-      final title = record['title']?.toString().trim() ?? '';
-      final group = subject != null
-          ? bySubject.putIfAbsent(subject, () => AnimeHistoryGroup(record))
-          : (id.isEmpty ? null : byId[route]?.singleOrNull) ??
-                (title.isEmpty ? null : byTitle[title]?.singleOrNull) ??
-                AnimeHistoryGroup(record);
-      if (id.isNotEmpty) (byId[route] ??= {}).add(group);
-      if (title.isNotEmpty) (byTitle[title] ??= {}).add(group);
-      membership[record] = group;
+/// Repository order is newest first. A legacy alias can identify a subject
+/// only when all records using that alias agree.
+List<AnimeHistoryGroup> groupAnimeHistory(
+  List<HistoryRecord> history, {
+  bool Function(HistoryRecord)? include,
+}) {
+  final known = <Object, int>{};
+  final inferred = <(String, String), int>{};
+  // Zero marks an alias shared by multiple subjects.
+  void bind<K>(Map<K, int> index, K? key, int subject) {
+    if (key == null) return;
+    final previous = index[key];
+    if (previous == null) {
+      index[key] = subject;
+    } else if (previous != subject) {
+      index[key] = 0;
     }
   }
-  final groups = <AnimeHistoryGroup>{};
-  // Repository records are ordered by most recent playback.
+
   for (final record in history) {
-    final group = membership[record]!;
-    groups.add(group);
-    group.records.add(record);
+    final id = toInt(record['bgmId']) ?? 0;
+    if (id <= 0) continue;
+    bind(known, historyRoute(record), id);
+    bind(known, trimmed(record['title']), id);
   }
-  return groups.toList(growable: false);
+  // A legacy route may span several translations. Resolve it before emitting
+  // any groups, so changing the watch order cannot change its identity.
+  if (known.isNotEmpty) {
+    for (final record in history) {
+      if ((toInt(record['bgmId']) ?? 0) > 0) continue;
+      final subject = known[trimmed(record['title'])];
+      if (subject == null || subject == 0) continue;
+      final route = historyRoute(record);
+      if (!known.containsKey(route)) bind(inferred, route, subject);
+    }
+  }
+
+  final groups = <Object, AnimeHistoryGroup>{};
+  for (final record in history) {
+    if (include != null && !include(record)) continue;
+    var id = toInt(record['bgmId']) ?? 0;
+    Object key = id;
+    if (id <= 0) {
+      final route = historyRoute(record);
+      final title = trimmed(record['title']);
+      final routeId = known[route] ?? inferred[route] ?? 0;
+      id = routeId > 0 ? routeId : known[title] ?? 0;
+      key = id > 0 ? id : route ?? title ?? record;
+    }
+    (groups[key] ??= AnimeHistoryGroup(id > 0 ? id : null)).records.add(record);
+  }
+  return groups.values.toList(growable: false);
 }

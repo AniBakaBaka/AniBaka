@@ -19,71 +19,66 @@ class TvFavoritesPage extends StatefulWidget {
 
 class _TvFavoritesPageState extends State<TvFavoritesPage> {
   bool _isLoading = false;
-  final _collectionsByStatus = <int, List<AnimeCollection>>{};
-  int _selectedTabStatus = 3; // 默认：3 (在看)。1:想看, 2:看过, 3:在看, 4:搁置/抛弃
-
-  static const _tabs = [
-    (statusValue: 3, label: '在看', icon: Icons.play_circle_outline_rounded),
-    (statusValue: 1, label: '想看', icon: Icons.favorite_border_rounded),
-    (statusValue: 2, label: '看过', icon: Icons.check_circle_outline_rounded),
-    (statusValue: 4, label: '已搁置', icon: Icons.pause_circle_outline_rounded),
-  ];
+  final _items = FilteredPages<AnimeCollection>((item) => item.nsfw);
+  int _page = 0, _generation = 0;
+  bool _hasMore = false;
+  var _selectedStatus = CollectionStatus.doing;
 
   @override
   void initState() {
     super.initState();
+    collections.revision.addListener(_loadData);
+    collections.refreshFromBangumi();
     _loadData();
   }
 
-  Future<void> _loadData() async {
-    if (_isLoading) return;
+  @override
+  void dispose() {
+    collections.revision.removeListener(_loadData);
+    _items.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final generation = _generation;
+    await collections.refreshFromBangumi();
+    if (mounted && generation == _generation) await _loadData();
+  }
+
+  Future<void> _loadData({bool next = false}) async {
+    if (next && (_isLoading || !_hasMore)) return;
+    final generation = ++_generation;
+    final page = next ? _page + 1 : 1;
     setState(() => _isLoading = true);
     try {
-      final data = await collections.getAll(refreshBangumi: true);
-      if (mounted) {
-        setState(() {
-          _collectionsByStatus.clear();
-          for (final item in data) {
-            final status = item.status == 5 ? 4 : item.status;
-            (_collectionsByStatus[status] ??= []).add(item);
-          }
-          _isLoading = false;
-        });
-      }
+      final result = await collections.getList(
+        page: page,
+        pageSize: 24,
+        status: _selectedStatus.value,
+      );
+      if (!mounted || generation != _generation) return;
+      _page = page;
+      _hasMore =
+          result.list.isNotEmpty &&
+          (page - 1) * result.pageSize + result.list.length < result.total;
+      _items.addPage(result.list, reset: !next);
     } catch (e) {
       Log.w('TvFavorites', '加载追番列表错误: $e');
-      if (mounted) {
+    } finally {
+      if (mounted && generation == _generation) {
         setState(() => _isLoading = false);
       }
     }
   }
 
-  void _openDetail(AnimeCollection item) {
-    final data = <String, dynamic>{
-      'title': item.displayTitle,
-      'bgmId': item.bgmId,
-      'nsfw': item.nsfw,
-      'postId': item.postId,
-      'cover': item.displayCover,
-      'bgmImageUrl': item.bgmImage,
-      'score': item.bgmRating,
-    };
-    NavigationService.toDetail(context, data);
-  }
-
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: contentFilter,
-    builder: (context, _) => _buildContent(context),
-  );
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<List<AnimeCollection>>(
+        valueListenable: _items,
+        builder: (context, items, _) => _buildContent(context, items),
+      );
 
-  Widget _buildContent(BuildContext context) {
-    final items =
-        _collectionsByStatus[_selectedTabStatus] ?? const <AnimeCollection>[];
-    final filtered = contentFilter.value
-        ? items.where((item) => !item.nsfw).toList(growable: false)
-        : items;
-
+  Widget _buildContent(BuildContext context, List<AnimeCollection> items) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       child: Column(
@@ -108,7 +103,7 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
               ),
               const Spacer(),
               TvFocusable(
-                onPressed: _loadData,
+                onPressed: _refresh,
                 borderRadius: BorderRadius.circular(20),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
@@ -144,17 +139,29 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
           const SizedBox(height: 24),
 
           Row(
-            children: _tabs.map((tab) {
-              final isSelected = _selectedTabStatus == tab.statusValue;
+            children: CollectionStatus.filterOrder.map((tab) {
+              final isSelected = _selectedStatus == tab;
               return Padding(
                 padding: const EdgeInsets.only(right: 12),
                 child: TvFocusableChip(
                   label: tab.label,
-                  icon: tab.icon,
+                  icon: switch (tab) {
+                    CollectionStatus.doing => Icons.play_circle_outline_rounded,
+                    CollectionStatus.wish => Icons.favorite_border_rounded,
+                    CollectionStatus.collect =>
+                      Icons.check_circle_outline_rounded,
+                    CollectionStatus.onHold =>
+                      Icons.pause_circle_outline_rounded,
+                    CollectionStatus.dropped => Icons.cancel_outlined,
+                  },
                   isSelected: isSelected,
                   onPressed: () {
                     if (!isSelected) {
-                      setState(() => _selectedTabStatus = tab.statusValue);
+                      _selectedStatus = tab;
+                      _page = 0;
+                      _hasMore = false;
+                      _items.addPage(const [], reset: true);
+                      _loadData();
                     }
                   },
                 ),
@@ -164,9 +171,9 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
           const SizedBox(height: 24),
 
           Expanded(
-            child: _isLoading
+            child: _isLoading && _page == 0
                 ? _buildSkeletonGrid()
-                : filtered.isEmpty
+                : items.isEmpty && !_hasMore
                 ? _buildEmptyView()
                 : FocusTraversalGroup(
                     policy: ReadingOrderTraversalPolicy(),
@@ -179,15 +186,25 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
                             crossAxisSpacing: 16,
                             mainAxisSpacing: 24,
                           ),
-                      itemCount: filtered.length,
+                      key: ValueKey(_selectedStatus),
+                      itemCount: items.length + (_hasMore ? 1 : 0),
                       itemBuilder: (context, index) {
-                        final item = filtered[index];
+                        if (index == items.length) {
+                          return TvFocusable(
+                            onPressed: () => _loadData(next: true),
+                            child: Center(
+                              child: Text(_isLoading ? '加载中…' : '加载更多'),
+                            ),
+                          );
+                        }
+                        final item = items[index];
                         return _TvFavoriteCard(
-                          key: ValueKey(
-                            'fav_${item.bgmId ?? item.postId ?? index}',
-                          ),
+                          key: ValueKey((item.bgmId, item.postId, index)),
                           item: item,
-                          onPressed: () => _openDetail(item),
+                          onPressed: () => NavigationService.toDetail(
+                            context,
+                            item.toDetailData(),
+                          ),
                         );
                       },
                     ),

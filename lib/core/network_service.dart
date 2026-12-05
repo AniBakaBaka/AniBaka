@@ -298,25 +298,28 @@ abstract final class NetworkService {
   static Dio createDio([BaseOptions? options]) =>
       Dio(options)..httpClientAdapter = createDioAdapter();
 
-  /// The first private (RFC 1918) IPv4 address, else the first usable one.
-  static Future<InternetAddress?> findLanIpv4() async {
+  static bool isLanIpv4(InternetAddress address) {
+    if (address.type != InternetAddressType.IPv4) return false;
+    final bytes = address.rawAddress;
+    return bytes[0] == 10 ||
+        (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+        (bytes[0] == 192 && bytes[1] == 168);
+  }
+
+  static Future<InternetAddress?> findLanIpv4({
+    bool privateOnly = false,
+  }) async {
     InternetAddress? first;
     for (final interface in await NetworkInterface.list(
       type: InternetAddressType.IPv4,
     )) {
       for (final address in interface.addresses) {
         if (address.isLinkLocal) continue;
-        final bytes = address.rawAddress;
-        final a = bytes[0], b = bytes[1];
-        if (a == 10 ||
-            (a == 172 && b >= 16 && b <= 31) ||
-            (a == 192 && b == 168)) {
-          return address;
-        }
+        if (isLanIpv4(address)) return address;
         first ??= address;
       }
     }
-    return first;
+    return privateOnly ? null : first;
   }
 }
 

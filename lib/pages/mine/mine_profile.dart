@@ -1,24 +1,16 @@
-import 'package:baka/api/bangumi_account_api.dart';
-import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/core/account_session.dart';
-import 'package:baka/instance.dart';
+import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/utils/reg_utils.dart';
 
-const tronUsdtAddress = 'TB26auGFvm6DWkHm166a3zTtTDJuX7LZpH';
-const communityGroupNumber = 'anibakabaka';
-const communityGroupUrl = 'https://t.me/bakabakatv';
-
 extension MineProfile on AccountSession {
   bool get isBangumiLogin => bangumiSession.isConnected;
-
-  BangumiAccount? get bangumiAccount => bangumiSession.account;
 
   bool get hasIdentity => isLoggedIn || isBangumiLogin;
 
   String get displayName {
     if (isLoggedIn) return user.value.name;
-    final account = bangumiAccount;
+    final account = bangumiSession.isConnected ? bangumiSession.account : null;
     if (account != null) {
       return account.nickname.isNotEmpty ? account.nickname : account.username;
     }
@@ -36,18 +28,10 @@ extension MineProfile on AccountSession {
 
   String get avatarUrl {
     if (isLoggedIn) return getAvatar(avatar: user.value.qq);
+    if (!isBangumiLogin) return '';
     return BgmUtils.bgmImageProxyUrl(
-      bangumiAccount?.avatarUrl ?? '',
+      bangumiSession.account?.avatarUrl ?? '',
       width: 240,
-    );
-  }
-
-  String get currentHost => Instances.sp.getString('host') ?? 'www.anibaka.com';
-
-  void switchHost() {
-    Instances.sp.setString(
-      'host',
-      currentHost == 'www.anibaka.com' ? 'doro.bakaup.com' : 'www.anibaka.com',
     );
   }
 }

@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import 'package:baka/services/account/bangumi_session.dart';
-import 'package:baka/services/collection/bangumi_sync.dart';
+import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
@@ -20,6 +20,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
   String? _progress;
 
   Future<void> _run(String progress, Future<void> Function() task) async {
+    if (!mounted || _progress != null) return;
     setState(() => _progress = progress);
     try {
       await task();
@@ -54,12 +55,11 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
       isDestructive: true,
     );
     if (!confirmed) return;
-    await bangumiSession.disconnect();
-    if (mounted) setState(() {});
+    await _run('正在断开…', bangumiSession.disconnect);
   }
 
   Future<void> _sync() => _run('正在同步…', () async {
-    final report = await bangumiSync.sync(
+    final report = await collections.syncWithBangumi(
       onProgress: (progress) {
         if (mounted) setState(() => _progress = progress);
       },
@@ -151,7 +151,8 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
               SettingsTile(
                 icon: Icons.cloud_sync_outlined,
                 title: '立即同步',
-                subtitle: _progress ?? (lastSync == null ? '尚未同步' : '上次同步 $lastSync'),
+                subtitle:
+                    _progress ?? (lastSync == null ? '尚未同步' : '上次同步 $lastSync'),
                 busy: busy,
                 onTap: _sync,
               ),

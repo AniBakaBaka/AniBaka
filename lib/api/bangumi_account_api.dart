@@ -1,10 +1,10 @@
-import 'package:baka/utils/json_values.dart';
 import 'dart:async';
 import 'dart:io';
 
 import 'package:baka/api/api_config.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/collection.dart';
+import 'package:baka/models/token_response.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/network_service.dart';
 import 'package:http/http.dart' as http;
@@ -48,138 +48,88 @@ class BangumiAccount {
   };
 }
 
-class BangumiOAuthStart {
-  const BangumiOAuthStart({
-    required this.authorizationUrl,
-    required this.state,
-  });
-
-  final String authorizationUrl;
-  final String state;
-}
-
-class BangumiOAuthToken {
-  const BangumiOAuthToken({
-    required this.accessToken,
-    required this.refreshToken,
-    required this.expiresIn,
-  });
-
-  final String accessToken;
-  final String refreshToken;
-  final int expiresIn;
-}
-
 class BangumiOAuthBroker {
   const BangumiOAuthBroker();
 
-  Future<BangumiOAuthStart> begin({Future<void>? abortTrigger}) async {
-    final data = await _post(
-      '/api/v1/bangumi/oauth/start',
+  String get _base => '${ApiConfig.host}/api/v1/bangumi/oauth';
+
+  Future<({String authorizationUrl, String state, DateTime expiresAt})> begin({
+    Future<void>? abortTrigger,
+  }) async {
+    final start = DateTime.now();
+    final data = await apiTransport.postData<Map<String, dynamic>>(
+      '$_base/start',
       const {},
+      notifyOnError: false,
       abortTrigger: abortTrigger,
     );
-    final authorizationUrl = data['authorization_url'] as String? ?? '';
-    final state = data['state'] as String? ?? '';
-    if (authorizationUrl.isEmpty || state.isEmpty) {
-      throw const BangumiSyncException('AniBaka 未返回有效的 Bangumi 登录地址');
-    }
-    return BangumiOAuthStart(authorizationUrl: authorizationUrl, state: state);
+    return (
+      authorizationUrl: data['authorization_url'] as String,
+      state: data['state'] as String,
+      expiresAt: start.add(Duration(seconds: data['expires_in'] as int)),
+    );
   }
 
-  Future<BangumiOAuthToken> waitForCompletion(
+  Future<TokenResponse> waitForCompletion(
     String state, {
+    required Duration timeout,
     Future<void>? abortTrigger,
-    Duration timeout = const Duration(minutes: 10),
   }) async {
     final uri = Uri.parse(
-      '${ApiConfig.host}/api/v1/bangumi/oauth/status',
+      '$_base/status',
     ).replace(queryParameters: {'state': state});
-    final abort = Completer<void>();
-    var timedOut = false;
+    var poll = Completer<void>();
+    var stopped = false;
     void stop() {
-      if (!abort.isCompleted) abort.complete();
+      stopped = true;
+      if (!poll.isCompleted) poll.complete();
     }
 
-    final timer = Timer(timeout, () {
-      timedOut = true;
-      stop();
-    });
+    final deadline = Timer(timeout, stop);
     abortTrigger?.then((_) => stop());
     try {
-      while (!abort.isCompleted) {
-        final root = await apiTransport.getJson<Map<String, dynamic>>(
+      while (!stopped) {
+        final data = await apiTransport.getData<Map<String, dynamic>>(
           uri.toString(),
           notifyOnError: false,
-          abortTrigger: abort.future,
+          abortTrigger: poll.future,
         );
-        final data = _parseBrokerResponse(root);
-        if (data['status'] == 'complete') return _tokenFromJson(data);
-        await Future.any([
-          Future<void>.delayed(const Duration(seconds: 2)),
-          abort.future,
-        ]);
+        if (stopped) break;
+        if (data['status'] == 'complete') {
+          return TokenResponse.fromJson(data, tokenKey: 'access_token');
+        }
+        if (data['status'] != 'pending') {
+          throw const FormatException('无效的 Bangumi 授权状态');
+        }
+        final next = Timer(const Duration(seconds: 2), poll.complete);
+        await poll.future;
+        next.cancel();
+        poll = Completer<void>();
       }
       throw http.RequestAbortedException(uri);
     } on http.RequestAbortedException {
-      if (timedOut) {
+      if (!deadline.isActive) {
         throw TimeoutException('等待 AniBaka 授权结果超时，请检查网络后重试', timeout);
       }
       rethrow;
     } finally {
-      timer.cancel();
+      deadline.cancel();
     }
   }
 
   Future<void> acknowledge(String state) async {
-    await _post('/api/v1/bangumi/oauth/ack', {'state': state});
+    await apiTransport.postData<Map<String, dynamic>>('$_base/ack', {
+      'state': state,
+    }, notifyOnError: false);
   }
 
-  Future<BangumiOAuthToken> refresh(String refreshToken) async {
-    final data = await _post('/api/v1/bangumi/oauth/refresh', {
-      'refresh_token': refreshToken,
-    });
-    return _tokenFromJson(data);
-  }
-
-  static Future<Map<String, dynamic>> _post(
-    String path,
-    Map<String, dynamic> body, {
-    Future<void>? abortTrigger,
-  }) async {
-    return _parseBrokerResponse(
-      await apiTransport.postJson<Map<String, dynamic>>(
-        '${ApiConfig.host}$path',
-        body,
-        notifyOnError: false,
-        abortTrigger: abortTrigger,
-      ),
+  Future<TokenResponse> refresh(String refreshToken) async {
+    final data = await apiTransport.postData<Map<String, dynamic>>(
+      '$_base/refresh',
+      {'refresh_token': refreshToken},
+      notifyOnError: false,
     );
-  }
-
-  static Map<String, dynamic> _parseBrokerResponse(Map<String, dynamic> root) {
-    try {
-      return ApiTransport.unwrap<Map<String, dynamic>>(root);
-    } on ApiException catch (error) {
-      if (error.message.contains('未配置')) {
-        throw const BangumiSyncException(
-          '服务端未配置 Bangumi 授权应用，请使用 Access Token 方式连接',
-        );
-      }
-      rethrow;
-    }
-  }
-
-  static BangumiOAuthToken _tokenFromJson(Map<String, dynamic> json) {
-    final accessToken = json['access_token'] as String? ?? '';
-    if (accessToken.isEmpty) {
-      throw const BangumiSyncException('Bangumi 登录未返回有效令牌');
-    }
-    return BangumiOAuthToken(
-      accessToken: accessToken,
-      refreshToken: json['refresh_token'] as String? ?? '',
-      expiresIn: toInt(json['expires_in']) ?? 604800,
-    );
+    return TokenResponse.fromJson(data, tokenKey: 'access_token');
   }
 }
 
@@ -220,31 +170,48 @@ class BangumiApi {
     }
   }
 
-  Future<List<AnimeCollection>> getAnimeCollections(
+  Future<Map<int, AnimeCollection>> getAnimeCollections(
     String token,
     String username,
   ) async {
-    const limit = 100;
-    var offset = 0;
-    var total = 1;
-    final encodedUser = Uri.encodeComponent(username);
-    final result = <AnimeCollection>[];
+    final user = Uri.encodeComponent(username);
+    final byId = <int, AnimeCollection>{};
+    await for (final page in _collectionPages(
+      token,
+      '/v0/users/$user/collections?subject_type=2',
+    )) {
+      final expected = byId.length + page.length;
+      for (final row in page) {
+        final item = AnimeCollection.fromBangumi(row);
+        byId[item.bgmId!] = item;
+      }
+      if (byId.length != expected) {
+        throw const BangumiSyncException('Bangumi 收藏分页出现重复条目，请重新同步');
+      }
+    }
+    return byId;
+  }
 
-    while (offset < total) {
+  Stream<List<Map<String, dynamic>>> _collectionPages(
+    String token,
+    String path,
+  ) async* {
+    var offset = 0;
+    while (true) {
       final page = await _request<Map<String, dynamic>>(
         'GET',
-        '/v0/users/$encodedUser/collections?subject_type=2&limit=$limit&offset=$offset',
+        '$path&limit=100&offset=$offset',
         token: token,
       );
-      total = page['total'] as int;
-      final items = page['data'] as List;
-      if (items.isEmpty) break;
-      for (final item in items) {
-        result.add(AnimeCollection.fromBangumi(item as Map<String, dynamic>));
+      final items = (page['data'] as List).cast<Map<String, dynamic>>();
+      final total = page['total'] as int;
+      if (items.isEmpty && offset < total) {
+        throw const BangumiSyncException('Bangumi 收藏分页不完整，请重新同步');
       }
+      if (items.isNotEmpty) yield items;
       offset += items.length;
+      if (offset >= total) return;
     }
-    return result;
   }
 
   /// 写入收藏。[statusOnly] 为 true 时只提交 `type`。
@@ -276,25 +243,26 @@ class BangumiApi {
     int subjectId,
     int watched,
   ) async {
-    final page = await _request<Map<String, dynamic>>(
-      'GET',
-      '/v0/users/-/collections/$subjectId/episodes?episode_type=0&limit=1000',
-      token: token,
-    );
-    final episodes = _sortedEpisodes(page);
-
-    final watchedCount = watched.clamp(0, episodes.length);
-    final doneIds = <int>[];
-    final resetIds = <int>[];
-    for (var index = 0; index < episodes.length; index++) {
-      final item = episodes[index];
-      final type = item['type'] as int;
-      final id = (item['episode'] as Map)['id'] as int;
-      if (index < watchedCount) {
-        if (type != 2) doneIds.add(id);
-      } else if (type == 2) {
-        resetIds.add(id);
+    final episodes = <({num sort, int id, bool seen})>[];
+    var ordered = true;
+    await for (final page in _episodePages(token, subjectId)) {
+      for (final item in page) {
+        final episode = item['episode'] as Map;
+        final sort = episode['sort'] as num;
+        if (episodes.isNotEmpty && episodes.last.sort > sort) ordered = false;
+        episodes.add((
+          sort: sort,
+          id: episode['id'] as int,
+          seen: item['type'] == 2,
+        ));
       }
+    }
+    if (!ordered) episodes.sort((a, b) => a.sort.compareTo(b.sort));
+    final doneIds = <int>[], resetIds = <int>[];
+    for (var i = 0; i < episodes.length; i++) {
+      final episode = episodes[i];
+      if (i < watched && !episode.seen) doneIds.add(episode.id);
+      if (i >= watched && episode.seen) resetIds.add(episode.id);
     }
     if (doneIds.isNotEmpty) {
       await _putEpisodes(token, subjectId, doneIds, 2);
@@ -312,31 +280,27 @@ class BangumiApi {
     num episodeNumber, {
     required bool watched,
   }) async {
-    final page = await _request<Map<String, dynamic>>(
-      'GET',
-      '/v0/users/-/collections/$subjectId/episodes?episode_type=0&limit=1000',
-      token: token,
-    );
-    for (final item in (page['data'] as List).cast<Map<String, dynamic>>()) {
-      final episode = item['episode'] as Map;
-      if (episode['sort'] != episodeNumber) continue;
-      final type = watched ? 2 : 0;
-      if (item['type'] != type) {
-        await _putEpisodes(token, subjectId, [episode['id'] as int], type);
+    final type = watched ? 2 : 0;
+    await for (final page in _episodePages(token, subjectId)) {
+      for (final item in page) {
+        final episode = item['episode'] as Map;
+        if (episode['sort'] != episodeNumber) continue;
+        if (item['type'] != type) {
+          await _putEpisodes(token, subjectId, [episode['id'] as int], type);
+        }
+        return true;
       }
-      return true;
     }
     return false;
   }
 
-  static List<Map<String, dynamic>> _sortedEpisodes(
-    Map<String, dynamic> page,
-  ) => (page['data'] as List).cast<Map<String, dynamic>>()
-    ..sort(
-      (a, b) => ((a['episode'] as Map)['sort'] as num).compareTo(
-        (b['episode'] as Map)['sort'] as num,
-      ),
-    );
+  Stream<List<Map<String, dynamic>>> _episodePages(
+    String token,
+    int subjectId,
+  ) => _collectionPages(
+    token,
+    '/v0/users/-/collections/$subjectId/episodes?episode_type=0',
+  );
 
   Future<void> _putEpisodes(
     String token,
@@ -389,12 +353,4 @@ class BangumiApi {
       );
     }
   }
-}
-
-String localCollectionFingerprint(AnimeCollection collection) {
-  final tags = collection.tags;
-  final tagStr = tags.length < 2
-      ? tags.join()
-      : (List<String>.of(tags)..sort()).join(',');
-  return '${collection.status}|${collection.rating}|${collection.comment?.trim() ?? ''}|${collection.epWatched ?? 0}|$tagStr|${collection.isPrivate ? 1 : 0}';
 }

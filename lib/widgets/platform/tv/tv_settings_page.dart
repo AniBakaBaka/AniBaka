@@ -1,11 +1,10 @@
 import 'package:baka/services/source/rule_repository_service.dart';
-import 'package:baka/core/account_session.dart';
+import 'package:baka/api/api_config.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 
 import 'package:baka/instance.dart';
-import 'package:baka/pages/mine/mine_profile.dart';
+import 'package:baka/widgets/settings/settings_widgets.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/app/navigation.dart';
@@ -82,12 +81,6 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
       if (mounted) setState(() => _isCheckingUpdate = false);
       showSnackBar('检查更新失败: $e', isError: true);
     }
-  }
-
-  void _switchHost() {
-    Get.find<AccountSession>().switchHost();
-    setState(() {});
-    showSnackBar('线路已切换至 ${Get.find<AccountSession>().currentHost}，重启APP后生效');
   }
 
   @override
@@ -237,11 +230,14 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
           ),
         ),
         const SizedBox(height: 16),
-        _buildSettingCard(
-          icon: Icons.alt_route_rounded,
-          title: 'APP线路切换',
-          subtitle: '当前线路: ${Get.find<AccountSession>().currentHost}',
-          onPressed: _switchHost,
+        ValueListenableBuilder<String>(
+          valueListenable: ApiConfig.server,
+          builder: (context, host, _) => _buildSettingCard(
+            icon: Icons.alt_route_rounded,
+            title: 'APP线路切换',
+            subtitle: '当前线路: $host',
+            onPressed: switchApiHost,
+          ),
         ),
       ],
     );

@@ -1,8 +1,11 @@
 /// 追番收藏数据模型
 library;
 
+import 'dart:convert';
+
 import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/utils/json_values.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 
 /// 收藏状态枚举
 enum CollectionStatus {
@@ -16,6 +19,7 @@ enum CollectionStatus {
   final String label;
 
   const CollectionStatus(this.value, this.label);
+  static const filterOrder = [doing, wish, collect, onHold, dropped];
 
   static CollectionStatus? fromValue(int? value) {
     if (value == null || value < 1 || value > values.length) return null;
@@ -94,11 +98,56 @@ class AnimeCollection {
     bgmSyncOwner: bgmSyncOwner ?? this.bgmSyncOwner,
   );
 
+  String syncFingerprint({bool legacy = false}) {
+    final ordered = tags.length < 2 ? tags : (List.of(tags)..sort());
+    final note = comment?.trim() ?? '';
+    final watched = epWatched ?? 0;
+    if (legacy) {
+      return '$status|$rating|$note|$watched|${ordered.join(',')}|${isPrivate ? 1 : 0}';
+    }
+    return jsonEncode([status, rating, note, watched, ordered, isPrivate]);
+  }
+
   String get displayTitle => (postTitle != null && postTitle!.isNotEmpty)
       ? postTitle!
       : (bgmTitle ?? '');
 
   String get displayCover => bgmImage ?? postCover ?? '';
+
+  bool sameRecord(AnimeCollection other) =>
+      identical(this, other) ||
+      postId == other.postId &&
+          bgmId == other.bgmId &&
+          status == other.status &&
+          rating == other.rating &&
+          comment == other.comment &&
+          epTotal == other.epTotal &&
+          epWatched == other.epWatched &&
+          isPrivate == other.isPrivate &&
+          nsfw == other.nsfw &&
+          postTitle == other.postTitle &&
+          postCover == other.postCover &&
+          bgmRating == other.bgmRating &&
+          bgmImage == other.bgmImage &&
+          bgmTitle == other.bgmTitle &&
+          bgmSyncOwner == other.bgmSyncOwner &&
+          listEquals(tags, other.tags);
+
+  /// 收藏详情和播放入口共用。只有本站贴文使用贴文 ID。
+  Map<String, dynamic> toDetailData() {
+    final hasPost = (postId ?? 0) > 0;
+    final title = displayTitle;
+    return {
+      'id': hasPost ? postId : bgmId,
+      if (!hasPost) 'source': 'bgm',
+      'bgmId': ?bgmId,
+      'title': title.isEmpty && !hasPost ? '加载中...' : title,
+      'image': displayCover,
+      'bgmImageUrl': ?bgmImage,
+      'score': ?bgmRating,
+      'nsfw': nsfw,
+    };
+  }
 
   factory AnimeCollection.fromJson(
     Map<String, dynamic> json,

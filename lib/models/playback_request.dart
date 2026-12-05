@@ -42,14 +42,29 @@ class PlaybackRequest {
 
   /// Older cloud history stored a Bangumi ID in `id` without a source marker.
   /// It must be matched to a source instead of being queried as a site post.
-  factory PlaybackRequest.fromHistory(Map data) {
-    final source = (data['source'] as String? ?? '').trim();
-    final bgmId = toInt(data['bgmId']) ?? 0;
-    final legacyCloud =
-        source.isEmpty && bgmId > 0 && toInt(data['id']) == bgmId;
-    return PlaybackRequest.fromMap(data, source: legacyCloud ? 'bgm' : source)
+  factory PlaybackRequest.fromHistory(
+    Map data, {
+    int? bgmId,
+    bool resumeNextEpisode = false,
+  }) {
+    return PlaybackRequest.fromMap(
+        data,
+        source: historySource(data),
+        metadataUpdates: {
+          'bgmId': ?bgmId,
+          if (resumeNextEpisode) 'resumeNextEpisode': true,
+        },
+      )
       ..episodeIndex = toInt(data['index'])
       ..lineIndex = toInt(data['url']);
+  }
+
+  static String historySource(Map data) {
+    final source = (data['source'] as String? ?? '').trim();
+    final bgmId = toInt(data['bgmId']) ?? 0;
+    return source.isEmpty && bgmId > 0 && toInt(data['id']) == bgmId
+        ? 'bgm'
+        : source;
   }
 
   static const _typedKeys = {

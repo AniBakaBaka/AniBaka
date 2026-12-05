@@ -1,12 +1,12 @@
+import 'dart:async';
+
 import 'package:baka/api/bangumi_account_api.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/account/login_service.dart';
 import 'package:baka/core/api_transport.dart';
-import 'package:baka/core/account_session.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:url_launcher/url_launcher_string.dart';
 
 import 'package:baka/pages/setting/bangumi_sync_page.dart';
@@ -36,10 +36,12 @@ class LoginState extends State<Login> {
   bool _isRegister = false;
   bool _submitting = false;
   bool _bangumiBusy = false;
+  Completer<void>? _oauth;
 
   @override
   void dispose() {
-    _bangumi.cancelOAuthLogin();
+    final oauth = _oauth;
+    if (oauth != null && !oauth.isCompleted) oauth.complete();
     _nameController.dispose();
     _pwdController.dispose();
     _qqController.dispose();
@@ -133,9 +135,6 @@ class LoginState extends State<Login> {
     try {
       final account = await _bangumi.connect(result);
       if (!mounted) return;
-      if (Get.isRegistered<AccountSession>()) {
-        Get.find<AccountSession>().user.refresh();
-      }
       showSnackBar('已使用 Bangumi 登录：${account.nickname}');
     } catch (error) {
       if (mounted) showSnackBar(error.toString(), isError: true);
@@ -160,29 +159,25 @@ class LoginState extends State<Login> {
 
     setState(() => _bangumiBusy = true);
     try {
-      final login = await _bangumi.beginOAuthLogin();
+      final cancel = _oauth = Completer<void>();
+      final account = await _bangumi.loginWithOAuth((url) async {
+        if (!await launchUrlString(url, mode: LaunchMode.externalApplication)) {
+          throw const BangumiSyncException('无法打开浏览器，请检查系统是否安装浏览器');
+        }
+        if (mounted) showSnackBar('请在浏览器中登录并授权，AniBaka 正在等待结果…');
+      }, cancellation: cancel);
       if (!mounted) return;
-      final opened = await launchUrlString(
-        login.authorizationUrl,
-        mode: LaunchMode.externalApplication,
-      );
-      if (!opened) {
-        throw const BangumiSyncException('无法打开浏览器，请检查系统是否安装浏览器');
-      }
-      if (!mounted) return;
-      showSnackBar('请在浏览器中登录并授权，AniBaka 正在等待结果…');
-      final account = await _bangumi.completeOAuthLogin(login.state);
-      if (!mounted) return;
-      if (Get.isRegistered<AccountSession>()) {
-        Get.find<AccountSession>().user.refresh();
-      }
       showSnackBar('已成功连接 Bangumi：${account.nickname}');
+    } on ApiException catch (error) {
+      if (mounted) {
+        showSnackBar(error.serverMessage ?? error.message, isError: true);
+      }
     } catch (error) {
       if (mounted) {
         showSnackBar(error.toString(), isError: true);
       }
     } finally {
-      _bangumi.cancelOAuthLogin();
+      _oauth = null;
       if (mounted) setState(() => _bangumiBusy = false);
     }
   }
@@ -193,9 +188,6 @@ class LoginState extends State<Login> {
       MaterialPageRoute(builder: (_) => const BangumiSyncPage()),
     );
     if (!mounted) return;
-    if (Get.isRegistered<AccountSession>()) {
-      Get.find<AccountSession>().user.refresh();
-    }
     setState(() {});
   }
 

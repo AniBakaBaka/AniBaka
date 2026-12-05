@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/models/app_user.dart';
@@ -75,7 +76,6 @@ void main() {
       await session.logout();
       pending.complete(const TokenResponse('stale', refreshToken: 'stale'));
       expect(await refreshing, isFalse);
-      await session.flush();
       expect(session.token, isEmpty);
       expect(prefs.getString('usertoken'), isNull);
       expect(prefs.getString('refresh_token'), isNull);
@@ -159,6 +159,75 @@ void main() {
         expect(prefs.getString('usertoken'), 'old');
       },
     );
+
+    test(
+      'a profile and refresh token alone cannot restore an identity',
+      () async {
+        await prefs.remove('usertoken');
+        await prefs.setString('userinfo', jsonEncode(user.toJson()));
+        final session = AccountSession(
+          prefs,
+          refreshTokens: (_) => fail('no session'),
+        );
+        expect(session.isLoggedIn, isFalse);
+        expect(await session.refresh(), isFalse);
+      },
+    );
+
+    test('a token remains usable until its reported expiry', () async {
+      final session = AccountSession(
+        prefs,
+        refreshTokens: (_) => fail('still valid'),
+      );
+      await session.login(
+        TokenResponse(
+          'valid',
+          expiresAt: DateTime.now().add(const Duration(seconds: 25)),
+        ),
+        user,
+      );
+      final client = ApiTransport(
+        session: session,
+        version: 'test',
+        credentialOrigin: () => Uri.parse('https://example.test'),
+        client: MockClient((request) async {
+          expect(request.headers['token'], 'valid');
+          return http.Response('"ok"', 200);
+        }),
+      );
+      addTearDown(client.close);
+      expect(await client.getJson<String>('https://example.test/data'), 'ok');
+    });
+
+    test('a late 401 on retry cannot sign out a newer token', () async {
+      final retry = Completer<http.Response>();
+      final started = Completer<void>();
+      var refreshes = 0;
+      final session = AccountSession(
+        prefs,
+        refreshTokens: (_) async => TokenResponse('new-${++refreshes}'),
+      );
+      final client = ApiTransport(
+        session: session,
+        version: 'test',
+        credentialOrigin: () => Uri.parse('https://example.test'),
+        client: MockClient((request) async {
+          if (request.headers['token'] == 'old') return http.Response('', 401);
+          started.complete();
+          return retry.future;
+        }),
+      );
+      addTearDown(client.close);
+      final failed = expectLater(
+        client.getJson<String>('https://example.test/data'),
+        throwsA(isA<ApiException>()),
+      );
+      await started.future;
+      expect(await session.refresh(), isTrue);
+      retry.complete(http.Response('', 401));
+      await failed;
+      expect(session.token, 'new-2');
+    });
 
     test(
       'server changes move the credential boundary and discard old responses',

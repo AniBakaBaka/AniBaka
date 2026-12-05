@@ -5,7 +5,6 @@ class AppUser {
     required this.qq,
     required this.sign,
     required this.level,
-    this.passwordMarker,
     this.email = '',
     this.emailVerified = false,
   });
@@ -17,19 +16,14 @@ class AppUser {
       sign = '',
       level = 0,
       email = '',
-      emailVerified = false,
-      passwordMarker = null;
+      emailVerified = false;
 
-  factory AppUser.fromJson(
-    Map<String, dynamic> json, {
-    String? retainedPasswordMarker,
-  }) => AppUser(
+  factory AppUser.fromJson(Map<String, dynamic> json) => AppUser(
     id: (json['id'] as num).toInt(),
     name: json['name'] as String,
     qq: json['qq'] as String? ?? '',
     sign: json['sign'] as String? ?? '',
     level: (json['level'] as num).toInt(),
-    passwordMarker: json['pwd'] as String? ?? retainedPasswordMarker,
     email: json['email'] as String? ?? '',
     emailVerified: json['email_verified'] == true,
   );
@@ -41,12 +35,10 @@ class AppUser {
   final String qq;
   final String sign;
   final int level;
-  final String? passwordMarker;
   final String email;
   final bool emailVerified;
 
   bool get isLoggedIn => id != 0;
-  bool get hasPassword => passwordMarker != null;
   bool get usesQQEmail =>
       !(emailVerified && email.isNotEmpty) && qqPattern.hasMatch(qq);
   String get recoveryEmail => emailVerified && email.isNotEmpty
@@ -73,6 +65,5 @@ class AppUser {
     'level': level,
     'email': email,
     'email_verified': emailVerified,
-    if (passwordMarker != null) 'pwd': passwordMarker,
   };
 }

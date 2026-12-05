@@ -11,9 +11,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// previous identity can be discarded.
 class AccountSession {
   AccountSession(this.preferences, {required this.refreshTokens})
-    : token = preferences.getString(_tokenKey) ?? '',
-      _refreshToken = preferences.getString(_refreshKey),
-      _expiresAt = DateTime.tryParse(preferences.getString(_expiresKey) ?? '') {
+    : _credentials = TokenResponse(
+        preferences.getString(_tokenKey) ?? '',
+        refreshToken: preferences.getString(_refreshKey),
+        expiresAt: DateTime.tryParse(preferences.getString(_expiresKey) ?? ''),
+      ) {
+    if (token.isEmpty) return;
     final stored = preferences.getString(_userKey);
     if (stored == null) return;
     try {
@@ -31,39 +34,40 @@ class AccountSession {
   final SharedPreferences preferences;
   final Future<TokenResponse?> Function(String refreshToken) refreshTokens;
   final user = Rx<AppUser>(const AppUser.guest());
-  String token;
-  String? _refreshToken;
-  DateTime? _expiresAt;
+  TokenResponse _credentials;
+  TokenResponse get credentials => _credentials;
+  String get token => _credentials.token;
   int generation = 0;
   bool closed = false;
   Future<bool>? _refresh;
   Future<void> _writes = Future.value();
 
   bool get isLoggedIn => user.value.isLoggedIn;
-  TokenResponse get credentials =>
-      TokenResponse(token, refreshToken: _refreshToken, expiresAt: _expiresAt);
-  bool get expiresSoon =>
-      _expiresAt != null &&
-      !_expiresAt!.isAfter(DateTime.now().add(const Duration(seconds: 30)));
 
   Future<void> login(TokenResponse credentials, AppUser next) {
     if (closed) throw StateError('Account session is closed');
     generation++;
     _refresh = null;
-    token = credentials.token;
-    _refreshToken = credentials.refreshToken;
-    _expiresAt = credentials.expiresAt;
-    user.value = next;
+    _credentials = credentials;
     Log.i('Account', token.isEmpty ? 'Signed out' : 'Signed in as ${next.id}');
-    return _persist();
+    final write = _persist(
+      _storedCredentials
+        ..[_userKey] = token.isEmpty ? null : jsonEncode(next.toJson()),
+    );
+    user.value = next;
+    return write;
   }
 
   Future<void> logout() =>
       login(const TokenResponse(''), const AppUser.guest());
 
   Future<void> saveUser(AppUser next) {
+    if (closed || token.isEmpty || (isLoggedIn && next.id != user.value.id)) {
+      throw StateError('账号已变更，无法保存用户资料');
+    }
+    final write = _persist({_userKey: jsonEncode(next.toJson())});
     user.value = next;
-    return _persist();
+    return write;
   }
 
   /// Concurrent callers share one refresh; a refresh that outlives its
@@ -76,39 +80,46 @@ class AccountSession {
   }
 
   Future<bool> _refreshCredentials(int revision) async {
-    final refreshToken = _refreshToken;
-    if (closed || refreshToken == null || refreshToken.isEmpty) return false;
+    final refreshToken = _credentials.refreshToken;
+    if (closed ||
+        token.isEmpty ||
+        refreshToken == null ||
+        refreshToken.isEmpty) {
+      return false;
+    }
     final next = await refreshTokens(refreshToken);
     if (closed || revision != generation) return false;
     if (next == null || next.token.isEmpty) {
       Log.w('Account', 'Refresh token rejected');
       return false;
     }
-    token = next.token;
-    _refreshToken = next.refreshToken ?? _refreshToken;
-    _expiresAt = next.expiresAt;
-    await _persist();
+    _credentials = next.refreshToken == null
+        ? TokenResponse(
+            next.token,
+            refreshToken: refreshToken,
+            expiresAt: next.expiresAt,
+          )
+        : next;
+    await _persist(_storedCredentials);
     return revision == generation;
   }
 
-  /// Writes a snapshot after all earlier writes; a failed write is logged and
-  /// reported to its caller without blocking later ones.
-  Future<void> _persist() {
-    final signedIn = token.isNotEmpty;
-    final values = {
-      _tokenKey: signedIn ? token : null,
-      _refreshKey: _refreshToken,
-      _expiresKey: _expiresAt?.toUtc().toIso8601String(),
-      _userKey: signedIn ? jsonEncode(user.value.toJson()) : null,
-    };
-    final write = _writes.then(
-      (_) => Future.wait([
+  Map<String, String?> get _storedCredentials => {
+    _tokenKey: token.isEmpty ? null : token,
+    _refreshKey: _credentials.refreshToken,
+    _expiresKey: _credentials.expiresAt?.toUtc().toIso8601String(),
+  };
+
+  Future<void> _persist(Map<String, String?> values) {
+    final write = _writes.then((_) async {
+      final saved = await Future.wait([
         for (final MapEntry(:key, :value) in values.entries)
           value == null
               ? preferences.remove(key)
               : preferences.setString(key, value),
-      ]),
-    );
+      ]);
+      if (saved.contains(false)) throw StateError('无法保存账号信息');
+    });
     _writes = write.then<void>(
       (_) {},
       onError: (Object error, StackTrace stack) =>
@@ -116,8 +127,6 @@ class AccountSession {
     );
     return write;
   }
-
-  Future<void> flush() => _writes;
 
   Future<void> close() {
     closed = true;

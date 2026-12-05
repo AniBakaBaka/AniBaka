@@ -1,8 +1,9 @@
-import 'package:baka/api/bangumi_account_api.dart';
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:baka/api/anibaka_api.dart';
+import 'package:baka/api/bangumi_account_api.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/account_session.dart';
@@ -10,6 +11,9 @@ import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/models/page.dart';
 import 'package:flutter/foundation.dart';
+import 'package:hive/hive.dart';
+
+part 'bangumi_sync.dart';
 
 /// 登录 AniBaka 时使用云端收藏；未登录时使用设备本地收藏。
 late CollectionRepository collections;
@@ -22,48 +26,58 @@ class CollectionRepository {
   /// 收藏数据变更计数。写入或删除后自增，页面监听它刷新列表与统计。
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
-  void _markChanged() => revision.value += 1;
+  void notifyChanged() => revision.value += 1;
 
   static const _localKey = 'local_anime_collections_v1';
 
   /// 云端模式拉到的收藏快照：服务器不可达时用它填界面。
   static const _cloudCacheKey = 'anibaka_collections_cache_v1';
   static const _cloudCacheLimit = 2000;
-  List<AnimeCollection>? _cloudCacheMemory;
-  String _cloudCacheOwner = '';
+  _CollectionIndex? _cloudCache;
+  String? _cloudOwner;
+  // 各账号共用设备收藏。关闭并重开 box 时重新从磁盘建立索引。
+  static final _localIndexes = Expando<Future<_CollectionIndex>>();
+  Future<_CollectionIndex> get _local async {
+    await AppStorage.open(AppStorage.collectionsBoxName);
+    final box = AppStorage.collectionsBox;
+    return _localIndexes[box] ??= _loadLocal(box).onError((
+      Object error,
+      StackTrace stack,
+    ) {
+      _localIndexes[box] = null;
+      Error.throwWithStackTrace(error, stack);
+    });
+  }
 
-  final _bangumiCollectionRequests = RequestCache<(int, int), void>(
-    limit: 1,
-    ttl: const Duration(seconds: 20),
-  );
+  Future<_CollectionIndex> _loadLocal(Box<Map> box) async {
+    final prefs = session.preferences;
+    final legacy = prefs.getString(_localKey);
+    _CollectionIndex? migrated;
+    if (legacy != null) {
+      if (!box.containsKey(_localKey)) {
+        final rows = (jsonDecode(legacy) as List).cast<Map<String, dynamic>>();
+        migrated = _CollectionIndex(
+          rows.map(AnimeCollection.fromJson).toList(),
+        );
+        // 原列表位置就是迁移键。中断后重试同一批，不会重复追加。
+        await box.putAll({...rows.asMap(), _localKey: const {}});
+      }
+      await box.flush();
+      if (!await prefs.remove(_localKey)) throw StateError('无法清理已迁移的收藏');
+    }
+    return migrated ?? _CollectionIndex.fromBox(box);
+  }
+
+  (int, int) get _accounts => (session.generation, bangumi.generation);
+  final _refreshRequests = RequestCache<(int, int), void>(limit: 1);
+  final _syncRequests = RequestCache<(int, int), BangumiSyncReport>(limit: 0);
   final _listRequests =
-      RequestCache<
-        ({
-          int account,
-          int bangumi,
-          int page,
-          int pageSize,
-          int? status,
-          int? bgmId,
-        }),
-        PageData<AnimeCollection>
-      >(limit: 0);
-  final _statsRequests =
-      RequestCache<(int account, int bangumi), CollectionStats>(limit: 0);
-  final _byBgmIdRequests =
-      RequestCache<(int account, int bangumi, int bgmId), AnimeCollection?>(
+      RequestCache<(int, int, int, int, int?), PageData<AnimeCollection>>(
         limit: 0,
       );
-  final _byPostIdRequests =
-      RequestCache<(int account, int bangumi, int postId), AnimeCollection?>(
-        limit: 0,
-      );
-  List<AnimeCollection>? _localCache;
-  (int, int)? _syncedAccounts;
-  ({int status, List<AnimeCollection> items})? _statusPageItems;
-  Map<int, int> _localByBgmId = const {};
-  Map<int, int> _localByPostId = const {};
-  CollectionStats? _localStats;
+  final _statsRequests = RequestCache<(int, int), CollectionStats>(limit: 0);
+  final _detailRequests =
+      RequestCache<((int, int), int, int?, int?), AnimeCollection?>(limit: 0);
 
   /// 当前展示的是云端离线快照时置 true；页面据此在顶部提示「离线数据」。
   final ValueNotifier<bool> servingCache = ValueNotifier<bool>(false);
@@ -75,26 +89,16 @@ class CollectionRepository {
     AnimeCollection collection, {
     bool statusOnly = false,
   }) async {
-    final account = session.generation;
-    final bgmGeneration = bangumi.generation;
-    var next = collection;
+    final accounts = _accounts;
+    final bgmId = collection.bgmId;
+    final postId = collection.postId;
+    final local = isLocalMode ? await _local : null;
+    var saved = collection;
     if (statusOnly) {
-      final bgmId = collection.bgmId;
-      final postId = collection.postId;
-      AnimeCollection? existing;
-      if (bgmId != null) {
-        existing = isLocalMode
-            ? _localEntry(bgmId)
-            : await AniBakaApi.getCollectionByBgmId(bgmId);
-      }
-      if (existing == null && postId != null) {
-        final byPost = await getByPostId(postId);
-        if (bgmId == null || byPost?.bgmId == null || byPost?.bgmId == bgmId) {
-          existing = byPost;
-        }
-      }
-      if (account != session.generation) throw StateError('账号已变更');
-      next =
+      final existing = local != null
+          ? local.match(bgmId, postId)
+          : await _readCloudItem(bgmId, postId);
+      saved =
           existing?.copyWith(
             status: collection.status,
             bgmId: bgmId,
@@ -102,63 +106,44 @@ class CollectionRepository {
           ) ??
           collection;
     }
-    if (!isLocalMode) {
-      final saved = await AniBakaApi.saveCollection(next);
-      if (account != session.generation) throw StateError('账号已变更');
-      if (bangumi.isConnected && bgmGeneration == bangumi.generation) {
-        await _mirrorToBangumi(saved, statusOnly: statusOnly);
-      }
-      unawaited(_cacheCloudPage([saved]));
-      _markChanged();
-      return saved;
-    }
-    await storeAll([next]);
-    if (next.bgmId case final id?) _localChangedAt[id] = ++_editVersion;
-    if (isBangumiMode && bgmGeneration == bangumi.generation) {
-      await _mirrorToBangumi(next, statusOnly: statusOnly);
-    }
-    _markChanged();
-    return next;
-  }
-
-  /// 导入远端收藏，不回写 Bangumi；分批写入时传 `notify: false`，
-  /// 结束后调用 [notifyChanged] 统一通知。
-  Future<void> importRemote(
-    Iterable<AnimeCollection> items, {
-    bool notify = true,
-  }) async {
-    final list = items.toList();
-    if (list.isEmpty) return;
-    if (isLocalMode) {
-      await storeAll(
-        list.map(
-          (item) => item.copyWith(bgmSyncOwner: bangumi.account?.username),
-        ),
-      );
+    if (accounts != _accounts) throw StateError('账号已变更');
+    final Future<void> persist;
+    if (local != null) {
+      persist = _writeLocal(local, [saved]);
+      saved = local.match(bgmId, postId) ?? saved;
     } else {
-      for (final item in list) {
-        await AniBakaApi.saveCollection(item);
-      }
+      saved = await AniBakaApi.saveCollection(saved);
+      if (accounts.$1 != session.generation) throw StateError('账号已变更');
+      persist = _cacheCloudPage([saved]);
     }
-    if (notify) _markChanged();
+    final id = saved.bgmId;
+    if (id != null && id > 0 && accounts == _accounts && bangumi.isConnected) {
+      _loadPending();
+      final key = _pendingKey;
+      _pending[id] = (
+        item: saved,
+        statusOnly: statusOnly && (_pending[id]?.statusOnly ?? true),
+      );
+      await Future.wait([persist, _savePending()]);
+      if (accounts == _accounts && key == _pendingKey) {
+        unawaited(_flushPending(id, justSaved: saved));
+      }
+    } else {
+      await persist;
+    }
+    notifyChanged();
+    return saved;
   }
-
-  /// 批量写入结束后通知页面刷新。
-  void notifyChanged() => _markChanged();
 
   static const _pendingSyncKey = 'bangumi_pending_collection_sync_v1';
-  final _inFlight = <(String, int), Future<bool>>{};
-  int _editVersion = 0;
-  final _localChangedAt = <int, int>{};
+  final _pendingRequests = RequestCache<((int, int), String, int), bool>(
+    limit: 0,
+  );
+  Set<int>? _refreshEdits;
   String? _pendingOwner;
   Map<int, ({AnimeCollection? item, bool statusOnly})> _pending = {};
 
-  String get _pendingKey {
-    final owner = bangumi.account?.username ?? '';
-    final siteId = session.user.value.id;
-    final key = '$_pendingSyncKey:$owner';
-    return isLocalMode ? key : '$key:site:$siteId';
-  }
+  String get _pendingKey => bangumi.scopedKey(_pendingSyncKey);
 
   void _loadPending() {
     final key = _pendingKey;
@@ -218,22 +203,6 @@ class CollectionRepository {
     return _pending.containsKey(bgmId);
   }
 
-  Future<void> _mirrorToBangumi(
-    AnimeCollection item, {
-    required bool statusOnly,
-  }) async {
-    final id = item.bgmId;
-    if (id == null || id <= 0) return;
-    _loadPending();
-    final key = _pendingKey;
-    _pending[id] = (
-      item: item,
-      statusOnly: statusOnly && (_pending[id]?.statusOnly ?? true),
-    );
-    await _savePending();
-    if (key == _pendingKey) unawaited(_flushPending(id, justSaved: item));
-  }
-
   Future<void> syncPending() async {
     if (!bangumi.isConnected) return;
     _loadPending();
@@ -244,185 +213,128 @@ class CollectionRepository {
   }
 
   Future<bool> _flushPending(int id, {AnimeCollection? justSaved}) {
-    final key = (_pendingKey, id);
-    return _inFlight.putIfAbsent(
-      key,
-      () => _sendPending(key, justSaved).whenComplete(() {
-        _inFlight.remove(key);
-      }),
-    );
-  }
-
-  Future<bool> _sendPending(
-    (String, int) key,
-    AnimeCollection? justSaved,
-  ) async {
-    final (owner, id) = key;
-    final generation = bangumi.generation;
-    final account = session.generation;
-    bool current() =>
-        bangumi.generation == generation &&
-        session.generation == account &&
-        owner == _pendingKey;
-    while (current()) {
-      final pending = _pending[id];
-      if (pending == null) break;
-      try {
-        AnimeCollection? item = pending.item;
-        if (isLocalMode) {
-          final local = _localEntry(id);
-          item = local == null ? null : item ?? local;
-        } else if (item == null || !identical(item, justSaved)) {
-          item = await AniBakaApi.getCollectionByBgmId(id);
-        }
-        if (!current()) return false;
-        if (_pending[id] != pending) continue;
-        if (item != null) {
-          await bangumi.updateCollection(item, statusOnly: pending.statusOnly);
+    final accounts = _accounts;
+    final owner = _pendingKey;
+    bool current() => accounts == _accounts && owner == _pendingKey;
+    return _pendingRequests.get((accounts, owner, id), () async {
+      while (current()) {
+        final pending = _pending[id];
+        if (pending == null) break;
+        try {
+          AnimeCollection? item = pending.item;
+          final index = isLocalMode ? await _local : null;
+          if (index != null) {
+            final local = index.byBgm(id);
+            item = local == null ? null : item ?? local;
+          } else if (item == null || !identical(item, justSaved)) {
+            item = await AniBakaApi.getCollectionByBgmId(id);
+          }
           if (!current()) return false;
-          if (isLocalMode) await markSynced(id);
+          if (_pending[id] != pending) continue;
+          if (item != null) {
+            await bangumi.updateCollection(
+              item,
+              statusOnly: pending.statusOnly,
+            );
+            if (!current()) return false;
+            if (index != null && _pending[id] == pending) {
+              final local = index.byBgm(id);
+              if (local != null &&
+                  local.bgmSyncOwner != bangumi.account?.username) {
+                await _writeLocal(index, [
+                  local.copyWith(bgmSyncOwner: bangumi.account?.username),
+                ]);
+              }
+            }
+          }
+        } catch (error) {
+          if (!current()) return false;
+          if (_pending[id] != pending) continue;
+          Log.w('Collection', 'Bangumi 收藏同步失败', error);
+          if (error is! BangumiSyncException ||
+              (error.statusCode != 400 && error.statusCode != 404)) {
+            return false;
+          }
         }
-      } catch (error) {
         if (!current()) return false;
-        if (_pending[id] != pending) continue;
-        Log.w('Collection', 'Bangumi 收藏同步失败', error);
-        if (error is! BangumiSyncException ||
-            (error.statusCode != 400 && error.statusCode != 404)) {
-          return false;
+        if (_pending[id] == pending) {
+          _pending.remove(id);
+          await _savePending();
         }
       }
-      if (!current()) return false;
-      if (_pending[id] == pending) {
-        _pending.remove(id);
-        await _savePending();
-      }
-    }
-    return true;
-  }
-
-  Future<void> markSynced(int bgmId) async {
-    if (!isLocalMode) return;
-    final item = _localEntry(bgmId);
-    final owner = bangumi.account?.username;
-    if (item != null && owner != null && item.bgmSyncOwner != owner) {
-      await storeAll([item.copyWith(bgmSyncOwner: owner)]);
-    }
+      return true;
+    });
   }
 
   Future<PageData<AnimeCollection>> getList({
     int page = 1,
     int pageSize = 20,
     int? status,
-    int? bgmId,
-  }) => _listRequests.get(
-    (
-      account: session.generation,
-      bangumi: bangumi.generation,
-      page: page,
-      pageSize: pageSize,
-      status: status,
-      bgmId: bgmId,
-    ),
-    () =>
-        _getList(page: page, pageSize: pageSize, status: status, bgmId: bgmId),
-  );
-
-  Future<PageData<AnimeCollection>> _getList({
-    required int page,
-    required int pageSize,
-    required int? status,
-    required int? bgmId,
   }) async {
-    if (!isLocalMode) {
-      final generation = session.generation;
-      unawaited(syncPending());
-      try {
-        final result = await AniBakaApi.getCollections(
-          page: page,
-          pageSize: pageSize,
-          status: status,
-          bgmId: bgmId,
-        );
-        if (generation != session.generation) throw StateError('账号已变更');
-        servingCache.value = false;
-        if (page == 1 &&
-            status == null &&
-            bgmId == null &&
-            result.list.length >= result.total) {
-          await _saveCloudCache(result.list);
-        } else {
-          await _cacheCloudPage(result.list);
+    if (isLocalMode) {
+      servingCache.value = false;
+      return (await _localForDisplay()).page(page, pageSize, status);
+    }
+    final account = session.generation;
+    final version = revision.value;
+    return _listRequests.get(
+      (account, version, page, pageSize, status),
+      () async {
+        unawaited(syncPending());
+        final PageData<AnimeCollection> result;
+        try {
+          result = await AniBakaApi.getCollections(
+            page: page,
+            pageSize: pageSize,
+            status: status,
+          );
+        } catch (error) {
+          if (account != session.generation || _cloud == null) rethrow;
+          Log.w('Collection', '云端收藏读取失败，使用本地缓存', error);
+          servingCache.value = true;
+          return _cloud!.page(page, pageSize, status);
+        }
+        if (account != session.generation) throw StateError('账号已变更');
+        if (version == revision.value) {
+          servingCache.value = false;
+          await _cacheCloudPage(
+            result.list,
+            replace:
+                page == 1 &&
+                status == null &&
+                result.list.length >= result.total,
+          );
         }
         return result;
-      } catch (error) {
-        if (generation != session.generation) rethrow;
-        final cached = _readCloudCache();
-        if (cached.isEmpty) rethrow;
-        Log.w('Collection', '云端收藏读取失败，使用本地缓存', error);
-        servingCache.value = true;
-        return _pageOfCache(
-          cached,
-          page: page,
-          pageSize: pageSize,
-          status: status,
-          bgmId: bgmId,
-        );
-      }
-    }
-    if (isBangumiMode &&
-        (page <= 1 ||
-            _syncedAccounts != (session.generation, bangumi.generation))) {
-      await _refreshLocalForDisplay();
-    }
-    var items = _readLocal();
-    if (bgmId != null) {
-      items = items
-          .where(
-            (item) =>
-                item.bgmId == bgmId &&
-                (status == null || item.status == status),
-          )
-          .toList();
-    } else if (status != null) {
-      if (_statusPageItems?.status != status) {
-        _statusPageItems = (
-          status: status,
-          items: items
-              .where((item) => item.status == status)
-              .toList(growable: false),
-        );
-      }
-      items = _statusPageItems!.items;
-    }
-    final safePage = page < 1 ? 1 : page;
-    final size = pageSize < 1 ? 20 : pageSize;
-    final start = ((safePage - 1) * size).clamp(0, items.length);
-    return (
-      list: items.sublist(start, (start + size).clamp(start, items.length)),
-      total: items.length,
-      page: safePage,
-      pageSize: size,
+      },
     );
   }
 
   List<AnimeCollection> get cachedCloudCollections =>
-      isLocalMode ? const [] : _readCloudCache();
+      isLocalMode ? const [] : _cloud?.view ?? const [];
 
-  Future<void> _refreshLocalForDisplay() async {
-    if (!isBangumiMode) return;
+  Future<_CollectionIndex> _localForDisplay({bool force = false}) async {
+    final accounts = _accounts;
+    final local = await _local;
+    if (accounts != _accounts) throw StateError('账号已变更');
+    if (!isBangumiMode) return local;
     unawaited(syncPending());
-    final refresh = refreshFromBangumi(force: false);
-    if (_readLocal().isEmpty) await refresh;
+    final refresh = refreshFromBangumi(force: force);
+    if (force || local.items.isEmpty) await refresh;
+    if (accounts != _accounts) throw StateError('账号已变更');
+    return local;
   }
 
   Future<List<AnimeCollection>> getAll({bool refreshBangumi = true}) async {
     if (isLocalMode) {
-      if (refreshBangumi && isBangumiMode) {
-        await _refreshLocalForDisplay();
-      }
-      return _readLocal();
+      final local = refreshBangumi
+          ? await _localForDisplay(force: true)
+          : await _local;
+      return local.view;
     }
     // Full sync must see the complete AniBaka collection, including deletions.
+    final account = session.generation;
+    final version = revision.value;
     const pageSize = 50;
     var page = 1;
     var total = 1;
@@ -432,6 +344,7 @@ class CollectionRepository {
         page: page,
         pageSize: pageSize,
       );
+      if (account != session.generation) throw StateError('账号已变更');
       total = response.total;
       result.addAll(response.list);
       if (response.list.isEmpty && result.length < total) {
@@ -439,6 +352,7 @@ class CollectionRepository {
       }
       page++;
     }
+    if (version == revision.value) await _cacheCloudPage(result, replace: true);
     return result;
   }
 
@@ -446,149 +360,136 @@ class CollectionRepository {
     if (!isLocalMode) {
       final generation = session.generation;
       try {
-        return await _statsRequests.get((
+        final stats = await _statsRequests.get((
           generation,
-          bangumi.generation,
+          revision.value,
         ), AniBakaApi.getCollectionStats);
+        if (generation != session.generation) throw StateError('账号已变更');
+        return stats;
       } catch (_) {
-        if (generation != session.generation) rethrow;
-        final cached = _readCloudCache();
-        if (cached.isEmpty) rethrow;
-        return _countStats(cached);
+        if (generation != session.generation || _cloud == null) rethrow;
+        return _cloud!.stats;
       }
     }
-    await _refreshLocalForDisplay();
-    final items = _readLocal();
-    return _localStats ??= _countStats(items);
+    return (await _localForDisplay()).stats;
   }
 
-  Future<AnimeCollection?> getByPostId(int postId) {
-    if (!isLocalMode) {
-      return _byPostIdRequests.get((
-        session.generation,
-        bangumi.generation,
-        postId,
-      ), () => AniBakaApi.getCollectionByPostId(postId));
-    }
-    _readLocal();
-    final index = _localByPostId[postId];
-    return Future.value(index == null ? null : _localCache![index]);
-  }
-
-  Future<AnimeCollection?> getByBgmId(int bgmId, {bool refreshBangumi = true}) {
-    if (isLocalMode &&
-        (!refreshBangumi || !isBangumiMode || hasPendingSync(bgmId))) {
-      return Future.value(_localEntry(bgmId));
-    }
-    return _byBgmIdRequests.get((
-      session.generation,
-      bangumi.generation,
-      bgmId,
-    ), () => isLocalMode ? _getLocalByBgmId(bgmId) : _getCloudByBgmId(bgmId));
-  }
-
-  Future<AnimeCollection?> _getCloudByBgmId(int bgmId) async {
+  Future<AnimeCollection?> _readCloudItem(int? bgmId, int? postId) {
     final generation = session.generation;
-    try {
-      return await AniBakaApi.getCollectionByBgmId(bgmId);
-    } catch (_) {
-      if (generation != session.generation) rethrow;
-      for (final item in _readCloudCache()) {
-        if (item.bgmId == bgmId) return item;
-      }
-      rethrow;
-    }
+    return _detailRequests.get(
+      (_accounts, revision.value, bgmId, postId),
+      () async {
+        final exact = bgmId == null
+            ? null
+            : await AniBakaApi.getCollectionByBgmId(bgmId);
+        if (generation != session.generation) throw StateError('账号已变更');
+        if (exact != null || postId == null) return exact;
+        final byPost = await AniBakaApi.getCollectionByPostId(postId);
+        if (generation != session.generation) throw StateError('账号已变更');
+        return bgmId == null || byPost?.bgmId == null || byPost?.bgmId == bgmId
+            ? byPost
+            : null;
+      },
+    );
   }
 
-  Future<AnimeCollection?> _getLocalByBgmId(int bgmId) async {
-    final local = _localEntry(bgmId);
-    final changedBefore = _localChangedAt[bgmId];
-    final AnimeCollection? remote;
-    try {
-      remote = await bangumi
-          .getCollection(bgmId)
-          .timeout(const Duration(seconds: 6));
-    } catch (error) {
-      Log.w('Collection', '读取 Bangumi 收藏失败，使用本机记录', error);
-      return _localEntry(bgmId);
-    }
-    if (_localChangedAt[bgmId] != changedBefore || hasPendingSync(bgmId)) {
-      return _localEntry(bgmId);
-    }
-    if (remote == null) {
-      if (local == null) return null;
-      if (local.bgmSyncOwner == null ||
-          local.bgmSyncOwner != bangumi.account?.username) {
-        return local;
-      }
-      await _deleteLocal((item) => item.bgmId == bgmId);
-      return null;
-    }
-    final merged = _mergeRemote(remote, local);
-    await storeAll([merged]);
-    return merged;
-  }
-
-  AnimeCollection? _localEntry(int bgmId) {
-    _readLocal();
-    final index = _localByBgmId[bgmId];
-    return index == null ? null : _localCache![index];
-  }
-
-  Future<bool> delete(int postId) async {
+  Future<AnimeCollection?> find({int? bgmId, int? postId}) async {
+    if (bgmId == null && postId == null) return null;
+    final accounts = _accounts;
     if (!isLocalMode) {
-      final deleted = await AniBakaApi.deleteCollection(postId);
-      if (deleted) {
-        _removeFromCloudCache(postId: postId);
-        _markChanged();
+      try {
+        return await _readCloudItem(bgmId, postId);
+      } catch (_) {
+        if (accounts != _accounts) rethrow;
+        final cached = _cloud?.match(bgmId, postId);
+        if (cached == null) rethrow;
+        return cached;
       }
-      return deleted;
     }
+    final index = await _local;
+    if (accounts != _accounts) throw StateError('账号已变更');
+    if (bgmId == null || !isBangumiMode || hasPendingSync(bgmId)) {
+      return index.match(bgmId, postId);
+    }
+    final exact = await _detailRequests.get(
+      (accounts, revision.value, bgmId, null),
+      () async {
+        final local = index.byBgm(bgmId);
+        final AnimeCollection? remote;
+        try {
+          remote = await bangumi.getCollection(bgmId);
+        } catch (error) {
+          if (accounts != _accounts) rethrow;
+          Log.w('Collection', '读取 Bangumi 收藏失败，使用本机记录', error);
+          return index.byBgm(bgmId);
+        }
+        if (accounts != _accounts) throw StateError('账号已变更');
+        final current = index.byBgm(bgmId);
+        if (!identical(local, current) || hasPendingSync(bgmId)) return current;
+        if (remote == null) {
+          if (local?.bgmSyncOwner == null ||
+              local!.bgmSyncOwner != bangumi.account?.username) {
+            return local;
+          }
+          _refreshEdits?.add(bgmId);
+          await _writeLocal(
+            index,
+            const [],
+            remove: (item) => item.bgmId == bgmId,
+          );
+        } else {
+          final merged = _mergeRemote(remote, local);
+          if (identical(merged, local)) return local;
+          await _writeLocal(index, [merged]);
+        }
+        notifyChanged();
+        return index.byBgm(bgmId);
+      },
+    );
+    if (accounts != _accounts) throw StateError('账号已变更');
+    return exact ?? index.match(bgmId, postId);
+  }
+
+  Future<bool> delete(AnimeCollection collection) async {
+    final bgmId = collection.bgmId;
+    final id = bgmId ?? collection.postId;
+    if (id == null) return false;
+    bool matches(AnimeCollection item) => bgmId != null
+        ? item.bgmId == id
+        : item.bgmId == null && item.postId == id;
     if (isBangumiMode) {
       throw const BangumiSyncException(
         'Bangumi 官方 API 暂不支持取消收藏，请到 Bangumi 页面操作',
       );
     }
-    return _deleteLocal((item) => item.postId == postId);
-  }
-
-  Future<bool> deleteByBgmId(int bgmId) async {
-    if (!isLocalMode) {
-      final deleted = await AniBakaApi.deleteCollectionByBgmId(bgmId);
-      if (deleted) {
-        _removeFromCloudCache(bgmId: bgmId);
-        _markChanged();
+    if (isLocalMode) {
+      final accounts = _accounts;
+      final local = await _local;
+      if (accounts != _accounts) throw StateError('账号已变更');
+      if (!await _writeLocal(local, const [], remove: matches)) return false;
+    } else {
+      final account = session.generation;
+      final deleted = bgmId != null
+          ? await AniBakaApi.deleteCollectionByBgmId(id)
+          : await AniBakaApi.deleteCollection(id);
+      if (account != session.generation) throw StateError('账号已变更');
+      if (!deleted) return false;
+      final cached = _cloud;
+      if (cached != null &&
+          cached.removeWhere(matches) &&
+          session.user.value.id > 0) {
+        await _persistCloudSnapshot(_cloudOwner!, cached);
       }
-      return deleted;
     }
-    if (isBangumiMode) {
-      throw const BangumiSyncException(
-        'Bangumi 官方 API 暂不支持取消收藏，请到 Bangumi 页面操作',
-      );
-    }
-    return _deleteLocal((item) => item.bgmId == bgmId);
-  }
-
-  /// 取消收藏后同时从快照里去掉。
-  void _removeFromCloudCache({int? postId, int? bgmId}) {
-    final cached = _readCloudCache();
-    if (cached.isEmpty) return;
-    final next = cached
-        .where(
-          (item) =>
-              !(postId != null && item.postId == postId) &&
-              !(bgmId != null && item.bgmId == bgmId),
-        )
-        .toList(growable: false);
-    if (next.length == cached.length) return;
-    unawaited(_saveCloudCache(next));
+    notifyChanged();
+    return true;
   }
 
   Future<void> refreshFromBangumi({bool force = true}) async {
     if (!isBangumiMode) return;
     try {
-      await _bangumiCollectionRequests.get(
-        (session.generation, bangumi.generation),
+      await _refreshRequests.get(
+        _accounts,
         _fetchAndStoreBangumiCollections,
         refresh: force,
       );
@@ -598,75 +499,102 @@ class CollectionRepository {
   }
 
   Future<void> _fetchAndStoreBangumiCollections() async {
-    final account = session.generation;
-    final bgmGeneration = bangumi.generation;
-    final version = _editVersion;
+    final accounts = _accounts;
     _loadPending();
-    final pendingBefore = _pending.keys.toSet();
-    final remote = await bangumi.getCollections();
-    bangumi.ensureCurrent(bgmGeneration);
-    if (account != session.generation) throw StateError('账号已变更');
-
-    final byId = {
-      for (final item in remote)
-        if (item.bgmId != null) item.bgmId!: item,
-    };
-    final result = <AnimeCollection>[];
-    for (final local in _readLocal()) {
-      final id = local.bgmId;
-      final remoteItem = byId.remove(id);
-      if (id == null ||
-          pendingBefore.contains(id) ||
-          hasPendingSync(id) ||
-          (_localChangedAt[id] ?? 0) > version) {
-        result.add(local);
-      } else if (remoteItem != null) {
-        result.add(_mergeRemote(remoteItem, local));
-      } else if (local.bgmSyncOwner == null ||
-          local.bgmSyncOwner != bangumi.account?.username) {
-        result.add(local);
+    final edited = _refreshEdits = _pending.keys.toSet();
+    try {
+      final local = await _local;
+      if (accounts != _accounts) throw StateError('账号已变更');
+      final remote = await bangumi.getCollections();
+      if (accounts != _accounts) throw StateError('账号已变更');
+      _refreshEdits = null;
+      final owner = bangumi.account!.username;
+      bool removed(AnimeCollection item) =>
+          item.bgmSyncOwner == owner &&
+          item.bgmId != null &&
+          !edited.contains(item.bgmId) &&
+          !remote.containsKey(item.bgmId);
+      Iterable<AnimeCollection> changes() sync* {
+        for (final item in remote.values) {
+          if (edited.contains(item.bgmId)) continue;
+          final previous = local.byBgm(item.bgmId!);
+          final merged = _mergeRemote(item, previous);
+          if (!identical(merged, previous)) yield merged;
+        }
       }
+
+      if (await _writeLocal(local, changes(), remove: removed) &&
+          accounts == _accounts) {
+        notifyChanged();
+      }
+    } finally {
+      if (identical(_refreshEdits, edited)) _refreshEdits = null;
     }
-    result.addAll(byId.values.map((item) => _mergeRemote(item, null)));
-    final changed = await _writeLocal(result);
-    if (account != session.generation || bgmGeneration != bangumi.generation) {
-      return;
-    }
-    _syncedAccounts = (account, bgmGeneration);
-    if (changed) _markChanged();
   }
 
-  /// One identity index and one persistence operation for a complete import.
   Future<void> storeAll(Iterable<AnimeCollection> changes) async {
-    final items = _readLocal();
-    final byBgm = _localByBgmId;
-    final byPost = _localByPostId;
-    for (final item in changes) {
-      var index = item.bgmId == null ? null : byBgm[item.bgmId];
-      final postIndex = item.postId == null ? null : byPost[item.postId];
-      if (index == null &&
-          postIndex != null &&
-          (item.bgmId == null || items[postIndex].bgmId == null)) {
-        index = postIndex;
+    final local = await _local;
+    await _writeLocal(local, changes);
+  }
+
+  Future<bool> _writeLocal(
+    _CollectionIndex local,
+    Iterable<AnimeCollection> changes, {
+    bool Function(AnimeCollection)? remove,
+  }) async {
+    final box = AppStorage.collectionsBox;
+    final length = local.items.length;
+    // Hive 按整数键排序。删除产生的空号保留，新收藏追加在末尾。
+    late final nextKey = length == 0 ? 0 : (box.keyAt(length - 1) as int) + 1;
+    final writes = <int, Map>{};
+    final deletes = <int>[];
+    try {
+      for (final item in changes) {
+        final index = local.put(item);
+        if (index == null) continue;
+        final key = index < length
+            ? box.keyAt(index) as int
+            : nextKey + index - length;
+        final saved = local.items[index];
+        writes[key] = saved.toJson(includeLocalFields: true);
+        if (saved.bgmId case final id?) _refreshEdits?.add(id);
       }
-      if (index == null) {
-        index = items.length;
-        items.add(item);
-      } else {
-        final previous = items[index];
-        if (previous.bgmId != item.bgmId) byBgm.remove(previous.bgmId);
-        if (previous.postId != item.postId) byPost.remove(previous.postId);
-        items[index] = item;
+      if (remove != null) {
+        local.removeWhere(
+          remove,
+          onRemove: (index) => deletes.add(box.keyAt(index) as int),
+        );
       }
-      if (item.bgmId case final id?) byBgm[id] = index;
-      if (item.postId case final id?) byPost[id] = index;
+      if (writes.isEmpty && deletes.isEmpty) return false;
+      await Future.wait([
+        if (writes.isNotEmpty) box.putAll(writes),
+        if (deletes.isNotEmpty) box.deleteAll(deletes),
+      ]);
+      return true;
+    } catch (_) {
+      if (box.isOpen) local.reload(box);
+      rethrow;
     }
-    await _writeLocal(items);
   }
 
   AnimeCollection _mergeRemote(AnimeCollection remote, AnimeCollection? local) {
     final owner = bangumi.account?.username;
     if (local == null) return remote.copyWith(bgmSyncOwner: owner);
+    if (local.bgmSyncOwner == owner &&
+        local.status == remote.status &&
+        local.rating == remote.rating &&
+        local.comment == remote.comment &&
+        local.epWatched == remote.epWatched &&
+        local.isPrivate == remote.isPrivate &&
+        (!remote.nsfw || local.nsfw) &&
+        (remote.epTotal == null || remote.epTotal == local.epTotal) &&
+        (remote.bgmImage == null || remote.bgmImage == local.bgmImage) &&
+        (remote.bgmRating == null || remote.bgmRating == local.bgmRating) &&
+        (remote.bgmTitle?.isNotEmpty != true ||
+            remote.bgmTitle == local.bgmTitle) &&
+        listEquals(remote.tags, local.tags)) {
+      return local;
+    }
     return AnimeCollection(
       postId: local.postId,
       bgmId: remote.bgmId,
@@ -689,152 +617,237 @@ class CollectionRepository {
     );
   }
 
-  Future<bool> _deleteLocal(bool Function(AnimeCollection item) matches) async {
-    final items = _readLocal();
-    final before = items.length;
-    items.removeWhere(matches);
-    if (items.length == before) return false;
-    await _writeLocal(items);
-    _markChanged();
+  _CollectionIndex? get _cloud {
+    final id = session.user.value.id;
+    final key = id > 0
+        ? '$_cloudCacheKey:$id'
+        : 'session:${session.generation}';
+    if (_cloudOwner != key) {
+      _cloudOwner = key;
+      final raw = id > 0 ? session.preferences.getString(key) : null;
+      _cloudCache = null;
+      if (raw != null) {
+        try {
+          _cloudCache = _CollectionIndex.read(raw);
+        } catch (error) {
+          Log.w('Collection', '云端收藏快照读取失败', error);
+        }
+      }
+    }
+    return _cloudCache;
+  }
+
+  Future<void> _cacheCloudPage(
+    List<AnimeCollection> items, {
+    bool replace = false,
+  }) async {
+    var cache = _cloud;
+    if (replace) {
+      final previous = cache?.items;
+      final rows = items.take(_cloudCacheLimit);
+      if (previous == null ||
+          previous.length != rows.length ||
+          !rows.indexed.every((row) => previous[row.$1].sameRecord(row.$2))) {
+        cache = _cloudCache = _CollectionIndex(rows.toList());
+      }
+    } else {
+      if (items.isEmpty) return;
+      cache ??= _cloudCache = _CollectionIndex([]);
+      for (final item in items) {
+        if (cache.items.length < _cloudCacheLimit ||
+            cache.match(item.bgmId, item.postId) != null) {
+          cache.put(item);
+        }
+      }
+    }
+    if (session.user.value.id > 0) {
+      await _persistCloudSnapshot(_cloudOwner!, cache!);
+    }
+  }
+
+  Future<void> _persistCloudSnapshot(String key, _CollectionIndex index) async {
+    final version = index.version;
+    if (index.persistedVersion == version) return;
+    final encoded = jsonEncode(
+      index.items,
+      toEncodable: (item) =>
+          (item as AnimeCollection).toJson(includeLocalFields: true),
+    );
+    if (!await session.preferences.setString(key, encoded)) {
+      throw StateError('无法保存收藏');
+    }
+    if (version == index.version) index.persistedVersion = version;
+  }
+}
+
+class _CollectionIndex {
+  _CollectionIndex(this.items);
+  _CollectionIndex.fromBox(Box<Map> box) : items = [] {
+    reload(box);
+  }
+  void reload(Box<Map> box) {
+    // Hive 的整数行键排在字符串迁移标记之前。
+    final count =
+        box.length - (box.containsKey(CollectionRepository._localKey) ? 1 : 0);
+    items.clear();
+    for (final row in box.values.take(count)) {
+      items.add(AnimeCollection.fromJson(row.cast<String, dynamic>()));
+    }
+    _bgm = _posts = null;
+    _byStatus = null;
+    _stats = null;
+    version++;
+  }
+
+  factory _CollectionIndex.read(String raw) => _CollectionIndex(
+    (jsonDecode(raw) as List)
+        .cast<Map<String, dynamic>>()
+        .map(AnimeCollection.fromJson)
+        .toList(),
+  )..persistedVersion = 0;
+
+  int version = 0;
+  int? persistedVersion;
+  final List<AnimeCollection> items;
+  late final view = UnmodifiableListView(items);
+  Map<int, int>? _bgm, _posts;
+  Map<int, List<int>>? _byStatus;
+  CollectionStats? _stats;
+
+  Map<int, int> _index(bool byBgm) {
+    final positions = <int, int>{};
+    for (var i = items.length - 1; i >= 0; i--) {
+      final id = byBgm ? items[i].bgmId : items[i].postId;
+      if (id != null && id > 0) positions[id] = i;
+    }
+    return positions;
+  }
+
+  Map<int, int> get bgm => _bgm ??= _index(true);
+  Map<int, int> get posts => _posts ??= _index(false);
+  AnimeCollection? _at(int? index) => index == null ? null : items[index];
+  AnimeCollection? byBgm(int id) => _at(bgm[id]);
+
+  int? _position(int? id, int? postId) {
+    if (id != null) {
+      final index = bgm[id];
+      if (index != null) return index;
+    }
+    if (postId == null) return null;
+    final index = posts[postId];
+    return index != null && (id == null || items[index].bgmId == null)
+        ? index
+        : null;
+  }
+
+  AnimeCollection? match(int? bgmId, int? postId) =>
+      _at(_position(bgmId, postId));
+
+  int? put(AnimeCollection item) {
+    final index = _position(item.bgmId, item.postId) ?? items.length;
+    if (index == items.length) {
+      items.add(item);
+      if (_byStatus case final groups?) {
+        (groups[item.status] ??= []).add(index);
+      }
+      _stats = null;
+    } else {
+      final old = items[index];
+      if (old.status != item.status) {
+        _byStatus = null;
+        _stats = null;
+      }
+      if (item.bgmId == null && old.bgmId != null ||
+          item.postId == null && old.postId != null) {
+        item = item.copyWith(
+          bgmId: item.bgmId ?? old.bgmId,
+          postId: item.postId ?? old.postId,
+        );
+      }
+      if (old.sameRecord(item)) return null;
+      if (old.postId != null && old.postId != item.postId) _posts = null;
+      items[index] = item;
+    }
+    if (item.bgmId case final int id when id > 0) _bgm?[id] = index;
+    if (item.postId case final int id when id > 0) {
+      final first = _posts?[id];
+      if (first == null || index < first) _posts?[id] = index;
+    }
+    version++;
+    return index;
+  }
+
+  bool removeWhere(
+    bool Function(AnimeCollection) matches, {
+    void Function(int)? onRemove,
+  }) {
+    final first = items.indexWhere(matches);
+    if (first < 0) return false;
+    onRemove?.call(first);
+    var write = first;
+    for (var read = first + 1; read < items.length; read++) {
+      if (matches(items[read])) {
+        onRemove?.call(read);
+      } else {
+        items[write++] = items[read];
+      }
+    }
+    items.length = write;
+    _bgm = _posts = null;
+    version++;
+    _byStatus = null;
+    _stats = null;
     return true;
   }
 
-  List<AnimeCollection> _readCloudCache() {
-    final owner = _cloudCacheStoreKey;
-    final cached = _cloudCacheMemory;
-    if (cached != null && _cloudCacheOwner == owner) return cached;
-    _cloudCacheOwner = owner;
-    final raw = session.user.value.id > 0
-        ? session.preferences.getString(owner)
-        : null;
-    if (raw == null || raw.isEmpty) return _cloudCacheMemory = const [];
-    try {
-      return _cloudCacheMemory = (jsonDecode(raw) as List)
-          .cast<Map<String, dynamic>>()
-          .map(AnimeCollection.fromJson)
-          .toList(growable: false);
-    } catch (_) {
-      return _cloudCacheMemory = const [];
+  PageData<AnimeCollection> page(int page, int size, int? status) {
+    List<int>? positions;
+    if (status != null) {
+      if (_byStatus == null) {
+        final groups = <int, List<int>>{};
+        for (var i = 0; i < items.length; i++) {
+          (groups[items[i].status] ??= []).add(i);
+        }
+        _byStatus = groups;
+      }
+      positions = _byStatus![status] ?? const [];
     }
-  }
-
-  /// 快照按账号分开存。
-  String get _cloudCacheStoreKey {
-    final owner = session.user.value.id;
-    return owner > 0
-        ? '$_cloudCacheKey:$owner'
-        : 'session:${session.generation}';
-  }
-
-  /// 云端拉到的单页并进快照，按 bgmId / postId 去重。
-  Future<void> _cacheCloudPage(Iterable<AnimeCollection> items) async {
-    if (items.isEmpty) return;
-    final byKey = <String, AnimeCollection>{
-      for (final item in _readCloudCache()) _cloudCacheKeyOf(item): item,
-    };
-    for (final item in items) {
-      byKey[_cloudCacheKeyOf(item)] = item;
-    }
-    await _saveCloudCache(byKey.values);
-  }
-
-  Future<void> _saveCloudCache(Iterable<AnimeCollection> items) async {
-    final list = items.take(_cloudCacheLimit).toList(growable: false);
-    _cloudCacheOwner = _cloudCacheStoreKey;
-    _cloudCacheMemory = list;
-    if (session.user.value.id > 0) {
-      await session.preferences.setString(
-        _cloudCacheOwner,
-        _encodeCollections(list),
-      );
-    }
-  }
-
-  static String _cloudCacheKeyOf(AnimeCollection item) {
-    final bgmId = item.bgmId;
-    return bgmId != null && bgmId > 0 ? 'b$bgmId' : 'p${item.postId}';
-  }
-
-  /// 用快照按状态/条目过滤并分页，口径和本地模式一致。
-  PageData<AnimeCollection> _pageOfCache(
-    List<AnimeCollection> cached, {
-    required int page,
-    required int pageSize,
-    required int? status,
-    required int? bgmId,
-  }) {
-    final safePage = page < 1 ? 1 : page;
-    final safePageSize = pageSize < 1 ? 20 : pageSize;
-    final start = (safePage - 1) * safePageSize;
-    var total = 0;
-    final list = <AnimeCollection>[];
-    for (final item in cached) {
-      if (status != null && item.status != status) continue;
-      if (bgmId != null && item.bgmId != bgmId) continue;
-      if (total >= start && list.length < safePageSize) list.add(item);
-      total++;
-    }
-    return (list: list, total: total, page: safePage, pageSize: safePageSize);
-  }
-
-  CollectionStats _countStats(List<AnimeCollection> cached) {
-    final counts = List<int>.filled(CollectionStatus.values.length, 0);
-    for (final item in cached) {
-      final status = CollectionStatus.fromValue(item.status);
-      if (status != null) counts[status.index]++;
-    }
-    return CollectionStats(
-      wish: counts[CollectionStatus.wish.index],
-      collect: counts[CollectionStatus.collect.index],
-      doing: counts[CollectionStatus.doing.index],
-      onHold: counts[CollectionStatus.onHold.index],
-      dropped: counts[CollectionStatus.dropped.index],
-      total: cached.length,
+    if (page < 1) page = 1;
+    if (size < 1) size = 20;
+    final total = positions?.length ?? items.length;
+    final start = ((page - 1) * size).clamp(0, total);
+    final end = (start + size).clamp(start, total);
+    return (
+      list: positions == null
+          ? items.sublist(start, end)
+          : [for (var i = start; i < end; i++) items[positions[i]]],
+      total: total,
+      page: page,
+      pageSize: size,
     );
   }
 
-  List<AnimeCollection> _readLocal() {
-    final cached = _localCache;
-    if (cached != null) return cached;
-    final raw = session.preferences.getString(_localKey);
-    if (raw == null || raw.isEmpty) return _replaceLocal(<AnimeCollection>[]);
-    final decoded = jsonDecode(raw) as List<dynamic>;
-    return _replaceLocal(
-      decoded
-          .cast<Map<String, dynamic>>()
-          .map(AnimeCollection.fromJson)
-          .toList(growable: true),
-    );
-  }
-
-  static String _encodeCollections(List<AnimeCollection> items) => jsonEncode(
-    items,
-    toEncodable: (item) =>
-        (item as AnimeCollection).toJson(includeLocalFields: true),
-  );
-
-  Future<bool> _writeLocal(List<AnimeCollection> items) async {
-    _replaceLocal(items);
-    final encoded = _encodeCollections(items);
-    if (session.preferences.getString(_localKey) == encoded) return false;
-    return session.preferences.setString(_localKey, encoded);
-  }
-
-  List<AnimeCollection> _replaceLocal(List<AnimeCollection> items) {
-    final byBgmId = <int, int>{};
-    final byPostId = <int, int>{};
-    for (var index = 0; index < items.length; index++) {
-      final item = items[index];
-      final bgmId = item.bgmId;
-      if (bgmId != null) byBgmId.putIfAbsent(bgmId, () => index);
-      final postId = item.postId;
-      if (postId != null) byPostId.putIfAbsent(postId, () => index);
+  CollectionStats get stats {
+    if (_stats case final stats?) return stats;
+    final counts = List<int>.filled(CollectionStatus.values.length + 1, 0);
+    if (_byStatus case final groups?) {
+      for (final status in CollectionStatus.values) {
+        counts[status.value] = groups[status.value]?.length ?? 0;
+      }
+    } else {
+      for (final item in items) {
+        if (CollectionStatus.fromValue(item.status) != null) {
+          counts[item.status]++;
+        }
+      }
     }
-    _statusPageItems = null;
-    _localCache = items;
-    _localByBgmId = byBgmId;
-    _localByPostId = byPostId;
-    _localStats = null;
-    return items;
+    return _stats = CollectionStats(
+      wish: counts[1],
+      collect: counts[2],
+      doing: counts[3],
+      onHold: counts[4],
+      dropped: counts[5],
+      total: items.length,
+    );
   }
 }

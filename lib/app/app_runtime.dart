@@ -17,7 +17,6 @@ import 'package:baka/core/network_service.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/player/download_page.dart';
 import 'package:baka/services/account/bangumi_session.dart';
-import 'package:baka/services/collection/bangumi_sync.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/services/download/download_manager.dart';
 import 'package:baka/services/playback/animejanai_playback.dart';
@@ -127,15 +126,9 @@ class AppRuntime {
         if (_ready) networkNotices.reportNetworkError(error);
       },
     );
-    bangumiSession = BangumiSession(
-      Instances.sp,
-      account,
-      BangumiApi(),
-      const BangumiOAuthBroker(),
-    );
+    bangumiSession = BangumiSession(account, BangumiApi());
     historyRepository = HistoryRepository(account, bangumiSession);
     collections = CollectionRepository(account, bangumiSession);
-    bangumiSync = BangumiSyncService(bangumiSession, collections);
     sourceCatalog = SourceCatalog(Instances.sp);
     sourceRepository = SourceAdapterService(sourceCatalog);
     ruleRepository = RuleRepositoryService(sourceRepository, sourceCatalog);
@@ -145,7 +138,7 @@ class AppRuntime {
     _cleanup.addAll([
       account.close,
       bangumiSession.api.close,
-      bangumiSession.cancelOAuthLogin,
+      bangumiSession.cancelLogin,
       sourceCatalog.dispose,
       ruleRepository.dispose,
       sourceRepository.dispose,

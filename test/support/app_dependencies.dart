@@ -23,12 +23,7 @@ void configurePlaybackServices() {
     version: 'test',
     credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
   );
-  bangumiSession = BangumiSession(
-    Instances.sp,
-    session,
-    BangumiApi(),
-    const BangumiOAuthBroker(),
-  );
+  bangumiSession = BangumiSession(session, BangumiApi());
   collections = CollectionRepository(session, bangumiSession);
   historyRepository = HistoryRepository(session, bangumiSession);
   addTearDown(bangumiSession.api.close);

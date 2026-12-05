@@ -1,14 +1,8 @@
-import 'package:baka/app/navigation.dart';
-import 'package:baka/core/account_session.dart';
 import 'dart:io';
 
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
-import 'package:url_launcher/url_launcher_string.dart';
-
+import 'package:baka/app/navigation.dart';
 import 'package:baka/app_state.dart';
+import 'package:baka/core/account_session.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/library/library_page.dart';
 import 'package:baka/pages/login/qr_scanner_page.dart';
@@ -16,29 +10,29 @@ import 'package:baka/pages/media_library/media_library_page.dart';
 import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/pages/player/download_page.dart';
 import 'package:baka/pages/setting/app_settings_page.dart';
-import 'package:baka/pages/source/source_management_page.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
-import 'package:baka/app/update_presenter.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/common/scale_button.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
+import 'package:baka/widgets/settings/settings_widgets.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart' hide ContextExtensionss;
+import 'package:url_launcher/url_launcher_string.dart';
 
-class MinePage extends StatefulWidget {
+const _sponsorAddress = 'TB26auGFvm6DWkHm166a3zTtTDJuX7LZpH';
+const _communityUrl = 'https://t.me/bakabakatv';
+
+class MinePage extends StatelessWidget {
   final ValueChanged<int>? onOpenLibrary;
   final VoidCallback? onOpenDownloads;
 
   const MinePage({super.key, this.onOpenLibrary, this.onOpenDownloads});
 
   @override
-  State<MinePage> createState() => _MinePageState();
-}
-
-class _MinePageState extends State<MinePage> {
-  late final AppState _app = Get.find<AppState>();
-  late final _session = Get.find<AccountSession>();
-
-  @override
   Widget build(BuildContext context) {
+    final app = Get.find<AppState>();
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -54,58 +48,44 @@ class _MinePageState extends State<MinePage> {
             Obx(() => _buildHeader(context, isDark)),
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverList(
-                delegate: SliverChildListDelegate([
+              sliver: SliverList.list(
+                children: [
                   const SizedBox(height: 16),
                   _buildDashboard(context, isDark),
                   const SizedBox(height: 12),
                   _buildFeatureCards(context, isDark),
                   const SizedBox(height: 16),
-                  _buildSectionTitle(context, '设置与支持'),
-                  const SizedBox(height: 8),
-                  _buildMenuGroup(isDark, [
-                    _menuTile(
-                      title: '主题模式',
-                      icon: Icons.brightness_6_outlined,
-                      onTap: _showThemeDialog,
-                      trailing: Obx(
-                        () => _buildTag(_app.themeModeLabel, isDark),
+                  SettingsSection(
+                    title: '设置与支持',
+                    children: [
+                      Obx(
+                        () => SettingsSelectTile<int>(
+                          icon: Icons.brightness_6_outlined,
+                          title: '主题模式',
+                          value: app.themeMode,
+                          options: AppState.themeModeLabels.asMap(),
+                          onChanged: app.setThemeMode,
+                        ),
                       ),
-                    ),
-                    _menuTile(
-                      title: 'APP线路',
-                      icon: Icons.swap_calls_outlined,
-                      onTap: _switchHost,
-                      trailing: _buildTag(_session.currentHost, isDark),
-                    ),
-                    _menuTile(
-                      title: '支持开发',
-                      icon: Icons.favorite_border,
-                      onTap: _showSponsorDialog,
-                      trailing: _buildTag(
-                        '推荐',
-                        isDark,
-                        color: Colors.pinkAccent,
+                      const ApiHostTile(),
+                      SettingsTile(
+                        icon: Icons.favorite_border,
+                        title: '支持开发',
+                        onTap: () => _showSponsorDialog(context),
                       ),
-                    ),
-                    _menuTile(
-                      title: '版本更新',
-                      icon: Icons.system_update_alt_rounded,
-                      onTap: _checkUpdate,
-                      trailing: _buildTag('v${Instances.appVersion}', isDark),
-                    ),
-                  ]),
-                  const SizedBox(height: 16),
-                  _buildSectionTitle(context, '法律声明'),
-                  const SizedBox(height: 8),
-                  _buildMenuGroup(isDark, [
-                    _menuTile(
-                      title: '免责声明',
-                      icon: Icons.gavel_outlined,
-                      onTap: _showDisclaimerDialog,
-                    ),
-                  ]),
-                  const SizedBox(height: 24),
+                      const AppUpdateTile(title: '版本更新'),
+                    ],
+                  ),
+                  SettingsSection(
+                    title: '法律声明',
+                    children: [
+                      SettingsTile(
+                        icon: Icons.gavel_outlined,
+                        title: '免责声明',
+                        onTap: () => _showDisclaimerDialog(context),
+                      ),
+                    ],
+                  ),
                   Center(
                     child: Text(
                       'Baka v${Instances.appVersion}',
@@ -117,7 +97,7 @@ class _MinePageState extends State<MinePage> {
                     ),
                   ),
                   const SizedBox(height: 32),
-                ]),
+                ],
               ),
             ),
           ],
@@ -127,9 +107,10 @@ class _MinePageState extends State<MinePage> {
   }
 
   Widget _buildHeader(BuildContext context, bool isDark) {
-    final bool isLogin = _session.isLoggedIn;
-    final bool hasIdentity = _session.hasIdentity;
-    final avatarUrl = _session.avatarUrl;
+    final session = Get.find<AccountSession>();
+    final user = session.user.value;
+    final isLogin = user.isLoggedIn;
+    final avatarUrl = session.avatarUrl;
 
     return SliverToBoxAdapter(
       child: SafeArea(
@@ -145,14 +126,14 @@ class _MinePageState extends State<MinePage> {
                   backgroundColor: isDark
                       ? Colors.white10
                       : Colors.black.withValues(alpha: 0.05),
-                  backgroundImage: hasIdentity && avatarUrl.isNotEmpty
+                  backgroundImage: avatarUrl.isNotEmpty
                       ? ResizeImage.resizeIfNeeded(
                           (60 * MediaQuery.devicePixelRatioOf(context)).ceil(),
                           null,
                           CachedNetworkImageProvider(avatarUrl),
                         )
                       : null,
-                  child: !hasIdentity || avatarUrl.isEmpty
+                  child: avatarUrl.isEmpty
                       ? Icon(
                           Icons.person_outline,
                           size: 30,
@@ -168,7 +149,7 @@ class _MinePageState extends State<MinePage> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      _session.displayName,
+                      session.displayName,
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
@@ -177,32 +158,9 @@ class _MinePageState extends State<MinePage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (_session.isBangumiLogin && !isLogin) ...[
-                      const SizedBox(height: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(
-                            0xFFF09199,
-                          ).withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: const Text(
-                          'Bangumi 登录',
-                          style: TextStyle(
-                            color: Color(0xFFF09199),
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
                     const SizedBox(height: 2),
                     Text(
-                      _session.displaySubtitle,
+                      session.displaySubtitle,
                       style: TextStyle(
                         fontSize: 13,
                         color: isDark ? Colors.white54 : Colors.black54,
@@ -213,9 +171,14 @@ class _MinePageState extends State<MinePage> {
                     if (isLogin) ...[
                       const SizedBox(height: 4),
                       GestureDetector(
-                        onTap: _copyUid,
+                        onTap: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: user.id.toString()),
+                          );
+                          if (context.mounted) showSnackBar('UID 已复制');
+                        },
                         child: Text(
-                          'UID: ${_session.user.value.id}',
+                          'UID: ${user.id}',
                           style: TextStyle(
                             fontSize: 10,
                             fontFamily: 'monospace',
@@ -227,29 +190,23 @@ class _MinePageState extends State<MinePage> {
                   ],
                 ),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // mobile_scanner 不支持 Windows，扫码登录 TV 仅限手机端。
-                  if (isLogin && !Platform.isWindows)
-                    _buildHeaderBtn(
-                      icon: Icons.qr_code_scanner,
-                      onTap: () => NavigationService.push<void>(
-                        context,
-                        const QrScannerPage(),
-                      ),
-                      isDark: isDark,
-                    ),
-                  if (isLogin && !Platform.isWindows) const SizedBox(width: 6),
-                  _buildHeaderBtn(
-                    icon: Icons.settings_outlined,
-                    onTap: () => NavigationService.push<void>(
-                      context,
-                      const AppSettingsPage(),
-                    ),
-                    isDark: isDark,
+              if (isLogin &&
+                  (Platform.isAndroid || Platform.isIOS || Platform.isMacOS))
+                IconButton(
+                  tooltip: '扫码',
+                  icon: const Icon(Icons.qr_code_scanner),
+                  onPressed: () => NavigationService.push<void>(
+                    context,
+                    const QrScannerPage(),
                   ),
-                ],
+                ),
+              IconButton(
+                tooltip: '设置',
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: () => NavigationService.push<void>(
+                  context,
+                  const AppSettingsPage(),
+                ),
               ),
             ],
           ),
@@ -258,48 +215,9 @@ class _MinePageState extends State<MinePage> {
     );
   }
 
-  Widget _buildHeaderBtn({
-    required IconData icon,
-    required VoidCallback onTap,
-    required bool isDark,
-  }) {
-    return ScaleButton(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.04),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Icon(
-          icon,
-          size: 20,
-          color: isDark ? Colors.white70 : Colors.black87,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSectionTitle(BuildContext context, String title) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          color: isDark ? Colors.white38 : Colors.black45,
-        ),
-      ),
-    );
-  }
-
   Widget _buildDashboard(BuildContext context, bool isDark) {
     void openLibrary(int index) {
-      final open = widget.onOpenLibrary;
+      final open = onOpenLibrary;
       if (open != null) {
         open(index);
       } else {
@@ -354,137 +272,36 @@ class _MinePageState extends State<MinePage> {
             '下载',
             Icons.download_outlined,
             Colors.greenAccent,
-            widget.onOpenDownloads ?? () => DownloadManagerPage.show(context),
+            onOpenDownloads ?? () => DownloadManagerPage.show(context),
           ),
           button(
             '社区',
             Icons.groups_outlined,
             Colors.cyanAccent.shade400,
-            _joinQqGroup,
+            () => _openCommunity(context),
           ),
         ],
       ),
     );
   }
 
-  Widget _menuTile({
-    required String title,
-    required IconData icon,
-    required VoidCallback onTap,
-    Widget? trailing,
-  }) => ListTile(
-    leading: Icon(icon, size: 20),
-    title: Text(title),
-    dense: true,
-    trailing: trailing ?? const Icon(Icons.chevron_right, size: 18),
-    onTap: onTap,
-  );
-
-  Widget _buildMenuGroup(bool isDark, List<Widget> items) {
-    return Container(
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1C1C1E) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.05)
-              : Colors.black.withValues(alpha: 0.04),
-        ),
-      ),
-      child: Column(
-        children: [
-          for (var i = 0; i < items.length; i++) ...[
-            if (i > 0) const Divider(height: 1, thickness: 0.5, indent: 48),
-            items[i],
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTag(String text, bool isDark, {Color? color}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: (color ?? (isDark ? Colors.white : Colors.black)).withValues(
-          alpha: color != null ? 0.12 : 0.06,
-        ),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: color ?? (isDark ? Colors.white70 : Colors.black54),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _copyUid() async {
-    final uid = _session.user.value.id;
-    if (uid == 0) return;
-    await Clipboard.setData(ClipboardData(text: uid.toString()));
-    if (mounted) showSnackBar('UID 已复制');
-  }
-
-  void _showThemeDialog() {
-    showDialog(
-      context: context,
-      builder: (_) => SimpleDialog(
-        elevation: 0,
-        shadowColor: Colors.transparent,
-        title: const Text('选择主题模式'),
-        children: [
-          for (final (mode, title) in AppState.themeModeLabels.indexed)
-            _themeOption(title, mode),
-        ],
-      ),
-    );
-  }
-
-  Widget _themeOption(String title, int mode) {
-    return SimpleDialogOption(
-      onPressed: () {
-        Navigator.pop(context);
-        _app.setThemeMode(mode);
-      },
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(title),
-          if (_app.themeMode == mode)
-            Icon(
-              Icons.check,
-              color: Theme.of(context).colorScheme.primary,
-              size: 18,
-            ),
-        ],
-      ),
-    );
-  }
-
-  void _switchHost() {
-    _session.switchHost();
-    setState(() {});
-    showSnackBar('已切换至 ${_session.currentHost}，重启生效');
-  }
-
-  Future<void> _joinQqGroup() async {
-    var success = false;
+  Future<void> _openCommunity(BuildContext context) async {
     try {
-      success = await launchUrlString(
-        communityGroupUrl,
+      if (await launchUrlString(
+        _communityUrl,
         mode: LaunchMode.externalApplication,
-      );
-    } catch (_) {}
-    if (!success && mounted) {
-      showSnackBar('无法打开 QQ 群 $communityGroupNumber，请稍后重试');
+      )) {
+        return;
+      }
+    } on PlatformException {
+      // The platform could not open an external application.
+    }
+    if (context.mounted) {
+      showSnackBar('无法打开 Telegram 社区：$_communityUrl', isError: true);
     }
   }
 
-  void _showSponsorDialog() {
+  void _showSponsorDialog(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     showDialog(
       context: context,
@@ -511,7 +328,7 @@ class _MinePageState extends State<MinePage> {
                 borderRadius: BorderRadius.circular(10),
               ),
               child: SelectableText(
-                tronUsdtAddress,
+                _sponsorAddress,
                 style: TextStyle(
                   fontFamily: 'monospace',
                   fontSize: 11,
@@ -521,33 +338,14 @@ class _MinePageState extends State<MinePage> {
             ),
           ],
         ),
-        actions: Row(
-          children: [
-            Expanded(
-              child: TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('稍后再说'),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: FilledButton(
-                onPressed: () async {
-                  await Clipboard.setData(
-                    const ClipboardData(text: tronUsdtAddress),
-                  );
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  showSnackBar('USDT-TRC20 收款地址已复制');
-                },
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.pinkAccent,
-                  elevation: 0,
-                  shadowColor: Colors.transparent,
-                ),
-                child: const Text('复制地址'),
-              ),
-            ),
-          ],
+        actions: AppDialogActions(
+          cancelText: '稍后再说',
+          confirmText: '复制地址',
+          onConfirm: () async {
+            await Clipboard.setData(const ClipboardData(text: _sponsorAddress));
+            if (ctx.mounted) Navigator.pop(ctx);
+            showSnackBar('USDT-TRC20 收款地址已复制');
+          },
         ),
       ),
     );
@@ -571,28 +369,26 @@ class _MinePageState extends State<MinePage> {
         Expanded(
           child: ListenableBuilder(
             listenable: ruleRepository,
-            builder: (context, _) => _FeatureCard(
-              title: ruleRepository.updateCount > 0 ? '源管理 · 有更新' : '源管理',
-              subtitle: ruleRepository.updateCount > 0
-                  ? '${ruleRepository.updateCount} 个源待更新'
-                  : '扩展与自定义源',
-              icon: ruleRepository.updateCount > 0
-                  ? Icons.system_update_alt_rounded
-                  : Icons.extension_outlined,
-              color: Colors.deepOrangeAccent,
-              isDark: isDark,
-              onTap: () => NavigationService.push<void>(
-                context,
-                const SourceManagementPage(),
-              ),
-            ),
+            builder: (context, _) {
+              final updates = ruleRepository.updateCount;
+              return _FeatureCard(
+                title: updates > 0 ? '源管理 · 有更新' : '源管理',
+                subtitle: updates > 0 ? '$updates 个源待更新' : '扩展与自定义源',
+                icon: updates > 0
+                    ? Icons.system_update_alt_rounded
+                    : Icons.extension_outlined,
+                color: Colors.deepOrangeAccent,
+                isDark: isDark,
+                onTap: () => NavigationService.toSourceManagement(context),
+              );
+            },
           ),
         ),
       ],
     );
   }
 
-  void _showDisclaimerDialog() {
+  void _showDisclaimerDialog(BuildContext context) {
     showAppInfoDialog(
       context,
       title: '免责声明',
@@ -603,22 +399,6 @@ class _MinePageState extends State<MinePage> {
           '3. 请勿将本软件用于任何商业目的。',
       buttonText: '我知道啦',
     );
-  }
-
-  Future<void> _checkUpdate() async {
-    showSnackBar('正在检查更新...');
-    try {
-      final info = await VersionService.checkUpdateInfo();
-      if (mounted) {
-        if (info.hasUpdate) {
-          await VersionService.checkAndShowUpdate(info);
-        } else {
-          showSnackBar('当前已是最新版本 (v${Instances.appVersion})');
-        }
-      }
-    } catch (_) {
-      if (mounted) showSnackBar('版本检查失败，请稍后重试');
-    }
   }
 }
 

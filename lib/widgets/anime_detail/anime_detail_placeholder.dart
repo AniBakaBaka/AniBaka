@@ -154,17 +154,20 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
     var bgmId = _subjectId;
     if (bgmId == null) {
       try {
-        final resolved = await resolveBgmFromData(widget.data);
+        final resolved = await resolveBgmSubject(
+          title: widget.data['title'] as String? ?? '',
+        );
         if (!mounted || generation != _loadGeneration) return;
-        bgmId = resolved.subjectId;
-        unawaited(_apply(generation, () => _bgmInfo = resolved));
+        if (resolved != null) {
+          bgmId = resolved.subjectId;
+          unawaited(_apply(generation, () => _bgmInfo = resolved));
+        }
       } catch (e) {
+        if (!mounted || generation != _loadGeneration) return;
         Log.w('Detail', '解析bgmId失败: $e');
       }
     }
-    if (bgmId == null) return;
-
-    if (_anibakaData == null) {
+    if (bgmId != null && _anibakaData == null) {
       unawaited(
         AniBakaApi.getAnimeDetail(bgmId).then((data) async {
           if (data != null) await _apply(generation, () => _anibakaData = data);
@@ -172,7 +175,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
       );
     }
 
-    if (_detailData == null) {
+    if (bgmId != null && _detailData == null) {
       unawaited(
         getBgmSubject(bgmId).then(
           (data) => _apply(generation, () => _detailData = data),
@@ -183,7 +186,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
 
     unawaited(
       collections
-          .getByBgmId(bgmId)
+          .find(bgmId: bgmId, postId: _validPostId)
           .then((collection) {
             if (!mounted ||
                 generation != _loadGeneration ||
@@ -210,11 +213,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
 
     try {
       if (removing) {
-        final bgmId = collection!.bgmId ?? _subjectId;
-        final postId = _validPostId;
-        final success = bgmId != null
-            ? await collections.deleteByBgmId(bgmId)
-            : postId != null && await collections.delete(postId);
+        final success = await collections.delete(collection!);
         if (!mounted || generation != _loadGeneration) return;
         if (success) {
           _collectionRevision++;

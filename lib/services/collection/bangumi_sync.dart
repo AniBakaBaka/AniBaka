@@ -1,8 +1,4 @@
-import 'package:baka/api/bangumi_account_api.dart';
-import 'dart:convert';
-import 'package:baka/models/collection.dart';
-import 'package:baka/services/account/bangumi_session.dart';
-import 'package:baka/services/collection/collection_repository.dart';
+part of 'collection_repository.dart';
 
 class BangumiSyncReport {
   const BangumiSyncReport({
@@ -21,8 +17,6 @@ class BangumiSyncReport {
   final int conflicts;
   final int failed;
 
-  int get total => imported + exported + unchanged + skippedDeletions + failed;
-
   String get summary {
     final parts = <String>[
       if (imported > 0) '导入 $imported',
@@ -36,70 +30,51 @@ class BangumiSyncReport {
   }
 }
 
-late BangumiSyncService bangumiSync;
+extension BangumiCollectionSync on CollectionRepository {
+  Future<BangumiSyncReport> syncWithBangumi({
+    void Function(String)? onProgress,
+  }) => _syncRequests.get(_accounts, () => _sync(onProgress));
 
-class BangumiSyncService {
-  BangumiSyncService(this.session, this.collections);
-  final BangumiSession session;
-  final CollectionRepository collections;
-
-  Future<BangumiSyncReport>? _running;
-  Future<BangumiSyncReport> sync({void Function(String)? onProgress}) =>
-      _running ??= _sync(onProgress: onProgress).whenComplete(() {
-        _running = null;
-      });
-  Future<BangumiSyncReport> _sync({void Function(String)? onProgress}) async {
-    final revision = session.generation;
-    final accountRevision = collections.session.generation;
+  Future<BangumiSyncReport> _sync(void Function(String)? onProgress) async {
+    final accounts = _accounts;
     void checkAccount() {
-      session.ensureCurrent(revision);
-      if (accountRevision != collections.session.generation) {
-        throw const BangumiSyncException('AniBaka 账号已变更');
-      }
+      if (accounts != _accounts) throw const BangumiSyncException('同步期间账号已变更');
     }
 
-    final token = await session.accessToken();
-    if (token.isEmpty) {
-      throw const BangumiSyncException('请先连接 Bangumi 账号');
-    }
     onProgress?.call('正在读取 Bangumi 追番记录…');
-    var user = session.account;
-    if (user == null) {
-      user = await session.api.getMe(token);
+    final token = await bangumi.accessToken();
+    checkAccount();
+    final user = await bangumi.resolveAccount(token);
+    checkAccount();
+    await syncPending();
+    checkAccount();
+    final localIndex = isLocalMode ? await _local : null;
+    checkAccount();
+    final version = localIndex?.version ?? revision.value;
+    void checkSource() {
       checkAccount();
-      await session.preferences.setString(
-        BangumiSession.accountKey,
-        jsonEncode(user.toJson()),
-      );
-    }
-    await collections.syncPending();
-    checkAccount();
-    final remote = await session.api.getAnimeCollections(token, user.username);
-    checkAccount();
-    onProgress?.call(
-      collections.isLocalMode ? '正在读取本机追番记录…' : '正在读取 AniBaka 追番记录…',
-    );
-    final local = await collections.getAll(refreshBangumi: false);
-    checkAccount();
-
-    final items = <int, ({AnimeCollection? remote, AnimeCollection? local})>{
-      for (final item in remote) item.bgmId!: (remote: item, local: null),
-    };
-    for (final item in local) {
-      final id = item.bgmId;
-      if (id == null || id <= 0) continue;
-      if (collections.isLocalMode &&
-          item.bgmSyncOwner != null &&
-          item.bgmSyncOwner != user.username) {
-        continue;
+      if (version != (localIndex?.version ?? revision.value)) {
+        throw const BangumiSyncException('收藏已变更，请重新同步');
       }
-      items[id] = (remote: items[id]?.remote, local: item);
     }
-    final ids = items.keys.toList()..sort();
-    final imports = <AnimeCollection>[];
-    var importedToServer = false;
-    final snapshots = session.loadSnapshots();
-    final pendingPush = session.loadPendingPush();
+
+    final remoteById = await bangumi.api.getAnimeCollections(
+      token,
+      user.username,
+    );
+    checkAccount();
+    onProgress?.call(isLocalMode ? '正在读取本机追番记录…' : '正在读取 AniBaka 追番记录…');
+    final local = localIndex ?? _CollectionIndex(await getAll());
+    checkSource();
+    final localOnly = local.bgm.keys.where((id) => !remoteById.containsKey(id));
+    late final total = remoteById.length + localOnly.length;
+    bool absent(int id) =>
+        !remoteById.containsKey(id) && !local.bgm.containsKey(id);
+
+    final changes = <AnimeCollection>[];
+    final snapshots = bangumi.loadSnapshots()
+      ..removeWhere((id, _) => absent(int.parse(id)));
+    final pendingPush = bangumi.loadPendingPush()..removeWhere(absent);
     var imported = 0;
     var exported = 0;
     var unchanged = 0;
@@ -108,39 +83,53 @@ class BangumiSyncService {
     var failed = 0;
     Object? firstError;
 
-    for (var index = 0; index < ids.length; index++) {
-      checkAccount();
-      final id = ids[index];
-      if (collections.hasPendingSync(id)) {
+    var index = 0;
+    for (final id in remoteById.keys.followedBy(localOnly)) {
+      checkSource();
+      index++;
+      if (_pending.containsKey(id)) {
         failed++;
         continue;
       }
-      final pair = items[id]!;
-      final remoteItem = pair.remote;
-      final localItem = pair.local;
-      onProgress?.call('正在同步 ${index + 1}/${ids.length}…');
+      final remoteItem = remoteById[id];
+      var localItem = local.byBgm(id);
+      if (isLocalMode &&
+          localItem?.bgmSyncOwner != null &&
+          localItem!.bgmSyncOwner != user.username) {
+        if (remoteItem == null) continue;
+        localItem = null;
+      }
 
-      final remoteFingerprint = remoteItem == null
-          ? null
-          : localCollectionFingerprint(remoteItem);
-      final localFingerprint = localItem == null
-          ? null
-          : localCollectionFingerprint(localItem);
+      final remoteFingerprint = remoteItem?.syncFingerprint();
+      final localFingerprint = localItem?.syncFingerprint();
       final previous = snapshots['$id'];
+      final legacy = previous != null && !previous.startsWith('[');
+      final localMatches =
+          previous != null &&
+          previous ==
+              (legacy
+                  ? localItem?.syncFingerprint(legacy: true)
+                  : localFingerprint);
+      final remoteMatches =
+          previous != null &&
+          previous ==
+              (legacy
+                  ? remoteItem?.syncFingerprint(legacy: true)
+                  : remoteFingerprint);
 
-      if (previous != null &&
-          ((remoteItem == null && localFingerprint == previous) ||
-              (localItem == null && remoteFingerprint == previous))) {
+      if ((remoteItem == null && localMatches) ||
+          (localItem == null && remoteMatches)) {
+        snapshots['$id'] = (localFingerprint ?? remoteFingerprint)!;
         pendingPush.remove(id);
         skippedDeletions++;
         continue;
       }
 
       if (remoteFingerprint == localFingerprint && remoteFingerprint != null) {
-        if (collections.isLocalMode &&
+        if (isLocalMode &&
             localItem != null &&
             localItem.bgmSyncOwner != user.username) {
-          imports.add(localItem);
+          changes.add(localItem.copyWith(bgmSyncOwner: user.username));
         }
         snapshots['$id'] = remoteFingerprint;
         pendingPush.remove(id);
@@ -150,41 +139,37 @@ class BangumiSyncService {
 
       final preferLocal =
           pendingPush.contains(id) ||
-          (previous != null &&
-              localFingerprint != null &&
-              localFingerprint != previous &&
-              remoteFingerprint == previous);
+          (localItem != null && !localMatches && remoteMatches);
 
       try {
         if (remoteItem == null || (localItem != null && preferLocal)) {
           if (localItem == null) continue;
-          await session.api.putCollection(token, localItem);
-          checkAccount();
+          onProgress?.call('正在同步 $index/$total…');
+          await bangumi.api.putCollection(token, localItem);
+          checkSource();
           if (localItem.epWatched != null &&
               localItem.epWatched != remoteItem?.epWatched) {
-            await session.api.putEpisodeProgress(
+            await bangumi.api.putEpisodeProgress(
               token,
               id,
               localItem.epWatched!,
             );
           }
-          snapshots['$id'] = localFingerprint!;
           checkAccount();
-          await collections.markSynced(id);
+          if (isLocalMode && localItem.bgmSyncOwner != user.username) {
+            changes.add(localItem.copyWith(bgmSyncOwner: user.username));
+          }
+          snapshots['$id'] = localFingerprint!;
           pendingPush.remove(id);
           exported++;
         } else {
-          final localChanged = previous != null && localFingerprint != previous;
-          final remoteChanged =
-              previous != null && remoteFingerprint != previous;
-          if (localChanged && remoteChanged) conflicts++;
-          final collection = remoteItem;
-          if (collections.isLocalMode) {
-            imports.add(collection);
-          } else {
-            await collections.importRemote([collection], notify: false);
-            importedToServer = true;
+          if (previous != null && !localMatches && !remoteMatches) conflicts++;
+          var merged = _mergeRemote(remoteItem, localItem);
+          if (!isLocalMode) {
+            onProgress?.call('正在同步 $index/$total…');
+            merged = await AniBakaApi.saveCollection(merged);
           }
+          changes.add(merged);
           snapshots['$id'] = remoteFingerprint!;
           pendingPush.remove(id);
           imported++;
@@ -196,18 +181,27 @@ class BangumiSyncService {
       }
     }
 
+    checkSource();
+    if (changes.isNotEmpty) {
+      if (isLocalMode) {
+        await _writeLocal(local, changes);
+      } else {
+        await _cacheCloudPage(changes);
+      }
+      checkAccount();
+      notifyChanged();
+    }
+    final snapshotKey = bangumi.snapshotKey;
+    final pendingKey = bangumi.pendingPushKey;
+    final lastSyncKey = bangumi.lastSyncKey;
+    await Future.wait([
+      bangumi.preferences.setString(snapshotKey, jsonEncode(snapshots)),
+      bangumi.preferences.setString(
+        pendingKey,
+        jsonEncode(pendingPush.toList()),
+      ),
+    ]);
     checkAccount();
-    if (imports.isNotEmpty) await collections.importRemote(imports);
-    checkAccount();
-    if (importedToServer) collections.notifyChanged();
-    final snapshotKey = session.snapshotKey;
-    final pendingKey = session.pendingPushKey;
-    final lastSyncKey = session.lastSyncKey;
-    await session.preferences.setString(snapshotKey, jsonEncode(snapshots));
-    await session.preferences.setString(
-      pendingKey,
-      jsonEncode(pendingPush.toList()),
-    );
     if (failed > 0 &&
         imported == 0 &&
         exported == 0 &&
@@ -217,7 +211,7 @@ class BangumiSyncService {
       throw const BangumiSyncException('同步失败，请稍后重试');
     }
     final syncedAt = DateTime.now().toUtc();
-    await session.preferences.setString(
+    await bangumi.preferences.setString(
       lastSyncKey,
       syncedAt.toIso8601String(),
     );

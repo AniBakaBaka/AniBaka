@@ -4,14 +4,13 @@ import 'dart:math' as math;
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/playback_request.dart';
-import 'package:baka/api/anibaka_api.dart';
-import 'package:baka/instance.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/models/anime_history_group.dart';
 import 'package:baka/services/playback/history_repository.dart';
 import 'package:baka/utils/json_values.dart';
+import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:flutter/material.dart';
@@ -33,7 +32,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   // Collection IDs may be zero, shared, or repeated in another mounted library.
   final int _heroScope = _nextHeroScope++;
-  List<Map<String, dynamic>>? _historyList;
+  int? _historyAccount;
   final _collections = FilteredPages<AnimeCollection>((item) => item.nsfw);
   CollectionStats? _stats;
   late int _selectedIndex = widget.initialIndex;
@@ -43,43 +42,46 @@ class _LibraryPageState extends State<LibraryPage> {
   int _collectionPage = 0;
   bool _hasMoreCollection = false;
   final ScrollController _scrollController = ScrollController();
-  Timer? _collectionRefreshTimer;
   bool _collectionStale = false;
-
-  bool get _isLoggedIn =>
-      Instances.sp.getString('usertoken')?.isNotEmpty == true;
 
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
     collections.revision.addListener(_onCollectionChanged);
+    historyRepository.revision.addListener(_onHistoryChanged);
     _loadTab();
   }
 
   @override
   void dispose() {
     collections.revision.removeListener(_onCollectionChanged);
-    _collectionRefreshTimer?.cancel();
+    historyRepository.revision.removeListener(_onHistoryChanged);
     _scrollController.removeListener(_onScroll);
     _collections.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _onHistoryChanged() {
+    if (_selectedIndex == 0) setState(() {});
+  }
+
   void _onCollectionChanged() {
+    if (_collectionStale) return;
     _collectionStale = true;
     if (_selectedIndex != 1) return;
-    _collectionRefreshTimer?.cancel();
-    _collectionRefreshTimer = Timer(const Duration(milliseconds: 200), () {
-      if (_selectedIndex == 1) {
+    scheduleMicrotask(() {
+      if (mounted &&
+          _selectedIndex == 1 &&
+          _collectionStale &&
+          !_isCollectionLoading) {
         _refreshCollectionView(throughPage: _collectionPage);
       }
     });
   }
 
   void _refreshCollectionView({int throughPage = 1}) {
-    _collectionRefreshTimer?.cancel();
     _collectionStale = false;
     _fetchStats();
     _fetchCollectionData(throughPage: throughPage);
@@ -96,13 +98,14 @@ class _LibraryPageState extends State<LibraryPage> {
 
   void _loadTab() {
     if (_selectedIndex == 1) {
+      unawaited(collections.refreshFromBangumi());
       if (_collectionStale) {
         _refreshCollectionView(throughPage: _collectionPage);
         return;
       }
       if (_collectionPage == 0 && !_isCollectionLoading) {
         if (_collectionStatusFilter == null && _collections.length == 0) {
-          final cached = collections.cachedCloudCollections.take(20).toList();
+          final cached = collections.cachedCloudCollections.take(20);
           if (cached.isNotEmpty) {
             _collections.addPage(cached, reset: true);
             HistoryRepository.prefetchWatchedCounts(
@@ -115,21 +118,19 @@ class _LibraryPageState extends State<LibraryPage> {
       if (_stats == null) _fetchStats();
       return;
     }
-    if (_historyList != null) return;
-    _historyList = historyRepository.getHistoryList();
-    if (_isLoggedIn) {
-      historyRepository.syncRemoteToLocal().then((_) {
-        if (mounted) {
-          setState(() => _historyList = historyRepository.getHistoryList());
-        }
-      });
+    if (_historyAccount != historyRepository.session.generation) {
+      _historyAccount = historyRepository.session.generation;
+      unawaited(historyRepository.syncRemoteToLocal());
     }
   }
 
   Future<void> _fetchStats() async {
+    final revision = collections.revision.value;
     try {
       final newStats = await collections.getStats();
-      if (mounted) setState(() => _stats = newStats);
+      if (mounted && revision == collections.revision.value) {
+        setState(() => _stats = newStats);
+      }
     } catch (error) {
       Log.w('Library', '刷新收藏统计失败: $error');
     }
@@ -141,8 +142,8 @@ class _LibraryPageState extends State<LibraryPage> {
   }) async {
     if (firstPage > 1 && _isCollectionLoading) return;
     final generation = ++_collectionGeneration;
-    final items = <AnimeCollection>[];
-    final previousCount = firstPage == 1 ? 0 : _collections.length;
+    final pages = <List<AnimeCollection>>[];
+    var loaded = firstPage == 1 ? 0 : _collections.length;
     final status = _collectionStatusFilter;
     var page = firstPage;
     setState(() => _isCollectionLoading = true);
@@ -157,13 +158,15 @@ class _LibraryPageState extends State<LibraryPage> {
         HistoryRepository.prefetchWatchedCounts(
           response.list.map((item) => item.bgmId).whereType<int>(),
         );
-        items.addAll(response.list);
-        final hasMore =
-            response.list.isNotEmpty &&
-            previousCount + items.length < response.total;
+        pages.add(response.list);
+        loaded += response.list.length;
+        final hasMore = response.list.isNotEmpty && loaded < response.total;
         if (!hasMore || page >= (throughPage ?? firstPage)) {
           setState(() {
-            _collections.addPage(items, reset: firstPage == 1);
+            _collections.addPage(
+              pages.length == 1 ? pages.single : pages.expand((page) => page),
+              reset: firstPage == 1,
+            );
             _collectionPage = page;
             _hasMoreCollection = hasMore;
           });
@@ -176,6 +179,9 @@ class _LibraryPageState extends State<LibraryPage> {
     } finally {
       if (mounted && generation == _collectionGeneration) {
         setState(() => _isCollectionLoading = false);
+        if (_collectionStale && _selectedIndex == 1) {
+          _refreshCollectionView(throughPage: _collectionPage);
+        }
       }
     }
   }
@@ -199,22 +205,12 @@ class _LibraryPageState extends State<LibraryPage> {
       cancelText: '取消',
       isDestructive: true,
     );
-    if (confirmed) {
+    if (!confirmed) return;
+    try {
       await historyRepository.clearHistory();
-      if (_isLoggedIn) {
-        AniBakaApi.clearPlayHistory().catchError((_) => false);
-      }
-      if (mounted) setState(() => _historyList = const []);
+    } catch (error) {
+      if (mounted) showSnackBar('清空历史失败：$error', isError: true);
     }
-  }
-
-  int? _getFilterCount(int? statusValue) {
-    if (_stats == null) return null;
-    if (statusValue == null) return _stats!.total > 0 ? _stats!.total : null;
-    final status = CollectionStatus.fromValue(statusValue);
-    if (status == null) return null;
-    final c = _stats!.countForStatus(status);
-    return c > 0 ? c : null;
   }
 
   @override
@@ -237,7 +233,8 @@ class _LibraryPageState extends State<LibraryPage> {
             elevation: 0,
             scrolledUnderElevation: 0,
             actions: [
-              if (_selectedIndex == 0 && _historyList!.isNotEmpty)
+              if (_selectedIndex == 0 &&
+                  historyRepository.getHistoryList().isNotEmpty)
                 IconButton(
                   icon: const Icon(Icons.delete_outline_rounded),
                   onPressed: _clearHistory,
@@ -247,8 +244,11 @@ class _LibraryPageState extends State<LibraryPage> {
                 IconButton(
                   icon: const Icon(Icons.refresh_rounded),
                   onPressed: () async {
+                    final revision = collections.revision.value;
                     await collections.refreshFromBangumi();
-                    if (mounted) _refreshCollectionView();
+                    if (mounted && revision == collections.revision.value) {
+                      _refreshCollectionView();
+                    }
                   },
                   tooltip: '刷新',
                 ),
@@ -346,6 +346,16 @@ class _LibraryPageState extends State<LibraryPage> {
                 ),
               ),
             ),
+          if (_selectedIndex == 1 &&
+              _hasMoreCollection &&
+              !_isCollectionLoading)
+            SliverToBoxAdapter(
+              child: TextButton(
+                onPressed: () =>
+                    _fetchCollectionData(firstPage: _collectionPage + 1),
+                child: const Text('加载更多'),
+              ),
+            ),
           const SliverPadding(padding: EdgeInsets.only(bottom: 80)),
         ],
       ),
@@ -353,14 +363,7 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Widget _buildStatusFilterChips() {
-    const filters = <(int?, String)>[
-      (null, '全部'),
-      (3, '在看'),
-      (1, '想看'),
-      (2, '看过'),
-      (4, '搁置'),
-      (5, '抛弃'),
-    ];
+    const filters = <CollectionStatus?>[null, ...CollectionStatus.filterOrder];
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -371,13 +374,17 @@ class _LibraryPageState extends State<LibraryPage> {
         itemCount: filters.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
-          final (statusValue, label) = filters[index];
-          final count = _getFilterCount(statusValue);
+          final status = filters[index];
+          final label = status?.label ?? '全部';
+          final statusValue = status?.value;
+          final count = status == null
+              ? _stats?.total
+              : _stats?.countForStatus(status);
           final isSelected = _collectionStatusFilter == statusValue;
 
           return ChoiceChip(
             label: Text(
-              count != null ? '$label $count' : label,
+              (count ?? 0) > 0 ? '$label $count' : label,
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
@@ -425,7 +432,9 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Widget _buildHistoryContent() {
-    final groups = groupAnimeHistory(contentFilter.visibleItems(_historyList!));
+    final groups = groupAnimeHistory(
+      contentFilter.visibleItems(historyRepository.getHistoryList()),
+    );
     if (groups.isEmpty) {
       return _buildEmptyState(Icons.history_toggle_off, '暂无历史记录');
     }
@@ -433,8 +442,9 @@ class _LibraryPageState extends State<LibraryPage> {
       final group = groups[index];
       return _HistoryCard(
         data: group.latest,
-        onTap: () =>
-            _navigateToPlayer(_resumeRequest(group.latest, group.identity)),
+        onTap: () => _navigateToPlayer(
+          PlaybackRequest.fromHistory(group.latest, bgmId: group.bgmId),
+        ),
         episodeCount: group.records.length,
         onEpisodes: () => _openHistoryEpisodes(group),
       );
@@ -529,44 +539,19 @@ class _LibraryPageState extends State<LibraryPage> {
       ),
     );
     if (mounted && record != null) {
-      await _navigateToPlayer(_resumeRequest(record, group.identity));
+      await _navigateToPlayer(
+        PlaybackRequest.fromHistory(record, bgmId: group.bgmId),
+      );
     }
-  }
-
-  PlaybackRequest _resumeRequest(HistoryRecord record, HistoryRecord identity) {
-    final request = PlaybackRequest.fromHistory(record);
-    final subject = toInt(identity['bgmId']);
-    if (subject == null || subject <= 0 || (toInt(record['bgmId']) ?? 0) > 0) {
-      return request;
-    }
-    return request.copyWith(metadataUpdates: {'bgmId': subject});
   }
 
   void _handleCollectionCardTap(AnimeCollection collection) {
-    final hasPostId = collection.postId != null && collection.postId! > 0;
-    final id = hasPostId ? collection.postId : collection.bgmId;
-    if (id == null || id <= 0) return;
-
-    final title = collection.displayTitle;
-    _navigateToPlayer(
-      PlaybackRequest.fromMap({
-        'id': id,
-        'title': title.isEmpty && !hasPostId ? '加载中...' : title,
-        'content': collection.displayCover,
-        'nsfw': collection.nsfw,
-        'image': collection.displayCover,
-        if (collection.bgmId != null) 'bgmId': collection.bgmId,
-        if (!hasPostId) 'source': 'bgm',
-      }),
-    );
+    if ((collection.postId ?? 0) <= 0 && (collection.bgmId ?? 0) <= 0) return;
+    _navigateToPlayer(PlaybackRequest.fromMap(collection.toDetailData()));
   }
 
-  Future<void> _navigateToPlayer(PlaybackRequest request) async {
-    await NavigationService.toPlayback(context, request, autoMatch: false);
-    if (mounted && _historyList != null) {
-      setState(() => _historyList = historyRepository.getHistoryList());
-    }
-  }
+  Future<void> _navigateToPlayer(PlaybackRequest request) =>
+      NavigationService.toPlayback(context, request, autoMatch: false);
 }
 
 int? _historyEpisodeNumber(HistoryRecord record) {

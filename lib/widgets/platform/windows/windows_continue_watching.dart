@@ -1,8 +1,9 @@
 import 'package:baka/app/navigation.dart';
 import 'package:baka/core/content_filter.dart';
+import 'package:baka/models/anime_history_group.dart';
 import 'package:baka/models/playback_request.dart';
-import 'package:baka/services/playback/continue_watching.dart';
 import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/utils/json_values.dart';
 import 'package:baka/widgets/platform/windows/windows_post_card.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/platform/windows/windows_home_widgets.dart';
@@ -54,26 +55,29 @@ class WindowsContinueWatching extends StatelessWidget {
     );
   }
 
-  List<ContinueWatchingEntry> _entries() {
-    final sorted = buildContinueWatching(
-      historyRepository.getHistoryList().where(contentFilter.allows),
-    );
-    sorted.sort((a, b) {
-      final aUpdated = _isUpdatedToday(a);
-      final bUpdated = _isUpdatedToday(b);
-      if (aUpdated != bUpdated) return aUpdated ? -1 : 1;
-      return b.watchedAt.compareTo(a.watchedAt);
-    });
-    return sorted;
+  List<AnimeHistoryGroup> _entries() {
+    final recent = groupAnimeHistory(
+      contentFilter.visibleItems(historyRepository.getHistoryList()),
+      include: (record) =>
+          (toInt(record['index']) ?? -1) >= 0 &&
+          (toInt(record['position']) ?? 0) >= 10000 &&
+          (toInt(record['duration']) ?? 0) > 0,
+    ).take(12);
+    return [
+      for (final group in recent)
+        if (todaySubjects.contains(group.bgmId)) group,
+      for (final group in recent)
+        if (!todaySubjects.contains(group.bgmId)) group,
+    ];
   }
 
-  bool _isUpdatedToday(ContinueWatchingEntry entry) {
-    final id = entry.bgmId;
-    return id != null && todaySubjects.contains(id);
-  }
-
-  Widget _card(BuildContext context, ContinueWatchingEntry entry) {
-    final record = entry.record;
+  Widget _card(BuildContext context, AnimeHistoryGroup group) {
+    final record = group.latest;
+    final finished = record['isFinished'] == true;
+    final number = toInt(record['episodeNumber'])?.toString().padLeft(2, '0');
+    final subtitle = finished
+        ? (number == null ? '上集已看完' : '第$number集已看完')
+        : (number == null ? '继续观看' : '继续观看 $number');
     return MergeSemantics(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(windowsPosterRadius),
@@ -81,16 +85,18 @@ class WindowsContinueWatching extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             WindowsCard(
-              data: {...record, 'subtitle': entry.episodeLabel},
-              heroTag: ('continue', entry.key),
+              title: record['title']?.toString() ?? '',
+              subtitle: subtitle,
+              heroTag: ('continue', group.bgmId ?? record),
               image: buildCachedImage(record, posterWidth, cardHeight),
-              tagText: _isUpdatedToday(entry) ? '今日更新' : '',
+              tagText: todaySubjects.contains(group.bgmId) ? '今日更新' : '',
               scoreText: null,
             ),
             Align(
               alignment: Alignment.bottomCenter,
               child: LinearProgressIndicator(
-                value: entry.progress,
+                value: (toInt(record['position'])! / toInt(record['duration'])!)
+                    .clamp(0.0, 1.0),
                 minHeight: 3,
               ),
             ),
@@ -98,8 +104,10 @@ class WindowsContinueWatching extends StatelessWidget {
               type: MaterialType.transparency,
               child: InkWell(
                 onTap: () {
-                  final request = PlaybackRequest.fromHistory(record).copyWith(
-                    metadataUpdates: {'resumeNextEpisode': entry.isFinished},
+                  final request = PlaybackRequest.fromHistory(
+                    record,
+                    bgmId: group.bgmId,
+                    resumeNextEpisode: finished,
                   );
                   NavigationService.toPlayback(
                     context,

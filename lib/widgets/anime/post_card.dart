@@ -197,7 +197,8 @@ class PostCard extends StatelessWidget {
           },
       child: desktop
           ? WindowsCard(
-              data: data,
+              title: data['title']?.toString() ?? '',
+              subtitle: data['subtitle']?.toString() ?? '',
               tagText: meta.tagText,
               scoreText: meta.scoreText,
               heroTag: coverHeroTag(data),

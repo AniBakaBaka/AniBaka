@@ -1,17 +1,28 @@
 import 'package:baka/instance.dart';
+import 'package:flutter/foundation.dart';
 
-/// API 层集中配置
-///
-/// 所有 API 文件通过此类获取 host 等配置，
-/// 避免各 API 文件直接读取 [Instances.sp] 全局状态。
-class ApiConfig {
+class ApiConfig extends ChangeNotifier implements ValueListenable<String> {
   ApiConfig._();
 
-  static const String defaultHost = 'www.anibaka.com';
+  static final server = ApiConfig._();
+  static const defaultHost = 'www.anibaka.com';
+  static String get host => 'https://${server.value}';
 
-  /// 获取当前服务器地址（含协议），每次调用实时读取。
-  static String get host {
-    final server = Instances.sp.getString('host') ?? defaultHost;
-    return 'https://$server';
+  @override
+  String get value => Instances.sp.getString('host') ?? defaultHost;
+
+  Future<void> switchHost() async {
+    final next = value == defaultHost ? 'doro.bakaup.com' : defaultHost;
+    try {
+      if (!await Instances.sp.setString('host', next)) {
+        throw StateError('线路保存失败');
+      }
+    } catch (_) {
+      // SharedPreferences updates its in-memory value before the write completes.
+      await Instances.sp.reload();
+      rethrow;
+    } finally {
+      notifyListeners();
+    }
   }
 }
