@@ -1,8 +1,5 @@
 import 'package:flutter/material.dart';
 
-import 'package:baka/source/source_adapter.dart';
-import 'package:baka/source/store/bundled_rule_store.dart';
-
 /// A built-in source; its rule ships as `assets/rules/<key>.json`.
 class AdapterDescriptor {
   AdapterDescriptor({
@@ -139,12 +136,6 @@ class AdapterRegistry {
 
   static bool isAdapterSource(String? source) =>
       source != null && (isBuiltinSource(source) || isCustomSource(source));
-
-  static SourceAdapter? createAdapter(String key) =>
-      switch (BundledRuleStore.ruleFor(key)) {
-        final rule? => SourceAdapter(rule),
-        null => null,
-      };
 }
 
 int stableSourceId(String input) {

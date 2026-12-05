@@ -18,16 +18,16 @@ class SourceManagementPage extends StatefulWidget {
 }
 
 class _SourceManagementPageState extends State<SourceManagementPage> {
-  final _catalog = sourceCatalog;
   final _repo = ruleRepository;
-  final Set<String> _installing = <String>{};
-
+  final _installing = <String>{};
+  SourceCatalog get _catalog => _repo.catalog;
   RuleHubCatalog get _hubCatalog => _repo.hubCatalog;
 
   bool _editing = false;
   bool _loadingSources = true;
   bool _loadingHub = true;
   bool get _batchInstalling => _batchTotal > 0;
+  bool get _busy => _batchInstalling || _installing.isNotEmpty;
   bool _batchUpdating = false;
   int _batchCompleted = 0;
   int _batchTotal = 0;
@@ -48,7 +48,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   }
 
   void _onSourcesChanged() {
-    if (!_batchInstalling && _installing.isEmpty) setState(() {});
+    if (!_busy) setState(() {});
   }
 
   Future<void> _loadHub({bool forceRefresh = false}) async {
@@ -62,17 +62,14 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
 
     try {
       if (_loadingSources) {
-        await _repo.adapters.init();
+        await _catalog.init();
         if (!mounted || request != _hubRequest) return;
         setState(() => _loadingSources = false);
       }
-      final indices = await _repo.fetchAll(forceRefresh: forceRefresh);
+      await _repo.fetchAll(forceRefresh: forceRefresh);
       if (!mounted || request != _hubRequest) return;
 
-      setState(() {
-        _loadingHub = false;
-        _hubError = indices.isEmpty ? '没有可用的规则库，请检查订阅地址或网络。' : null;
-      });
+      setState(() => _loadingHub = false);
     } catch (error) {
       if (!mounted || request != _hubRequest) return;
       setState(() {
@@ -138,18 +135,11 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     showSnackBar('已清空全部自定义源');
   }
 
-  Future<void> _enableAllSources() async {
-    HapticFeedback.mediumImpact();
-    await _catalog.enableAllBuiltins();
-    await _catalog.setAllCustomSourcesEnabled(true);
-    if (mounted) setState(() {});
-  }
-
   Future<RuleInstallResult> _installRule(
     RuleHubEntry rule, {
     bool batch = false,
   }) async {
-    final key = rule.operationKey;
+    final key = rule.item.id;
     if (!batch) {
       if (_batchInstalling || _installing.contains(key)) {
         return RuleInstallResult.failed;
@@ -157,7 +147,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
       HapticFeedback.mediumImpact();
     }
     setState(() => _installing.add(key));
-    final result = await _repo.install(rule.item, indexUrl: rule.indexUrl);
+    final result = await _repo.install(rule);
     if (!mounted) return result;
     setState(() {
       _installing.remove(key);
@@ -174,8 +164,11 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   }
 
   Future<void> _installBatch({required bool updating}) async {
-    final rules = updating ? _hubCatalog.updates : _hubCatalog.installable;
-    if (_batchInstalling || _installing.isNotEmpty || rules.isEmpty) return;
+    if (_busy) return;
+    final rules = updating
+        ? _hubCatalog.updates
+        : _hubCatalog.installable.toList();
+    if (rules.isEmpty) return;
 
     HapticFeedback.mediumImpact();
     setState(() {
@@ -243,7 +236,9 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   @override
   Widget build(BuildContext context) {
     final customSources = _catalog.customSources;
-    final busy = _batchInstalling || _installing.isNotEmpty;
+    final busy = _busy || _loadingSources;
+    final hubError =
+        _hubError ?? (_repo.hasIndices ? null : '没有可用的规则库，请检查订阅地址或网络。');
     final canInstallAll = !busy && _hubCatalog.installable.isNotEmpty;
 
     return Scaffold(
@@ -314,7 +309,8 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                           _loadHub(forceRefresh: true);
                           break;
                         case 'enable':
-                          _enableAllSources();
+                          HapticFeedback.mediumImpact();
+                          _catalog.enableAllSources();
                           break;
                       }
                     },
@@ -404,7 +400,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                   ),
                 ),
               ),
-              if (_hubError != null && !_loadingHub)
+              if (hubError != null && !_loadingHub)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
@@ -420,7 +416,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                           color: context.colorScheme.error,
                         ),
                         title: Text(
-                          _hubError!,
+                          hubError,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -443,14 +439,14 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
 
   Widget _buildUpdateSummary() {
     final updates = _hubCatalog.updates;
-    final busy = _batchInstalling || _installing.isNotEmpty;
+    final busy = _busy;
     final title = _batchInstalling
         ? '正在${_batchUpdating ? '更新' : '安装'}源 · $_batchCompleted / $_batchTotal'
         : updates.isNotEmpty
         ? '${updates.length} 个源有更新'
         : _loadingHub
         ? '正在检查源更新…'
-        : _hubError != null || _repo.usingCachedIndices
+        : _hubError != null || !_repo.hasIndices || _repo.usingCachedIndices
         ? '暂时无法确认最新版本'
         : '已安装的源均为最新版本';
     return Padding(
@@ -550,7 +546,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
             HapticFeedback.lightImpact();
             if (builtin) {
               _catalog.reorderBuiltinSource(from, to);
-              setState(() {});
             } else {
               _catalog.reorderCustomSource(from, to);
             }
@@ -573,7 +568,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
         : _catalog.builtinSourceById(descriptor.key);
     final id = descriptor?.key ?? source!.id;
     final name = source?.name ?? descriptor!.displayName;
-    final rule = _hubCatalog.installedBySourceId[id];
+    final rule = _hubCatalog.byId[id];
     final enabled = builtin ? _catalog.isBuiltinEnabled(id) : source!.enabled;
     final baseUrl = source?.baseUrl;
     final host = baseUrl == null
@@ -613,10 +608,10 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
       );
     }
 
-    final hasUpdate = rule?.status == InstallStatus.updateAvailable;
-    final busy = rule != null && _installing.contains(rule.operationKey);
-    final blocked = _batchInstalling || busy;
     final version = _catalog.installedVersionFor(id);
+    final hasUpdate = rule?.isUpdateFor(version) ?? false;
+    final busy = _installing.contains(id);
+    final blocked = _batchInstalling || busy;
     final overridden = builtin && _catalog.builtinOverrideById(id) != null;
     return SourceGridCard(
       key: ValueKey('${builtin ? 'builtin' : 'custom'}-$id'),
@@ -646,25 +641,14 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
           : '已停用',
       onTap: blocked
           ? null
-          : () async {
+          : () {
               HapticFeedback.lightImpact();
-              if (builtin) {
-                await _catalog.toggleBuiltinSource(id);
-                if (mounted) setState(() {});
-              } else {
-                await _catalog.updateCustomSource(
-                  source!.copyWith(enabled: !enabled),
-                );
-              }
+              _catalog.setSourceEnabled(id, !enabled);
             },
       onButtonPressed: !blocked && hasUpdate && rule != null
           ? () => _installRule(rule)
           : null,
-      onEdit: blocked
-          ? null
-          : () => _openEditor(
-              source ?? CustomSourceConfig(id: id, name: name, baseUrl: ''),
-            ),
+      onEdit: blocked || source == null ? null : () => _openEditor(source),
       onDelete: blocked
           ? null
           : !builtin
@@ -724,12 +708,12 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
 
             final rule = available[index - remoteStart];
             final item = rule.item;
-            final busy = _installing.contains(rule.operationKey);
+            final busy = _installing.contains(item.id);
             final canInstall =
                 item.hasResolvableConfig && !_batchInstalling && !busy;
             final baseUrl = item.baseUrl;
             return SourceGridCard(
-              key: ValueKey('remote-${rule.operationKey}'),
+              key: ValueKey('remote-${item.id}'),
               icon: SourceIcon(
                 name: item.name,
                 iconUrl: item.iconUrl,

@@ -127,10 +127,18 @@ class SourceRule {
   static bool isV2Json(Map<String, dynamic> json) =>
       (json['format'] as String?)?.trim().toLowerCase() ==
           kSourceRuleFormatV2 ||
-      (json['search'] is List &&
-          (json['detail'] is List || json['play'] is List));
+      json['recipes'] is List ||
+      json['search'] is List ||
+      json['detail'] is List ||
+      json['play'] is List;
 
-  factory SourceRule.fromJson(Map<String, dynamic> json) {
+  factory SourceRule.fromJson(
+    Map<String, dynamic> json, {
+    Map<String, dynamic>? pipeline,
+  }) {
+    Object? field(String key) => pipeline != null && pipeline.containsKey(key)
+        ? pipeline[key]
+        : json[key];
     List<PipelineStep> steps(Object? value) => value is List
         ? List.unmodifiable(
             value.whereType<Map>().map(
@@ -145,24 +153,25 @@ class SourceRule {
       baseUrl: (json['baseUrl'] as String?)?.trim() ?? '',
       iconUrl: json['iconUrl']?.toString().trim() ?? '',
       description: (json['description'] as String?)?.trim() ?? '',
-      headers: switch (json['headers']) {
+      headers: switch (field('headers')) {
         final Map raw => Map.unmodifiable({
           for (final entry in raw.entries)
             entry.key.toString(): entry.value.toString(),
         }),
         _ => const {},
       },
-      recipes: switch (json['recipes']) {
+      recipes: switch (field('recipes')) {
         final List raw => List.unmodifiable(raw.map((e) => e.toString())),
         _ => const [],
       },
-      search: steps(json['search']),
-      detail: steps(json['detail']),
-      play: steps(json['play']),
-      useWebview: json['useWebview'] == true,
-      directConnection: json['directConnection'] == true,
+      search: steps(field('search')),
+      detail: steps(field('detail')),
+      play: steps(field('play')),
+      useWebview: field('useWebview') == true,
+      directConnection: field('directConnection') == true,
       mediaValidationTimeoutMs:
-          int.tryParse(json['mediaValidationTimeoutMs']?.toString() ?? '') ?? 0,
+          int.tryParse(field('mediaValidationTimeoutMs')?.toString() ?? '') ??
+          0,
     );
   }
 

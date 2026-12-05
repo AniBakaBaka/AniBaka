@@ -80,16 +80,17 @@ void main() {
       );
       addTearDown(() => modelServer.close(force: true));
       var calls = 0;
+      var abort = false;
       modelServer.listen((request) async {
         await utf8.decoder.bind(request).join();
         calls++;
-        final content = calls == 1
+        final content = abort
             ? jsonEncode({
                 'action': 'abort',
                 'summary': '常见地址暂时不可用。',
                 'reasonZh': '站点无法访问。',
               })
-            : calls == 2
+            : calls == 1
             ? jsonEncode({
                 'action': 'probe',
                 'summary': '改用浏览器渲染检查真实页面结构。',
@@ -101,7 +102,7 @@ void main() {
                   },
                 ],
               })
-            : calls == 3
+            : calls == 2
             ? jsonEncode({
                 'action': 'candidate',
                 'rule': {
@@ -146,7 +147,7 @@ void main() {
       );
       addTearDown(service.dispose);
       final progress = <RuleAuthoringProgress>[];
-      final result = await service.run(
+      Future<RuleAuthoringResult> generate() => service.run(
         provider: AiProviderConfig(
           baseUrl: 'http://${modelServer.address.host}:${modelServer.port}/v1',
           model: 'fake',
@@ -159,13 +160,26 @@ void main() {
         onProgress: progress.add,
       );
 
-      expect(calls, 4);
+      final result = await generate();
+      expect(calls, 3);
       expect(result.config.baseUrl, 'https://anime.example');
       expect(result.config.id, startsWith('ai_anime_example_'));
       expect(
         progress.map((item) => item.stage),
         containsAll(['summary', 'probe', 'success']),
       );
+      abort = true;
+      await expectLater(
+        generate(),
+        throwsA(
+          isA<AiRuleAuthoringException>().having(
+            (e) => e.message,
+            'reason',
+            '站点无法访问。',
+          ),
+        ),
+      );
+      expect(calls, 4);
     },
   );
 

@@ -7,7 +7,7 @@ class ProbeScheduler<T> {
     required this.concurrency,
     required this.keyOf,
     required this.run,
-  });
+  }) : assert(concurrency > 0);
 
   final int concurrency;
   final String Function(T job) keyOf;
@@ -19,46 +19,37 @@ class ProbeScheduler<T> {
   bool _closed = false;
   Completer<void>? _drained;
 
-  /// 已停止接收新任务。
-  bool get isClosed => _closed;
-  bool get isBusy => _active > 0 || _queue.isNotEmpty;
-
-  /// 入队；同一 key 在一次运行内只接受一次。返回是否真正入队。
-  bool add(T job) {
-    if (_closed || !_seen.add(keyOf(job))) return false;
+  /// 同一轮搜索中每个候选只探测一次。
+  void add(T job) {
+    if (_closed || !_seen.add(keyOf(job))) return;
     _queue.addLast(job);
-    _pump();
-    return true;
+    if (_active < concurrency) unawaited(_work());
   }
 
   /// 停止接收新任务并丢弃队列。在途任务由调用方取消或等其完成。
   void close() {
     _closed = true;
     _queue.clear();
-    _settle();
+    _seen.clear();
   }
 
   /// 队列清空且在途任务全部结束后完成。
-  Future<void> get drained =>
-      isBusy ? (_drained ??= Completer<void>()).future : Future<void>.value();
+  Future<void> get drained => _active == 0
+      ? Future<void>.value()
+      : (_drained ??= Completer<void>()).future;
 
-  void _pump() {
-    while (!_closed && _active < concurrency && _queue.isNotEmpty) {
-      _active++;
-      unawaited(
-        run(_queue.removeFirst()).catchError((Object _) {}).whenComplete(() {
-          _active--;
-          _pump();
-        }),
-      );
+  Future<void> _work() async {
+    _active++;
+    while (_queue.isNotEmpty) {
+      try {
+        await run(_queue.removeFirst());
+      } catch (_) {
+        // 一个源失败后继续尝试队列里的其他源。
+      }
     }
-    _settle();
-  }
-
-  void _settle() {
-    if (isBusy) return;
-    final done = _drained;
-    _drained = null;
-    if (done != null && !done.isCompleted) done.complete();
+    if (--_active == 0) {
+      _drained?.complete();
+      _drained = null;
+    }
   }
 }

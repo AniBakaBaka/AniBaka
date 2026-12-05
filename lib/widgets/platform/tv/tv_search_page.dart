@@ -1,10 +1,7 @@
-import 'package:baka/core/app_logger.dart';
 import 'package:baka/source/models/source_search_result.dart';
-import 'package:baka/services/source/source_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:baka/source/source_registry.dart';
 import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/models/playback_request.dart';
@@ -46,19 +43,6 @@ class _TvSearchPageState extends State<TvSearchPage> {
     if (_textFieldFocusNode.hasFocus) _textFieldFocusNode.unfocus();
     SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
     if (!_searchBoxFocusNode.hasFocus) _searchBoxFocusNode.requestFocus();
-  }
-
-  void _openSeries(Map<String, dynamic> item) async {
-    try {
-      final playerData = await sourceRepository.buildPlaybackRequest(
-        SourceSearchResult.fromLegacy(item),
-      );
-      if (playerData != null && mounted) {
-        NavigationService.toPlayback(context, playerData, autoMatch: false);
-      }
-    } catch (e) {
-      Log.w('TvSearch', '打开剧集错误: $e');
-    }
   }
 
   @override
@@ -202,9 +186,16 @@ class _TvSearchPageState extends State<TvSearchPage> {
               flex: 6,
               child: ValueListenableBuilder(
                 valueListenable: _svc.status,
-                builder: (_, status, _) => status == SearchStatus.history
-                    ? _buildPlaceholderView()
-                    : _buildResultsArea(status == SearchStatus.loading),
+                builder: (_, status, _) => switch (status) {
+                  SearchStatus.history => _buildPlaceholderView(),
+                  SearchStatus.failed => Center(
+                    child: TvFocusableChip(
+                      label: '搜索失败，点击重试',
+                      onPressed: _svc.submit,
+                    ),
+                  ),
+                  _ => _buildResultsArea(status == SearchStatus.loading),
+                },
               ),
             ),
           ],
@@ -367,7 +358,9 @@ class _TvSearchPageState extends State<TvSearchPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              isLoading ? '已找到 ${results.length} 项，正在搜索其他源…' : '搜索结果 (${results.length})',
+              isLoading
+                  ? '已找到 ${results.length} 项，正在搜索其他源…'
+                  : '搜索结果 (${results.length})',
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
@@ -388,7 +381,7 @@ class _TvSearchPageState extends State<TvSearchPage> {
                   ),
                   itemCount: results.length,
                   itemBuilder: (context, index) =>
-                      _buildResultCard(results[index]),
+                      _TvSearchResultCard(results[index]),
                 ),
               ),
             ),
@@ -397,63 +390,30 @@ class _TvSearchPageState extends State<TvSearchPage> {
       },
     );
   }
-
-  Widget _buildResultCard(Map<String, dynamic> item) {
-    String title;
-    String? imageUrl;
-    String sourceName;
-    double? score;
-    VoidCallback onPressed;
-
-    final sourceKey = item['source']?.toString();
-    if (sourceKey == 'bgm') {
-      title = item['title'] as String;
-      imageUrl = item['bgmImageUrl'] as String?;
-      sourceName = 'BGM';
-      score = item['score'] as double?;
-      onPressed = () =>
-          NavigationService.toPlayback(context, PlaybackRequest.fromMap(item));
-    } else if (!AdapterRegistry.isAdapterSource(sourceKey)) {
-      title = item['title'] as String;
-      imageUrl = item['image'] as String?;
-      sourceName = '站内';
-      onPressed = () => NavigationService.toDetail(context, item);
-    } else {
-      title = item['title'] as String;
-      imageUrl = item['image'] as String?;
-      sourceName = item['sourceDisplayName'] as String;
-      onPressed = () => _openSeries(item);
-    }
-
-    return _TvSearchResultCard(
-      title: title,
-      imageUrl: imageUrl,
-      sourceName: sourceName,
-      score: score,
-      onPressed: onPressed,
-    );
-  }
 }
 
 class _TvSearchResultCard extends StatelessWidget {
-  final String title;
-  final String? imageUrl;
-  final String sourceName;
-  final double? score;
-  final VoidCallback onPressed;
-
-  const _TvSearchResultCard({
-    required this.title,
-    required this.imageUrl,
-    required this.sourceName,
-    required this.onPressed,
-    this.score,
-  });
+  const _TvSearchResultCard(this.item);
+  final SourceSearchResult item;
 
   @override
   Widget build(BuildContext context) {
+    final score = item.source == 'bgm'
+        ? item.cardData['score'] as double?
+        : item.series?.score;
     return TvFocusable(
-      onPressed: onPressed,
+      onPressed: () {
+        if (item.series != null) {
+          NavigationService.openSeries(context, item);
+        } else if (item.source == 'bgm') {
+          NavigationService.toPlayback(
+            context,
+            PlaybackRequest.fromMap(item.cardData),
+          );
+        } else {
+          NavigationService.toDetail(context, item.cardData);
+        }
+      },
       borderRadius: BorderRadius.circular(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -465,7 +425,7 @@ class _TvSearchResultCard extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   buildNetworkImage(
-                    imageUrl ?? '',
+                    item.cover,
                     double.infinity,
                     double.infinity,
                   ),
@@ -482,7 +442,7 @@ class _TvSearchResultCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        sourceName,
+                        item.displayName,
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 10,
@@ -491,7 +451,7 @@ class _TvSearchResultCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (score != null && score! > 0)
+                  if (score != null && score > 0)
                     Positioned(
                       bottom: 8,
                       left: 8,
@@ -514,7 +474,7 @@ class _TvSearchResultCard extends StatelessWidget {
                             ),
                             const SizedBox(width: 3),
                             Text(
-                              score!.toStringAsFixed(1),
+                              score.toStringAsFixed(1),
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 11,
@@ -531,7 +491,7 @@ class _TvSearchResultCard extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Text(
-            title,
+            item.title,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(

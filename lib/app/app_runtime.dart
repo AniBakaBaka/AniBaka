@@ -131,7 +131,7 @@ class AppRuntime {
     collections = CollectionRepository(account, bangumiSession);
     sourceCatalog = SourceCatalog(Instances.sp);
     sourceRepository = SourceAdapterService(sourceCatalog);
-    ruleRepository = RuleRepositoryService(sourceRepository, sourceCatalog);
+    ruleRepository = RuleRepositoryService(sourceCatalog);
     downloads = DownloadService();
     party = WatchPartyService(session: account);
     links = WatchPartyLinks(party, incoming: incomingLinks);

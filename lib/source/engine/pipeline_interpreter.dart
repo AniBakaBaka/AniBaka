@@ -273,15 +273,7 @@ class PipelineInterpreter {
         final input = step.str('input') == null
             ? ctx.currentString
             : _render(step.str('input')!, ctx);
-        try {
-          ctx.value = step.flag('form')
-              ? Uri.decodeQueryComponent(input)
-              : Uri.decodeComponent(input);
-        } on FormatException {
-          ctx.value = '';
-        } on ArgumentError {
-          ctx.value = '';
-        }
+        ctx.value = _decodeComponent(input, form: step.flag('form')) ?? '';
       case 'regex':
         _opRegex(step, ctx);
       case 'replace':
@@ -333,10 +325,6 @@ class PipelineInterpreter {
   /// `fetch` / `follow`：发起 HTTP 请求，当前值变为响应体。
   /// `follow` 默认使用当前值作为 URL。
   Future<void> _opFetch(PipelineStep step, _PipelineContext ctx) async {
-    final delayMs = step.intValue('delayMs') ?? step.intValue('delay') ?? 0;
-    if (delayMs > 0) {
-      await SourceOperation.delay(Duration(milliseconds: delayMs));
-    }
     final template = step.str('url');
     final rawUrl =
         (template != null && template.isNotEmpty
@@ -348,6 +336,8 @@ class PipelineInterpreter {
       return;
     }
 
+    final delayMs = step.intValue('delayMs') ?? step.intValue('delay') ?? 0;
+    if (delayMs > 0) await SourceOperation.delay(Duration(milliseconds: delayMs));
     final url = VideoUrlExtractor.toAbsolute(rawUrl, ctx.resolutionBase);
     final method = (step.str('method') ?? 'GET').toUpperCase();
     final headers = _renderMap(step.params['headers'], ctx);
@@ -1268,20 +1258,13 @@ class PipelineInterpreter {
       if (item is! Map && item is! String && item is! num) continue;
       final fields = item is Map ? item : null;
       final itemId = fields == null ? item : fields['id'];
-      final String epId;
+      final String id;
       if (plainIdTemplate || rawIdTemplate) {
-        final id =
+        id =
             itemId?.toString() ??
             (fields!.containsKey('id') ? '' : ctx.vars['id'] ?? '');
-        if (plainIdTemplate) {
-          if (id.trim().isEmpty) continue;
-          epId = Uri.encodeComponent(id);
-        } else {
-          if (_blankEpisodeId(id)) continue;
-          epId = id;
-        }
       } else {
-        epId = renderTemplate(
+        id = renderTemplate(
           idTemplate,
           (name) => switch (name) {
             'source_id' => sourceIdText,
@@ -1294,8 +1277,15 @@ class PipelineInterpreter {
             _ => ctx.vars[name],
           },
         );
-        if (_blankEpisodeId(epId)) continue;
       }
+      final trimmed = id.trim();
+      if (trimmed.isEmpty ||
+          (!plainIdTemplate &&
+              trimmed.startsWith('%') &&
+              _decodeComponent(trimmed)?.trim().isEmpty == true)) {
+        continue;
+      }
+      final epId = plainIdTemplate ? Uri.encodeComponent(id) : id;
       var title =
           (epNameKey == 'id' ? itemId : fields?[epNameKey])
               ?.toString()
@@ -1319,13 +1309,13 @@ class PipelineInterpreter {
     return episodes;
   }
 
-  static bool _blankEpisodeId(String id) {
-    if (id.trim().isEmpty) return true;
-    if (!id.contains('%')) return false;
+  static String? _decodeComponent(String text, {bool form = false}) {
     try {
-      return Uri.decodeComponent(id).trim().isEmpty;
+      return form ? Uri.decodeQueryComponent(text) : Uri.decodeComponent(text);
     } on FormatException {
-      return false;
+      return null;
+    } on ArgumentError {
+      return null;
     }
   }
 

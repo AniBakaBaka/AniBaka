@@ -143,7 +143,7 @@ class VideoSourceSearchController extends ChangeNotifier {
   late final List<String> automaticAliases = _buildAutoAliases();
   final Set<String> activeAutoAliases = {};
 
-  final _results = <String, SourceSearchResult>{};
+  final _visible = <SourceMatchScore>[];
   final _scores = <String, SourceMatchScore>{};
   final _sourceCounts = <String, int>{};
   final _errors = <String>[];
@@ -172,9 +172,8 @@ class VideoSourceSearchController extends ChangeNotifier {
   bool get isSearching => _searching;
   bool get isDisposed => _disposed;
   bool get hasMatched => _matched;
-  Iterable<SourceSearchResult> get results => _results.values;
-  bool hasResult(SourceSearchResult item) =>
-      identical(_results[item.key], item);
+  Iterable<SourceSearchResult> get results =>
+      _visible.map((score) => score.candidate);
   int resultCountFor(String source) => _sourceCounts[source] ?? 0;
   Set<String> get progressingSources => _progressing;
   int get finishedCount => _finished;
@@ -408,7 +407,7 @@ class VideoSourceSearchController extends ChangeNotifier {
 
   /// Drops every result and probe of the previous search.
   void _clearSession() {
-    _results.clear();
+    _visible.clear();
     _scores.clear();
     _sourceCounts.clear();
     _errors.clear();
@@ -447,7 +446,7 @@ class VideoSourceSearchController extends ChangeNotifier {
               : _repository.search(
                   source.key,
                   keyword,
-                  skipBgmEnhancement: true,
+                  enhanceWithBgm: false,
                 ),
         );
       } catch (_) {
@@ -487,7 +486,7 @@ class VideoSourceSearchController extends ChangeNotifier {
   static Future<List<SourceSearchResult>> _loadInternal(String keyword) async =>
       [
         for (final item in await getSearch(keyword))
-          if (item['videos'] != null) SourceSearchResult.internal(item),
+          if (item['videos'] != null) SourceSearchResult.post(item),
       ];
 
   void _appendResults(String source, List<SourceSearchResult> rows) {
@@ -502,8 +501,8 @@ class VideoSourceSearchController extends ChangeNotifier {
           score.confidence < SourceMatchEngine.admissionConfidence) {
         continue;
       }
-      if (_results.length < _maxResults && count < _maxResultsPerSource) {
-        _results[key] = item;
+      if (_visible.length < _maxResults && count < _maxResultsPerSource) {
+        _visible.add(score);
         count++;
       } else if (!score.shouldProbeImmediately) {
         continue;
@@ -602,17 +601,15 @@ class VideoSourceSearchController extends ChangeNotifier {
       episodeIndex,
       preferredLine,
       targetEpisodeNumber,
-      _results.length,
+      _visible.length,
       currentSource,
     );
     if (_groupsKey != key) {
       _ranked =
           [
-            for (final item in _results.values)
-              _probeFor(item, episodeIndex, preferredLine)
-                ..score = _scores[item.key]!.scoreForCurrentSource(
-                  currentSource,
-                ),
+            for (final score in _visible)
+              _probeFor(score.candidate, episodeIndex, preferredLine)
+                ..score = score.scoreForCurrentSource(currentSource),
           ]..sort((a, b) {
             final byScore = b.score.compareTo(a.score);
             return byScore != 0 ? byScore : a.item.key.compareTo(b.item.key);
@@ -724,18 +721,14 @@ class VideoSourceSearchController extends ChangeNotifier {
     var ep = probe.episodeIndex;
     final number = targetEpisodeNumber;
     if (number != null) {
-      final numbering = EpisodeNumbering(
-        catalog.episodes.map((episode) => episode.title),
-      );
+      final numbering = EpisodeNumbering.forEpisodes(catalog.episodes);
       if (numbering.isUsable) ep = numbering.indexOfNumber(number) ?? -1;
     }
     if (ep < 0 || ep >= catalog.episodes.length) {
       throw StateError('未找到目标剧集');
     }
     final episode = catalog.episodes[ep];
-    final preferred = episode.lineAt(probe.preferredLine) != null
-        ? probe.preferredLine
-        : episode.availableLineIndexes.firstOrNull;
+    final preferred = episode.playableLine(probe.preferredLine);
     if (preferred == null) throw StateError('目标剧集无可播放线路');
     final source = catalog.source;
     final data = probe.data = catalog.copyWith(
@@ -827,7 +820,7 @@ class VideoSourceSearchController extends ChangeNotifier {
   /// The candidate's catalog, loaded once per selection and shared by probes.
   Future<PlaybackRequest> resolveVideoData(SourceSearchResult item) =>
       _catalogs.get(item.key, () async {
-        if (item.internalData case final data?) {
+        if (item.postData case final data?) {
           return PlaybackRequest.fromMap(
             data,
             source: item.source,

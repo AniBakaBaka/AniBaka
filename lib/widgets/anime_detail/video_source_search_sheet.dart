@@ -212,7 +212,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
       bool stale() =>
           ModalRoute.of(context)?.isCurrent != true ||
           _controller.isDisposed ||
-          !_controller.hasResult(origin.item);
+          !_controller.results.contains(origin.item);
       if (!mounted || stale()) return;
       final data = probe.data;
       if (!probe.isReady || data == null) {
@@ -914,7 +914,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
                               color: colors.secondary,
                               isDark: isDark,
                             ),
-                          if (item.internalData?['time'] case final String time
+                          if (item.postData?['time'] case final String time
                               when time.isNotEmpty)
                             _chipBadge(
                               label: '更新时间 ${formatDate(time)}',

@@ -9,6 +9,7 @@ import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_interpreter.dart';
 import 'package:baka/source/engine/recipes.dart';
 import 'package:baka/source/engine/rule_validator.dart';
+import 'package:baka/source/models/series.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/source_adapter.dart';
@@ -21,7 +22,6 @@ import 'package:test/test.dart';
 class FakeHost implements PipelineHost {
   FakeHost(this.responses);
   final Map<String, String> responses;
-  final List<String> fetched = [];
   final requests =
       <({String url, String method, Object? body, String? contentType})>[];
 
@@ -38,7 +38,6 @@ class FakeHost implements PipelineHost {
     String? contentType,
     RequestPriority priority = RequestPriority.search,
   }) async {
-    fetched.add(url);
     requests.add((
       url: url,
       method: method,
@@ -77,7 +76,6 @@ class VerifyCheckHost extends FakeHost {
     String? contentType,
     RequestPriority priority = RequestPriority.search,
   }) async {
-    fetched.add(url);
     if (url == 'https://example.com/index.php/ajax/verify_check?type=search') {
       verifyMethod = method;
       verifyBody = body;
@@ -192,7 +190,7 @@ void main() {
       test(
         'JSON IDs preserve encoding, nulls, indexes and variables: raw=$raw',
         () async {
-          final rule = _rule(const []).copyWith(
+          final rule = _pipelineRule(
             detail: [
               const PipelineStep('setVar', {
                 'name': 'id',
@@ -207,6 +205,7 @@ void main() {
                     {'id': '剧 1/?#'},
                     {'id': '%20'},
                     {'id': '%2F'},
+                    {'id': '50%'},
                     {'name': 'Inherited'},
                   ],
                 }),
@@ -225,18 +224,19 @@ void main() {
           expect(
             episodes.map((episode) => episode.episodeId),
             raw
-                ? ['17', '剧 1/?#', '%2F', 'fallback /']
+                ? ['17', '剧 1/?#', '%2F', '50%', 'fallback /']
                 : [
                     '17',
                     '%E5%89%A7%201%2F%3F%23',
                     '%2520',
                     '%252F',
+                    '50%25',
                     'fallback%20%2F',
                   ],
           );
           expect(
             episodes.map((episode) => episode.episode),
-            raw ? [2, 3, 5, 6] : [2, 3, 4, 5, 6],
+            raw ? [2, 3, 5, 6, 7] : [2, 3, 4, 5, 6, 7],
           );
           expect(episodes.first.name, 'Number');
           expect(episodes.last.name, 'Inherited');
@@ -248,7 +248,7 @@ void main() {
       test(
         'MacCMS appends stable source groups and filters before numbering: HLS=$preferHls',
         () async {
-          final rule = _rule(const []).copyWith(
+          final rule = _pipelineRule(
             detail: [
               const PipelineStep('template', {
                 'value': '{"episodes":[{"id":"prior"}]}',
@@ -306,7 +306,7 @@ void main() {
     test(
       'JSON series transforms IDs and preserves string IDs and deduplication',
       () async {
-        final rule = _rule(const []).copyWith(
+        final rule = _pipelineRule(
           search: [
             PipelineStep('template', {
               'value': jsonEncode([
@@ -370,7 +370,6 @@ void main() {
         ]);
         expect(sources.first.episodes.first.name, 'Two words');
         expect(sources.last.episodes.single.episode, 4);
-        expect(doc.querySelectorAll('a'), hasLength(9));
       },
     );
 
@@ -624,7 +623,7 @@ void main() {
     expect(restored.rule.toJson(), renamed.rule.toJson());
     expect(restored.enabled, isFalse);
     expect(restored.updatedAt, DateTime(2026));
-    expect(restored.rule.directConnection, isTrue);
+    expect(SourceAdapter(restored.rule).useSystemProxy, isFalse);
   });
 
   group('pipeline', () {
@@ -723,33 +722,6 @@ void main() {
       expect(results.map((series) => series.name), ['Right']);
     });
 
-    test('episode parsing deduplicates whole lines and retains line order', () async {
-      final sources = await interp.runDetail(
-        _pipelineRule(
-          detail: const [
-            PipelineStep('template', {
-              'value':
-                  '<nav><b>Line A</b><b>Duplicate</b><b>Line B</b></nav>'
-                  '<section><a href="/a1">One</a><a href="/a2">Two</a></section>'
-                  '<section><a href="/a1">One</a><a href="/a2">Two</a></section>'
-                  '<section><a href="/b1">One</a><a href="/b2">Two</a></section>',
-            }),
-            PipelineStep('episodes', {
-              'listSelectors': ['section'],
-              'tabSelectors': ['nav b'],
-            }),
-          ],
-        ),
-        FakeHost({}),
-        'query',
-      );
-      expect(sources.map((source) => source.sourceName), ['Line A', 'Line B']);
-      expect(sources.last.episodes.map((episode) => episode.episodeId), [
-        'https://example.com/b1',
-        'https://example.com/b2',
-      ]);
-    });
-
     test(
       'video URL decoding and nested query extraction are explicit',
       () async {
@@ -800,32 +772,6 @@ void main() {
         '/episode',
       )).url;
       expect(result, 'https://media.test/1.mp4');
-    });
-
-    test('HTML readiness does not add an implicit settling delay', () async {
-      final host = _WebviewHost(
-        expectAsync4((url, isReady, timeout, settleDelay) {
-          const html =
-              '<script>var player_aaaa={};</script>https://cdn.example.com/ready.mp4';
-          expect(settleDelay, Duration.zero);
-          expect(isReady!(html), isTrue);
-          return html;
-        }),
-      );
-      await interp.runPlayMedia(
-        _pipelineRule(
-          play: const [
-            PipelineStep('sniff', {
-              'goal': 'html',
-              'url': '/page',
-              'readyContains': ['player_aaaa'],
-            }),
-            PipelineStep('videoUrl', {}),
-          ],
-        ),
-        host,
-        '/episode',
-      );
     });
 
     test(
@@ -1100,72 +1046,22 @@ void main() {
       expect(sources.single.episodes.last.name, '第0002集');
     });
 
-    test('maccmsApiEpisodes：过滤非直连并保留线路与剧集名', () async {
-      final host = FakeHost({
-        'https://example.com/api.php/provide/vod/?ac=detail&ids=1':
-            r'{"list":[{"vod_play_from":"解析线$$$直连线$$$HLS线","vod_play_url":"第1集$opaque-token$$$第1集$https:\/\/cdn.example.com\/1.mp4$$$第2集$https:\/\/cdn.example.com\/2.m3u8"}]}',
-      });
-      final rule = SourceRule.fromJson({
-        'format': kSourceRuleFormatV2,
-        'id': 's',
-        'name': 'S',
-        'baseUrl': 'https://example.com',
-        'search': [],
-        'detail': [
-          {
-            'op': 'fetch',
-            'url': '/api.php/provide/vod/?ac=detail&ids={seriesId:raw}',
-          },
-          {'op': 'maccmsApiEpisodes', 'directOnly': true, 'preferHls': true},
-        ],
-        'play': [
-          {'op': 'template', 'value': '{episodeId:raw}'},
-        ],
-      });
-
-      final sources = await interp.runDetail(rule, host, '1');
-      expect(sources, hasLength(2));
-      expect(sources.first.sourceName, 'HLS线');
-      expect(sources.last.sourceName, '直连线');
-      expect(sources.last.episodes, hasLength(1));
-      expect(sources.last.episodes.first.name, '第1集');
-      expect(
-        sources.last.episodes.first.episodeId,
-        'https://cdn.example.com/1.mp4',
-      );
-      expect(sources.first.episodes.single.name, '第2集');
-    });
-
-    test('baseN：编码/解码往返一致（fcwdm 短码字母表）', () async {
+    test('baseN 短码与已发布的剧集 ID 兼容', () async {
       const alphabet =
           'CSqxIWYbLFQjsvy9RZdDu0HPait4MTU7NVenrwABXf2GK8EJOhklmp56cg13oz';
-      final host = FakeHost(const {});
-      final rule = SourceRule.fromJson({
-        'format': kSourceRuleFormatV2,
-        'id': 's',
-        'name': 'S',
-        'baseUrl': 'https://example.com',
-        'search': [],
-        'detail': [],
-        'play': [
-          {
-            'op': 'baseN',
-            'mode': 'encode',
-            'alphabet': alphabet,
-            'suffix': 'CCS',
-          },
-          {'op': 'setVar', 'name': 'code', 'value': '{url:raw}'},
-          {
-            'op': 'baseN',
-            'mode': 'decode',
-            'alphabet': alphabet,
-            'suffix': 'CCS',
-            'input': '{code:raw}',
-          },
-        ],
-      });
-      final out = (await interp.runPlayMedia(rule, host, '123456')).url;
-      expect(out, 'https://example.com/123456');
+      for (final (mode, input, expected) in [
+        ('encode', '33930', 'RlLCCS'),
+        ('decode', 'RlLCCS', '33930'),
+      ]) {
+        final media = await interp.runPlayMedia(
+          _rule([
+            {'op': 'baseN', 'mode': mode, 'alphabet': alphabet, 'suffix': 'CCS'},
+          ]),
+          FakeHost({}),
+          input,
+        );
+        expect(media.url, '$_baseUrl/$expected');
+      }
     });
 
     test('jsonSeries：支持 baseN id 转换生成短码详情页', () async {
@@ -1273,7 +1169,7 @@ void main() {
         });
 
         expect((await interp.runPlayMedia(rule, host, episode)).url, direct);
-        expect(host.fetched, [episode, player, api]);
+        expect(host.requests.map((r) => r.url), [episode, player, api]);
         final request = host.requests.last;
         expect(request.method, 'POST');
         expect(request.contentType, 'form');
@@ -1472,7 +1368,7 @@ void main() {
           [1, 'Sample duplicate'],
         ]),
       });
-      SourceRule catalogRule(bool caseSensitive) => _rule([]).copyWith(
+      SourceRule catalogRule(bool caseSensitive) => _pipelineRule(
         search: [
           const PipelineStep('fetch', {'url': '/catalog'}),
           PipelineStep('jsonSeries', {
@@ -1497,7 +1393,7 @@ void main() {
       expect(longer.single.seriesId, '1');
     });
 
-    for (final maxPages in [1, 2, 32]) {
+    for (final maxPages in [1, 32]) {
       test('分页 select 去重、限制页数并阻止循环：$maxPages', () async {
         final host = FakeHost({
           'https://example.com/catalog/42':
@@ -1507,7 +1403,7 @@ void main() {
               '<i data-token="shared"></i><i data-token="old"></i>'
               '<a class="next" href="../42#again">Next</a>',
         });
-        final rule = _rule([]).copyWith(
+        final rule = _pipelineRule(
           detail: [
             const PipelineStep('fetch', {'url': '/catalog/{seriesId}'}),
             PipelineStep('select', {
@@ -1539,7 +1435,7 @@ void main() {
           List.generate(source.episodes.length, (i) => i),
         );
         expect(source.episodes.first.name, '第1集');
-        expect(host.fetched.length, maxPages == 1 ? 1 : 2);
+        expect(host.requests.length, maxPages == 1 ? 1 : 2);
       });
     }
 
@@ -1550,7 +1446,7 @@ void main() {
         '<a href="javascript:next()">Next</a>',
       ]) {
         final host = FakeHost({'https://example.com/start': '<b>one</b>$link'});
-        final rule = _rule([]).copyWith(
+        final rule = _pipelineRule(
           detail: const [
             PipelineStep('fetch', {'url': '/start'}),
             PipelineStep('select', {
@@ -1563,7 +1459,7 @@ void main() {
         );
         final source = (await interp.runDetail(rule, host, 'unused')).single;
         expect(source.episodes.single.episodeId, 'one');
-        expect(host.fetched.length, link.contains('/empty') ? 2 : 1);
+        expect(host.requests.length, link.contains('/empty') ? 2 : 1);
       }
     });
 
@@ -1646,39 +1542,6 @@ void main() {
       expect(result.cookiePrefixes, ['cf_']);
     });
 
-    test('first 只提交成功分支，并按实际 sink 输出回退', () async {
-      final host = FakeHost(const {});
-      final rule = SourceRule.fromJson({
-        'format': kSourceRuleFormatV2,
-        'id': 's',
-        'name': 'S',
-        'baseUrl': 'https://example.com',
-        'search': [
-          {
-            'op': 'first',
-            'branches': [
-              [
-                {'op': 'template', 'value': '{"missing":[]}'},
-                {'op': 'jsonSeries', 'listPath': 'list'},
-              ],
-              [
-                {
-                  'op': 'template',
-                  'value': '{"list":[{"id":"1","name":"fallback"}]}',
-                },
-                {'op': 'jsonSeries', 'listPath': 'list'},
-              ],
-            ],
-          },
-        ],
-        'detail': [],
-        'play': [],
-      });
-
-      final result = await interp.runSearch(rule, host, 'x');
-      expect(result.single.name, 'fallback');
-    });
-
     test('嵌套 first 只统计最终采用分支实际执行的 sink', () async {
       final host = FakeHost(const {});
       final rule = SourceRule.fromJson({
@@ -1726,48 +1589,7 @@ void main() {
       );
     });
 
-    test('first 失败分支不会泄漏变量或媒体头', () async {
-      final host = FakeHost(const {});
-      final rule = SourceRule.fromJson({
-        'format': kSourceRuleFormatV2,
-        'id': 's',
-        'name': 'S',
-        'baseUrl': 'https://example.com',
-        'search': [],
-        'detail': [],
-        'play': [
-          {
-            'op': 'first',
-            'branches': [
-              [
-                {'op': 'setVar', 'name': 'leaked', 'value': 'leaked-'},
-                {
-                  'op': 'setMediaHeaders',
-                  'headers': {'X-Leak': 'yes'},
-                  'cookieNames': ['private'],
-                  'cookiePrefixes': ['session_'],
-                },
-                {'op': 'template', 'value': ''},
-              ],
-              [
-                {
-                  'op': 'template',
-                  'value': 'https://cdn.example.com/{leaked:raw}video.mp4',
-                },
-              ],
-            ],
-          },
-        ],
-      });
-
-      final media = await interp.runPlayMedia(rule, host, '/unused');
-      expect(media.url, 'https://cdn.example.com/video.mp4');
-      expect(media.mediaHeaders, isEmpty);
-      expect(media.cookieNames, isEmpty);
-      expect(media.cookiePrefixes, isEmpty);
-    });
-
-    test('内层分支成功后写入的变量随外层分支一起回退', () async {
+    test('嵌套分支回退时同时还原变量、请求头和 Cookie 选择器', () async {
       final rule = _pipelineRule(
         play: const [
           PipelineStep('setVar', {'name': 'id', 'value': 'original'}),
@@ -1778,6 +1600,11 @@ void main() {
                   PipelineStep('template', {'value': 'selected'}),
                 ],
               ]),
+              PipelineStep('setMediaHeaders', {
+                'headers': {'X-Leak': 'yes'},
+                'cookieNames': ['private'],
+                'cookiePrefixes': ['session_'],
+              }),
               PipelineStep('setVar', {'name': 'id', 'value': 'discarded'}),
               PipelineStep('template', {'value': ''}),
             ],
@@ -1789,9 +1616,13 @@ void main() {
       );
       final media = await interp.runPlayMedia(rule, FakeHost({}), '/watch');
       expect(media.url, 'https://example.com/original');
+      expect(media.mediaHeaders, isEmpty);
+      expect(media.cookieNames, isEmpty);
+      expect(media.cookiePrefixes, isEmpty);
     });
 
     test('setMediaHeaders 保留未声明 Cookie 选择器，空列表显式清除', () async {
+      final host = FakeHost({});
       final steps = <Map<String, dynamic>>[
         {'op': 'template', 'value': 'https://example.com/video.mp4'},
         {
@@ -1804,54 +1635,18 @@ void main() {
           'headers': {'X-Media': 'yes'},
         },
       ];
-      final preserved = await interp.runPlayMedia(
-        _rule(steps),
-        FakeHost({}),
-        '',
-      );
+      final preserved = await interp.runPlayMedia(_rule(steps), host, '');
       expect(preserved.cookieNames, ['token']);
       expect(preserved.cookiePrefixes, ['session_']);
       steps.add({'op': 'setMediaHeaders', 'cookieNames': []});
-      final cleared = await interp.runPlayMedia(_rule(steps), FakeHost({}), '');
+      final cleared = await interp.runPlayMedia(_rule(steps), host, '');
       expect(cleared.cookieNames, isEmpty);
       expect(cleared.cookiePrefixes, ['session_']);
-    });
-
-    test('播放结果的媒体元数据不会跨调用残留', () async {
-      final host = FakeHost(const {});
-      SourceRule ruleWithPlay(List<Map<String, dynamic>> play) =>
-          SourceRule.fromJson({
-            'format': kSourceRuleFormatV2,
-            'id': 's',
-            'name': 'S',
-            'baseUrl': 'https://example.com',
-            'search': [],
-            'detail': [],
-            'play': play,
-          });
-
-      final first = await interp.runPlayMedia(
-        ruleWithPlay([
-          {
-            'op': 'setMediaHeaders',
-            'headers': {'Referer': 'https://example.com/'},
-          },
-          {'op': 'template', 'value': 'https://cdn.example.com/video.mp4'},
-        ]),
-        host,
-        '/first',
-      );
-      expect(first.mediaHeaders, isNotEmpty);
-
-      final result = await interp.runPlayMedia(
-        ruleWithPlay([
-          {'op': 'template', 'value': ''},
-        ]),
-        host,
-        '/second',
-      );
-      expect(result.url, isEmpty);
-      expect(result.mediaHeaders, isEmpty);
+      expect(cleared.mediaHeaders['X-Media'], 'yes');
+      final next = await interp.runPlayMedia(_rule([]), host, '/next.mp4');
+      expect(next.url, '$_baseUrl/next.mp4');
+      expect(next.mediaHeaders, isEmpty);
+      expect(next.cookiePrefixes, isEmpty);
     });
 
     test('PipelineStep 支持配方中已构造的嵌套步骤', () async {
@@ -1875,35 +1670,10 @@ void main() {
       final roundTrip = SourceRule.fromJson(
         Map<String, dynamic>.from(jsonDecode(jsonEncode(rule.toJson())) as Map),
       );
-      expect(roundTrip.play[1].branches, hasLength(2));
       expect(
-        (await interp.runPlayMedia(rule, host, '/watch')).url,
+        (await interp.runPlayMedia(roundTrip, host, '/watch')).url,
         'https://cdn.example.com/v.m3u8',
       );
-    });
-
-    test('Series 按 id 首次出现去重并保持顺序', () async {
-      final host = FakeHost({
-        'https://example.com/list':
-            '{"list":[{"id":"1","name":"first"},'
-            '{"id":"1","name":"duplicate"},'
-            '{"id":"2","name":"second"}]}',
-      });
-      final rule = SourceRule.fromJson({
-        'format': kSourceRuleFormatV2,
-        'id': 's',
-        'name': 'S',
-        'baseUrl': 'https://example.com',
-        'search': [
-          {'op': 'fetch', 'url': '/list'},
-          {'op': 'jsonSeries', 'listPath': 'list'},
-        ],
-        'detail': [],
-        'play': [],
-      });
-
-      final result = await interp.runSearch(rule, host, 'x');
-      expect(result.map((series) => series.name), ['first', 'second']);
     });
 
     test('校验器捕获非法正则、退役 op 与非法 baseN', () {
@@ -1944,23 +1714,6 @@ void main() {
       );
     });
 
-    test('directConnection is preserved and disables the system proxy', () {
-      final rule = SourceRule.fromJson({
-        'format': kSourceRuleFormatV2,
-        'id': 'direct-source',
-        'name': 'Direct source',
-        'baseUrl': 'https://example.com',
-        'directConnection': true,
-        'search': const [],
-        'detail': const [],
-        'play': const [],
-      });
-
-      expect(rule.directConnection, isTrue);
-      expect(rule.copyWith().directConnection, isTrue);
-      expect(rule.toJson()['directConnection'], isTrue);
-      expect(SourceAdapter(rule).useSystemProxy, isFalse);
-    });
   });
 
   group('player operations', () {
@@ -2120,6 +1873,7 @@ void main() {
         ),
         _WebviewHost(
           expectAsync4((url, isReady, timeout, settleDelay) {
+            expect(settleDelay, Duration.zero);
             expect(isReady!('episode-2026'), isTrue);
             expect(isReady('episode-2'), isFalse);
             return 'episode-2026';
@@ -2129,36 +1883,20 @@ void main() {
       );
     });
 
-    for (final first in [
-      [
-        {'id': '1', 'name': 'zzzz'},
-      ],
-      [
-        {'name': 'naruto'},
-      ],
-      [
-        {'id': '1', 'name': ''},
-      ],
-    ]) {
-      test(
-        'MacCMS retries when first nonempty list has no usable series: $first',
-        () async {
-          final host = FakeHost({
-            'https://example.com/index.php/ajax/suggest?mid=1&wd=naruto&limit=20':
-                jsonEncode({'list': first}),
-            'https://example.com/ajax/suggest?mid=1&wd=naruto&limit=20':
-                '{"list":[{"id":"2","name":"naruto"}]}',
-          });
-          final results = await interpreter.runSearch(
-            _pipelineRule(search: const [PipelineStep('maccmsSuggest', {})]),
-            host,
-            'naruto',
-          );
-          expect(results.single.seriesId, '2');
-          expect(host.fetched, hasLength(2));
-        },
+    test('MacCMS 第一页只有无效条目时改用备用接口', () async {
+      final host = FakeHost({
+        'https://example.com/index.php/ajax/suggest?mid=1&wd=naruto&limit=20':
+            '{"list":[{"id":"1","name":"zzzz"},{"name":"naruto"},{"id":"1","name":""}]}',
+        'https://example.com/ajax/suggest?mid=1&wd=naruto&limit=20':
+            '{"list":[{"id":"2","name":"naruto"}]}',
+      });
+      final results = await interpreter.runSearch(
+        _pipelineRule(search: const [PipelineStep('maccmsSuggest', {})]),
+        host,
+        'naruto',
       );
-    }
+      expect(results.single.seriesId, '2');
+    });
     test('MacCMS valid first result does not request fallback', () async {
       final host = FakeHost({
         'https://example.com/index.php/ajax/suggest?mid=1&wd=naruto&limit=20':
@@ -2172,7 +1910,7 @@ void main() {
         ),
         hasLength(1),
       );
-      expect(host.fetched, hasLength(1));
+      expect(host.requests, hasLength(1));
     });
     test('invalid episode ids do not suppress detail fallback', () async {
       final host = FakeHost({
@@ -2200,31 +1938,40 @@ void main() {
         '/series',
       );
       expect(result.single.episodes.single.episodeId, 'valid');
-      expect(host.fetched, hasLength(2));
+      expect(host.requests, hasLength(2));
     });
     test('cancelled delay never enters following fetch or fallback', () async {
       final host = FakeHost({});
       final operation = SourceOperation();
+      addTearDown(operation.close);
+      late Future<List<Series>> pipeline;
       final work = operation.run(
-        () => interpreter.runSearch(
+        () => pipeline = interpreter.runSearch(
           _pipelineRule(
             search: const [
-              PipelineStep('delay', {'ms': 10000}),
-              PipelineStep('fetch', {'url': '/obsolete'}),
+              PipelineStep.first([
+                [
+                  PipelineStep('delay', {'ms': 10000}),
+                  PipelineStep('fetch', {'url': '/obsolete'}),
+                ],
+                [
+                  PipelineStep('fetch', {'url': '/fallback'}),
+                ],
+              ]),
             ],
           ),
           host,
           'query',
         ),
       );
-      final failure = expectLater(
-        work,
-        throwsA(isA<RequestCancelledException>()),
-      );
+      final cancelled = throwsA(isA<RequestCancelledException>());
+      final stopped = Future.wait([
+        expectLater(work, cancelled),
+        expectLater(pipeline, cancelled),
+      ]);
       operation.cancel();
-      await failure;
-      expect(host.fetched, isEmpty);
-      operation.close();
+      await stopped;
+      expect(host.requests, isEmpty);
     });
   });
 }

@@ -1,5 +1,6 @@
-import 'package:baka/source/models/source_search_result.dart';
+import 'dart:math' as math;
 
+import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/utils/title_matcher.dart';
 
 /// 一次匹配会话的查询上下文。
@@ -9,27 +10,25 @@ class SourceMatchContext {
     this.manualAliases = const <String>[],
     this.automaticAliases = const <String>[],
     this.bgmEpisodeCount,
-    int? querySeason,
-  }) : _explicitSeason = querySeason;
+  });
 
   final String primaryTitle;
   final List<String> manualAliases;
   final List<String> automaticAliases;
   final int? bgmEpisodeCount;
-  final int? _explicitSeason;
 
-  Iterable<String> get titles sync* {
+  Iterable<String> get _titles sync* {
     yield primaryTitle;
     yield* manualAliases;
     yield* automaticAliases;
   }
 
-  late final List<TitleFingerprint> queryFingerprints = _uniqueFingerprints();
+  late final List<TitleFingerprint> _queryFingerprints = _uniqueFingerprints();
 
   List<TitleFingerprint> _uniqueFingerprints() {
     final seen = <String>{};
     final result = <TitleFingerprint>[];
-    for (final title in titles) {
+    for (final title in _titles) {
       final fingerprint = TitleFingerprint(title);
       if (!fingerprint.isEmpty && seen.add(fingerprint.normalized)) {
         result.add(fingerprint);
@@ -38,65 +37,38 @@ class SourceMatchContext {
     return result;
   }
 
-  late final int? querySeason = _explicitSeason ?? _seasonFromTitles();
-
-  int? _seasonFromTitles() {
-    for (final title in titles) {
-      final season = extractSeason(title);
-      if (season != null) return season;
-    }
-    return null;
-  }
+  late final int? _querySeason = _titles
+      .map(extractSeason)
+      .nonNulls
+      .firstOrNull;
 }
 
 class SourceMatchScore {
   SourceMatchScore._(
-    this._baseConfidence, {
-    required this.candidate,
-    required this.titleSimilarity,
-    required this.seasonConflict,
-    required this.severeEpisodeConflict,
-  }) : confidence = _cap(
-         _baseConfidence,
-         seasonConflict,
-         severeEpisodeConflict,
-       );
+    this.candidate,
+    this.titleSimilarity,
+    this._baseConfidence,
+    this._limit,
+  ) : confidence = _baseConfidence.clamp(0.0, _limit);
 
   final SourceSearchResult candidate;
 
   /// 综合置信度 ∈ [0,1]，排序与阈值判断的唯一依据。
   final double confidence;
   final double titleSimilarity;
-  final bool seasonConflict;
-  final bool severeEpisodeConflict;
-  // Before the conflict caps, so the switching UI can add its current-source
-  // bonus without redoing title/episode work or changing cap ordering.
   final double _baseConfidence;
+  final double _limit;
 
-  int scoreForCurrentSource(String? currentSource) =>
-      (_cap(
-                _baseConfidence +
-                    (candidate.source == currentSource ? 0.02 : 0),
-                seasonConflict,
-                severeEpisodeConflict,
-              ) *
-              100)
-          .round();
-
-  static double _cap(double value, bool season, bool episode) {
-    if (season) value = value.clamp(0.0, 0.28);
-    if (episode) value = value.clamp(0.0, 0.32);
-    return value.clamp(0.0, 1.0);
+  int scoreForCurrentSource(String? currentSource) {
+    final adjusted = candidate.source == currentSource
+        ? (_baseConfidence + 0.02).clamp(0.0, _limit)
+        : confidence;
+    return (adjusted * 100).round();
   }
-
-  /// 供 UI 展示的整数分。
-  int get score => (confidence * 100).round();
 
   /// 结果刚到时立刻发起「目录 + 媒体」探针。
   bool get shouldProbeImmediately =>
-      confidence >= SourceMatchEngine.immediateProbeConfidence &&
-      !seasonConflict &&
-      !severeEpisodeConflict;
+      confidence >= SourceMatchEngine.immediateProbeConfidence;
 }
 
 /// 候选源排序：标题相似度为主，季度/集数/类型做有界修正。
@@ -117,10 +89,7 @@ class SourceMatchEngine {
   /// 自动匹配探针并发（同时按「手动点选」路径处理的候选数）。
   static const int raceConcurrency = 6;
 
-  /// 单个源搜索上限，避免无响应源拖住整轮匹配。
-  static const Duration sourceSearchBudget = Duration(seconds: 8);
-
-  /// 自动匹配与聚合搜索共用的源搜索并发上限。
+  /// 自动匹配时并行查询的视频源数量。
   static const int autoSearchConcurrency = 10;
 
   /// 排序比较器：置信度降序，相同时按标题相似度降序。
@@ -137,31 +106,22 @@ class SourceMatchEngine {
   ) {
     final fingerprint = TitleFingerprint(candidate.title);
     var similarity = 0.0;
-    for (final query in context.queryFingerprints) {
+    for (final query in context._queryFingerprints) {
       final v = fingerprint.similarityTo(query);
       if (v > similarity) similarity = v;
       if (similarity >= 1) break;
     }
+    if (similarity == 0) return SourceMatchScore._(candidate, 0, 0, 0);
 
-    final qSeason = context.querySeason;
+    final qSeason = context._querySeason;
     final cSeason = qSeason == null ? null : extractSeason(candidate.title);
     final seasonConflict =
         qSeason != null && cSeason != null && qSeason != cSeason;
 
-    final expected = context.bgmEpisodeCount;
-    final hasEpisodeCount = expected != null && expected > 0;
-    final actual = hasEpisodeCount ? candidate.episodeCount : null;
-    final severeEpisodeConflict = _severeEpisodeConflict(
-      expected: expected,
-      actual: actual,
-    );
-
     // 标题主导；精确命中额外加权，低相似度强惩罚。
     var confidence = similarity * 0.88;
-    if (similarity >= 0.98) {
+    if (similarity == 1) {
       confidence += 0.08;
-    } else if (similarity >= 0.90) {
-      confidence += 0.04;
     } else if (similarity < 0.40) {
       confidence *= 0.45;
     }
@@ -173,46 +133,32 @@ class SourceMatchEngine {
       confidence += 0.02;
     }
 
-    if (expected != null && expected > 0 && actual != null && actual > 0) {
-      final diff = (actual - expected).abs();
-      if (diff == 0) {
-        confidence += 0.06;
-      } else if (diff == 1) {
-        confidence += 0.03;
-      } else if (actual > expected + _tol(expected, 0.35, 3)) {
-        confidence -= 0.06;
+    final expected = context.bgmEpisodeCount;
+    var limit = seasonConflict ? 0.28 : 1.0;
+    if (expected != null && expected > 0) {
+      final actual = candidate.episodeCount;
+      if (actual != null) {
+        final extra = actual - expected;
+        if (extra == 0) {
+          confidence += 0.06;
+        } else if (extra.abs() == 1) {
+          confidence += 0.03;
+        } else if (extra > math.max(3, (expected * 0.35).ceil())) {
+          confidence -= 0.06;
+          if (extra > math.max(3, (expected / 2).ceil())) {
+            limit = math.min(limit, 0.32);
+          }
+        }
+      }
+      if (_movieRe.hasMatch(candidate.title)) {
+        if (expected >= 6 && (actual ?? 1) <= 2) {
+          confidence -= 0.08;
+        } else if (expected <= 2) {
+          confidence += 0.04;
+        }
       }
     }
 
-    // 剧场版 vs 长篇 TV
-    if (hasEpisodeCount && _movieRe.hasMatch(candidate.title)) {
-      final eps = expected;
-      if (eps >= 6 && (actual ?? 1) <= 2) {
-        confidence -= 0.08;
-      } else if (eps > 0 && eps <= 2) {
-        confidence += 0.04;
-      }
-    }
-
-    return SourceMatchScore._(
-      confidence,
-      candidate: candidate,
-      titleSimilarity: similarity,
-      seasonConflict: seasonConflict,
-      severeEpisodeConflict: severeEpisodeConflict,
-    );
-  }
-
-  bool _severeEpisodeConflict({required int? expected, required int? actual}) {
-    if (expected == null || expected <= 0 || actual == null || actual <= 0) {
-      return false;
-    }
-    if (actual > expected + _tol(expected, 0.5, 3)) return true;
-    return false;
-  }
-
-  int _tol(int expected, double ratio, int min) {
-    final scaled = (expected * ratio).ceil();
-    return scaled > min ? scaled : min;
+    return SourceMatchScore._(candidate, similarity, confidence, limit);
   }
 }

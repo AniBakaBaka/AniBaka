@@ -1,15 +1,17 @@
-import 'package:baka/core/app_logger.dart';
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:baka/api/playback.dart';
+import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/source/source_codec.dart';
-import 'package:baka/source/engine/rule_validator.dart';
 import 'package:baka/source/models/source_search_result.dart';
+import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
@@ -17,9 +19,7 @@ import 'package:baka/source/store/bundled_rule_store.dart';
 
 /// 适配器的创建、缓存与搜索/播放调用入口。
 ///
-/// 只读的源配置查询请直连 [sourceCatalog]；本服务保留会牵动
-/// 适配器缓存失效的变更操作（增删改源、导入、重置）。
-/// 所有调用方共享一个适配器 LRU，避免重复缓存 Cookie、DOM 和请求连接。
+/// [sourceCatalog] 保存规则。使用同一规则的调用方共享适配器与 HTTP 会话。
 late SourceAdapterService sourceRepository;
 late SourceCatalog sourceCatalog;
 
@@ -33,7 +33,7 @@ class SourceAdapterService {
   final SourceCatalog _catalog;
 
   /// LinkedHashMap insertion order = LRU (re-insert on hit).
-  final LinkedHashMap<String, ({SourceAdapter adapter, DateTime? revision})>
+  final LinkedHashMap<String, ({SourceAdapter adapter, SourceRule rule})>
   _adapterCache = LinkedHashMap();
 
   final Map<Object, SourceAdapter> _playbackOwners = {};
@@ -84,15 +84,7 @@ class SourceAdapterService {
     }
   }
 
-  Future<void>? _initialization;
-  Future<void> init() => _initialization ??=
-      Future.wait<void>([
-        BundledRuleStore.load(),
-        _catalog.init(),
-      ]).then((_) {}).catchError((Object error, StackTrace stack) {
-        _initialization = null;
-        Error.throwWithStackTrace(error, stack);
-      });
+  Future<void> init() => _catalog.init();
 
   void dispose() {
     if (_disposed) return;
@@ -114,23 +106,14 @@ class SourceAdapterService {
   Future<List<SourceSearchResult>> search(
     String sourceKey,
     String query, {
-    String fallbackDescription = '',
-    bool skipBgmEnhancement = false,
+    bool enhanceWithBgm = true,
   }) async {
     final adapter = _requireAdapter(sourceKey);
     final displayName = _displayName(sourceKey);
-    final results = await adapter.search(
-      query,
-      enhanceWithBgm: !skipBgmEnhancement,
-    );
+    final results = await adapter.search(query, enhanceWithBgm: enhanceWithBgm);
     return [
       for (final series in results)
-        SourceSearchResult(
-          series,
-          source: sourceKey,
-          displayName: displayName,
-          fallbackDescription: fallbackDescription,
-        ),
+        SourceSearchResult(series, source: sourceKey, displayName: displayName),
     ];
   }
 
@@ -146,11 +129,6 @@ class SourceAdapterService {
     SourceOperation.check();
     if (catalog.isEmpty) return null;
 
-    final custom = AdapterRegistry.isCustomSource(sourceKey)
-        ? _catalog.customSourceById(
-            sourceKey.substring(AdapterRegistry.customSourcePrefix.length),
-          )
-        : null;
     final displayName = item.displayName;
     final cover = item.cover;
     return PlaybackRequest(
@@ -172,9 +150,11 @@ class SourceAdapterService {
         'sourceDisplayName': displayName,
         'sort': '番剧',
         'tag': displayName,
-        'content': custom == null || custom.description.isEmpty
-            ? '来源: $displayName'
-            : custom.description,
+        'content':
+            AdapterRegistry.isCustomSource(sourceKey) &&
+                adapter.rule.description.isNotEmpty
+            ? adapter.rule.description
+            : '来源: $displayName',
         if (cover.isNotEmpty) 'image': cover,
         'bgmId': ?item.series?.bgmId,
         'score': ?item.series?.score,
@@ -188,35 +168,50 @@ class SourceAdapterService {
     return adapterFor(sourceKey) ?? (throw StateError('视频源不可用: $sourceKey'));
   }
 
+  /// 播放、投屏、缓存共用线路选择与预解析结果。调用方决定请求的生命周期。
+  Future<String?> resolveEpisodeUrl(PlaybackRequest request, int index) async {
+    SourceOperation.check();
+    final episodes = request.episodes;
+    if (index < 0 || index >= episodes.length) return null;
+    final episode = episodes[index];
+    final line = episode.playableLine(request.lineIndex ?? 1);
+    if (line == null) return null;
+    final token = episode.lineAt(line)!;
+    if (request.source == '_local') return token;
+    final cached = request.prefetchedMediaFor(index, line, token);
+    if (cached != null) return cached.url;
+    if (AdapterRegistry.isAdapterSource(request.source)) {
+      final media = await _requireAdapter(
+        request.source,
+      ).resolveLineMedia(token);
+      return media.url.isEmpty ? null : media.url;
+    }
+    final abort = Completer<void>();
+    final detach = SourceOperation.current?.token.onCancel(abort.complete);
+    try {
+      return await getPlayUrl(token, abortTrigger: abort.future);
+    } finally {
+      detach?.call();
+    }
+  }
+
   /// 按 source key 取（或创建）缓存中的适配器实例。
   ///
   /// 与 [buildPlaybackRequest] 共用同一 LRU 缓存，保证搜索/探针阶段的 Cookie
   /// 与后续 `resolvePlaybackMedia` 一致。
   SourceAdapter? adapterFor(String sourceKey) {
     if (_disposed) throw StateError('SourceAdapterService is disposed');
-    if (sourceKey.isEmpty || sourceKey == 'internal') return null;
-    final custom = AdapterRegistry.isCustomSource(sourceKey);
-    final config = custom
-        ? _catalog.customSourceById(
-            sourceKey.substring(AdapterRegistry.customSourcePrefix.length),
-          )
-        : _catalog.builtinOverrideById(sourceKey);
+    final rule = _catalog.sourceForKey(sourceKey)?.rule;
     final cached = _adapterCache.remove(sourceKey);
-    if (custom && config == null) {
-      if (cached != null) _retire(cached.adapter);
-      return null;
-    }
-    if (cached != null && cached.revision == config?.updatedAt) {
+    if (cached != null && identical(cached.rule, rule)) {
       _adapterCache[sourceKey] = cached;
       return cached.adapter;
     }
     if (cached != null) _retire(cached.adapter);
-    final adapter = config == null
-        ? AdapterRegistry.createAdapter(sourceKey)
-        : SourceAdapter(config.rule);
-    if (adapter == null) return null;
+    if (rule == null) return null;
+    final adapter = SourceAdapter(rule);
     adapter.onIdle = _trimAdapters;
-    _adapterCache[sourceKey] = (adapter: adapter, revision: config?.updatedAt);
+    _adapterCache[sourceKey] = (adapter: adapter, rule: rule);
     _trimAdapters(keep: adapter);
     return adapter;
   }
@@ -230,14 +225,7 @@ class SourceAdapterService {
 
   void _pruneAdapters() {
     _adapterCache.removeWhere((key, entry) {
-      final revision = AdapterRegistry.isCustomSource(key)
-          ? _catalog
-                .customSourceById(
-                  key.substring(AdapterRegistry.customSourcePrefix.length),
-                )
-                ?.updatedAt
-          : _catalog.builtinOverrideById(key)?.updatedAt;
-      if (revision == entry.revision) return false;
+      if (identical(entry.rule, _catalog.sourceForKey(key)?.rule)) return false;
       _retire(entry.adapter);
       return true;
     });
@@ -311,26 +299,27 @@ class SourceCatalog extends ChangeNotifier {
 
   bool isBuiltinEnabled(String key) => !_disabledKeys.contains(key);
 
-  Future<void> toggleBuiltinSource(String key) =>
-      setBuiltinEnabled(key, !isBuiltinEnabled(key));
-
-  Future<void> setBuiltinEnabled(String key, bool enabled) async {
-    final changed = enabled
-        ? _disabledKeys.remove(key)
-        : _disabledKeys.add(key);
-    if (!changed) return;
-    _rebuildBuiltinViews();
-    await preferences.setStringList(
-      _disabledKeysKey,
-      _disabledKeys.toList(growable: false),
-    );
+  Future<void> setSourceEnabled(String id, bool enabled) async {
+    if (AdapterRegistry.isBuiltinSource(id)) {
+      if (enabled == isBuiltinEnabled(id)) return;
+      await _writeBuiltinEnabled(id, enabled);
+      notifyListeners();
+    } else {
+      final index = _customIndexById[id];
+      if (index == null || _customSources[index].enabled == enabled) return;
+      _customSources[index] = _customSources[index].copyWith(enabled: enabled);
+      await _commit();
+    }
   }
 
-  Future<void> enableAllBuiltins() async {
-    if (_disabledKeys.isEmpty) return;
-    _disabledKeys.clear();
+  Future<bool> _writeBuiltinEnabled(String id, bool enabled) {
+    if (enabled) {
+      _disabledKeys.remove(id);
+    } else {
+      _disabledKeys.add(id);
+    }
     _rebuildBuiltinViews();
-    await preferences.setStringList(_disabledKeysKey, const <String>[]);
+    return preferences.setStringList(_disabledKeysKey, _disabledKeys.toList());
   }
 
   Future<void> reorderBuiltinSource(int oldIndex, int newIndex) async {
@@ -342,15 +331,13 @@ class SourceCatalog extends ChangeNotifier {
       _orderKeysKey,
       next.map((item) => item.key).toList(growable: false),
     );
+    notifyListeners();
   }
 
   void _rebuildBuiltinViews() {
-    final enabled = <AdapterDescriptor>[];
-    for (final source in _allSources) {
-      if (_disabledKeys.contains(source.key)) continue;
-      enabled.add(source);
-    }
-    _enabledBuiltin = List<AdapterDescriptor>.unmodifiable(enabled);
+    _enabledBuiltin = _disabledKeys.isEmpty
+        ? _allSources
+        : List.unmodifiable(_allSources.where((s) => isBuiltinEnabled(s.key)));
   }
 
   Future<void> init() => _initialization ??= _loadSources().catchError((
@@ -425,16 +412,24 @@ class SourceCatalog extends ChangeNotifier {
         BundledRuleStore.versionFor(source.id) > revision;
   }
 
-  Future<void> _commit({bool custom = true, bool overrides = false}) async {
+  Future<void> _commit({
+    bool custom = true,
+    bool overrides = false,
+    Iterable<Future<void>> writes = const [],
+  }) async {
     if (custom) _rebuildCustomIndex();
-    await AppStorage.customSourcesBox.putAll({
-      if (custom)
-        _customSourcesKey: [for (final s in _customSources) s.toJson()],
-      if (overrides)
-        _builtinOverridesKey: [
-          for (final s in _builtinOverrides.values) s.toJson(),
-        ],
-    });
+    await Future.wait<void>([
+      ...writes,
+      if (custom || overrides)
+        AppStorage.customSourcesBox.putAll({
+          if (custom)
+            _customSourcesKey: [for (final s in _customSources) s.toJson()],
+          if (overrides)
+            _builtinOverridesKey: [
+              for (final s in _builtinOverrides.values) s.toJson(),
+            ],
+        }),
+    ]);
     notifyListeners();
   }
 
@@ -459,6 +454,13 @@ class SourceCatalog extends ChangeNotifier {
     final index = _customIndexById[id];
     return index == null ? null : _customSources[index];
   }
+
+  CustomSourceConfig? sourceForKey(String key) =>
+      AdapterRegistry.isCustomSource(key)
+      ? customSourceById(
+          key.substring(AdapterRegistry.customSourcePrefix.length),
+        )
+      : builtinSourceById(key);
 
   CustomSourceConfig? customSourceByName(String name) {
     final index = _customIndexByName[name];
@@ -487,43 +489,53 @@ class SourceCatalog extends ChangeNotifier {
     return _bundledConfigCache[key] = CustomSourceConfig.fromRule(rule);
   }
 
-  Future<bool> updateBuiltinSource(
-    String key,
+  Future<bool> saveSource(
     CustomSourceConfig source, {
+    required bool replace,
     int? revision,
   }) async {
-    if (!AdapterRegistry.isBuiltinSource(key) || source.id != key) return false;
-    final validation = RuleValidator.validate(source.rule);
-    if (!validation.isValid) return false;
-    if (revision == null) {
-      await preferences.remove(installedVersionKey(key));
+    final id = source.id;
+    final builtin = AdapterRegistry.isBuiltinSource(id);
+    final index = _customIndexById[id];
+    if (replace != (builtin || index != null)) return false;
+    source.validate();
+    final existing = builtin ? builtinSourceById(id) : customSourceById(id);
+    final enabled = builtin ? isBuiltinEnabled(id) : existing?.enabled;
+    final next = source.copyWith(
+      enabled: revision == null ? source.enabled : enabled,
+      createdAt: existing?.createdAt,
+      updatedAt: DateTime.now(),
+    );
+    if (builtin) {
+      _builtinOverrides[id] = next;
+    } else if (index == null) {
+      _customSources.add(next);
     } else {
-      await preferences.setInt(installedVersionKey(key), revision);
+      _customSources[index] = next;
     }
-    _builtinOverrides[key] = source.copyWith(updatedAt: DateTime.now());
-    await _commit(custom: false, overrides: true);
+    final key = installedVersionKey(id);
+    await _commit(
+      custom: !builtin,
+      overrides: builtin,
+      writes: [
+        if (builtin && next.enabled != enabled)
+          _writeBuiltinEnabled(id, next.enabled),
+        if (revision != preferences.getInt(key))
+          revision == null
+              ? preferences.remove(key)
+              : preferences.setInt(key, revision),
+      ],
+    );
     return true;
   }
 
   Future<bool> resetBuiltinSource(String key) async {
     if (_builtinOverrides.remove(key) == null) return false;
-    await preferences.remove(installedVersionKey(key));
-    await _commit(custom: false, overrides: true);
-    return true;
-  }
-
-  Future<bool> addCustomSource(CustomSourceConfig source) async {
-    if (_customIndexById.containsKey(source.id)) return false;
-    _customSources.add(source);
-    await _commit();
-    return true;
-  }
-
-  Future<bool> updateCustomSource(CustomSourceConfig source) async {
-    final index = _customIndexById[source.id];
-    if (index == null) return false;
-    _customSources[index] = source.copyWith(updatedAt: DateTime.now());
-    await _commit();
+    await _commit(
+      custom: false,
+      overrides: true,
+      writes: [preferences.remove(installedVersionKey(key))],
+    );
     return true;
   }
 
@@ -531,8 +543,7 @@ class SourceCatalog extends ChangeNotifier {
     final index = _customIndexById[id];
     if (index == null) return false;
     _customSources.removeAt(index);
-    await preferences.remove(installedVersionKey(id));
-    await _commit();
+    await _commit(writes: [preferences.remove(installedVersionKey(id))]);
     return true;
   }
 
@@ -542,18 +553,27 @@ class SourceCatalog extends ChangeNotifier {
     return true;
   }
 
-  Future<int> setAllCustomSourcesEnabled(bool enabled) async {
-    final now = DateTime.now();
-    var updatedCount = 0;
+  Future<void> enableAllSources() async {
+    final builtin = _disabledKeys.isNotEmpty;
+    if (builtin) {
+      _disabledKeys.clear();
+      _rebuildBuiltinViews();
+    }
+    var custom = false;
     for (var i = 0; i < _customSources.length; i++) {
       final source = _customSources[i];
-      if (source.enabled == enabled) continue;
-      _customSources[i] = source.copyWith(enabled: enabled, updatedAt: now);
-      updatedCount++;
+      if (source.enabled) continue;
+      _customSources[i] = source.copyWith(enabled: true);
+      custom = true;
     }
-    if (updatedCount == 0) return 0;
-    await _commit();
-    return updatedCount;
+    if (builtin || custom) {
+      await _commit(
+        custom: custom,
+        writes: [
+          if (builtin) preferences.setStringList(_disabledKeysKey, const []),
+        ],
+      );
+    }
   }
 
   Future<int> importCustomSource(String input) async {
@@ -565,30 +585,43 @@ class SourceCatalog extends ChangeNotifier {
         _ => const <Map>[],
       };
       final now = DateTime.now();
+      final revisions = <String>{};
+      var custom = false;
+      var overrides = false;
       var count = 0;
       for (final item in items) {
         try {
-          final source = _sourceFromJson(Map<String, dynamic>.from(item));
+          final source = CustomSourceConfig.fromJson(
+            item.cast<String, dynamic>(),
+          );
+          source.validate();
           if (AdapterRegistry.isBuiltinSource(source.id)) {
-            await preferences.remove(installedVersionKey(source.id));
             _builtinOverrides[source.id] = source.copyWith(updatedAt: now);
-            count++;
-            continue;
-          }
-          final index = _customIndexById[source.id];
-          await preferences.remove(installedVersionKey(source.id));
-          if (index == null) {
-            _customIndexById[source.id] = _customSources.length;
-            _customSources.add(source);
+            overrides = true;
           } else {
-            _customSources[index] = source.copyWith(updatedAt: now);
+            final index = _customIndexById[source.id];
+            if (index == null) {
+              _customIndexById[source.id] = _customSources.length;
+              _customSources.add(source);
+            } else {
+              _customSources[index] = source.copyWith(updatedAt: now);
+            }
+            custom = true;
           }
+          final key = installedVersionKey(source.id);
+          if (preferences.containsKey(key)) revisions.add(key);
           count++;
         } catch (e) {
           Log.w('SourceCatalog', '跳过无效规则: $e');
         }
       }
-      if (count > 0) await _commit(overrides: true);
+      if (count > 0) {
+        await _commit(
+          custom: custom,
+          overrides: overrides,
+          writes: revisions.map(preferences.remove),
+        );
+      }
       return count;
     } catch (e) {
       Log.w('SourceCatalog', '导入失败: $e');
@@ -596,24 +629,14 @@ class SourceCatalog extends ChangeNotifier {
     }
   }
 
-  CustomSourceConfig _sourceFromJson(Map<String, dynamic> json) {
-    final config = CustomSourceConfig.fromJson(json);
-    final validation = RuleValidator.validate(config.rule);
-    if (!validation.isValid) {
-      throw FormatException('规则校验失败: ${validation.errors.join('; ')}');
-    }
-    return config;
-  }
-
   Future<void> clearCustomSources() async {
     if (_customSources.isEmpty) return;
-    await Future.wait(
-      _customSources.map(
-        (source) => preferences.remove(installedVersionKey(source.id)),
-      ),
-    );
+    final writes = [
+      for (final source in _customSources)
+        preferences.remove(installedVersionKey(source.id)),
+    ];
     _customSources.clear();
-    await _commit();
+    await _commit(writes: writes);
   }
 
   static bool _move<T>(List<T> items, int from, int to) {

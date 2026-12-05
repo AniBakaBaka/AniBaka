@@ -1,3 +1,4 @@
+import 'package:baka/source/engine/rule_validator.dart';
 import 'package:baka/source/models/source_rule.dart';
 
 class CustomSourceConfig {
@@ -18,6 +19,12 @@ class CustomSourceConfig {
   final DateTime createdAt;
   final DateTime updatedAt;
 
+  void validate() {
+    if (!hasPipeline) throw const FormatException('缺少 anx-rule/2 pipeline');
+    final validation = RuleValidator.validate(rule);
+    if (!validation.isValid) throw FormatException(validation.errors.join('；'));
+  }
+
   CustomSourceConfig({
     required String id,
     required String name,
@@ -34,8 +41,7 @@ class CustomSourceConfig {
          'baseUrl': baseUrl,
          'iconUrl': iconUrl ?? '',
          'description': description ?? '',
-         ...?pipeline,
-       }),
+       }, pipeline: pipeline),
        hasPipeline = pipeline != null,
        enabled = enabled ?? true,
        createdAt = createdAt ?? DateTime.now(),
@@ -53,7 +59,7 @@ class CustomSourceConfig {
   factory CustomSourceConfig.fromJson(Map<String, dynamic> json) {
     final pipeline = (json['pipeline'] as Map?)?.cast<String, dynamic>();
     return CustomSourceConfig.fromRule(
-      SourceRule.fromJson(pipeline == null ? json : {...json, ...pipeline}),
+      SourceRule.fromJson(json, pipeline: pipeline),
       hasPipeline: pipeline != null || SourceRule.isV2Json(json),
       enabled: json['enabled'] as bool? ?? true,
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),

@@ -8,8 +8,6 @@ import 'package:baka/services/source/ai_rule_settings.dart';
 import 'package:baka/services/source/ai_rule_authoring_service.dart';
 import 'package:baka/services/source/source_codec.dart';
 import 'package:baka/services/source/source_repository.dart';
-import 'package:baka/source/engine/rule_validator.dart';
-import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -31,11 +29,11 @@ class AiRuleAuthoringPage extends StatefulWidget {
 
 class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   static const _quickKeywords = ['孤独摇滚', '葬送的芙莉莲', '迷宫饭', '鬼灭之刃'];
-  static const _emptyPipeline = <String, dynamic>{
-    'search': <dynamic>[],
-    'detail': <dynamic>[],
-    'play': <dynamic>[],
-  };
+  static final _emptyPipeline = _encodePipeline({
+    'search': [],
+    'detail': [],
+    'play': [],
+  });
 
   final _formKey = GlobalKey<FormState>();
 
@@ -72,27 +70,25 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
   bool get _busy => _running || _runningTest != null || _saving;
 
-  bool get _isBuiltinSource {
-    final key = widget.source?.id ?? widget.seed?.sourceKey;
-    return key != null && AdapterRegistry.isBuiltinSource(key);
-  }
+  CustomSourceConfig? get _original =>
+      widget.source ?? widget.seed?.currentConfig;
+  bool get _isBuiltinSource => AdapterRegistry.isBuiltinSource(_sourceId);
 
   bool get _isRepairing =>
       widget.seed?.mode == RuleAuthoringMode.repair ||
       widget.seed?.failureMessage != null;
 
-  bool get _isEditingExisting =>
-      widget.source != null || widget.seed?.currentConfig != null;
-
   @override
   void initState() {
     super.initState();
-    final source = widget.source ?? widget.seed?.currentConfig;
+    final source = _original;
     final seed = widget.seed;
 
     _sourceId = source?.id ?? DateTime.now().millisecondsSinceEpoch.toString();
     _maxRounds = seed?.maxRounds ?? 35;
-    _enabled.value = source?.enabled ?? true;
+    _enabled.value = _isBuiltinSource
+        ? sourceCatalog.isBuiltinEnabled(_sourceId)
+        : source?.enabled ?? true;
 
     _nameController = TextEditingController(text: source?.name ?? '');
     _siteController = TextEditingController(
@@ -107,8 +103,9 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     _descriptionController = TextEditingController(
       text: source?.description ?? '',
     );
+    final pipeline = source?.pipelineJson();
     _pipelineController = TextEditingController(
-      text: _encodePipeline(source?.pipelineJson() ?? _emptyPipeline),
+      text: pipeline == null ? _emptyPipeline : _encodePipeline(pipeline),
     );
 
     if (seed?.instructions.isNotEmpty == true) _showAdvanced = true;
@@ -124,10 +121,10 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
   Future<void> _loadProvider() async {
     try {
-      final provider = await AiRuleSettingsService.instance.load();
-      if (mounted) setState(() => _provider = provider);
+      final provider = await AiRuleSettingsService.load();
+      if (mounted) _provider = provider;
     } catch (error) {
-      if (mounted) setState(() => _error = '模型配置读取失败：$error');
+      if (mounted) _error = '模型配置读取失败：$error';
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -170,31 +167,31 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     return null;
   }
 
-  CustomSourceConfig? _validateCurrentRule() {
+  CustomSourceConfig? _readRule({bool validate = true}) {
     FocusManager.instance.primaryFocus?.unfocus();
+    final siteError = _validateSite(_siteController.text);
+    if (siteError != null) {
+      showSnackBar(siteError, isError: true);
+      return null;
+    }
     final pipeline = _parsePipeline();
     if (pipeline == null || pipeline.isEmpty) {
       showSnackBar('请先生成或填入规则 JSON', isError: true);
       return null;
     }
     try {
-      final original = widget.source ?? widget.seed?.currentConfig;
       final name = _nameController.text.trim();
       final config = CustomSourceConfig(
         id: _sourceId,
         name: name.isNotEmpty ? name : '未命名图源',
         baseUrl: _siteController.text.trim(),
-        iconUrl: original?.iconUrl,
+        iconUrl: _original?.iconUrl,
         description: _descriptionController.text.trim(),
         pipeline: pipeline,
         enabled: _enabled.value,
-        createdAt: original?.createdAt,
+        createdAt: _original?.createdAt,
       );
-      final validation = RuleValidator.validate(config.rule);
-      if (!validation.isValid) {
-        showSnackBar('规则校验未通过：${validation.errors.join('；')}', isError: true);
-        return null;
-      }
+      if (validate) config.validate();
       return config;
     } catch (error) {
       showSnackBar('规则格式无效：$error', isError: true);
@@ -221,13 +218,16 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
     HapticFeedback.mediumImpact();
     final original = widget.seed;
+    final hasDraft =
+        _original != null || _pipelineController.text != _emptyPipeline;
+    final draft = hasDraft ? _readRule(validate: false) : null;
+    if (hasDraft && draft == null) return;
     final seed = RuleAuthoringSeed(
       mode: original?.mode ?? RuleAuthoringMode.create,
       siteUrl: _siteController.text.trim(),
       keyword: _keywordController.text.trim(),
       instructions: _instructionsController.text.trim(),
-      sourceKey: original?.sourceKey ?? widget.source?.id,
-      currentConfig: widget.source ?? original?.currentConfig,
+      currentConfig: draft,
       seriesId: original?.seriesId,
       episodeId: original?.episodeId,
       failureMessage: original?.failureMessage,
@@ -252,19 +252,16 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       );
       if (mounted) {
         setState(() {
-          _report = result.validation;
-          _rounds = result.rounds;
           if (_nameController.text.trim().isEmpty) {
             _nameController.text = result.config.name;
           }
-          if (result.config.baseUrl.isNotEmpty) {
-            _siteController.text = result.config.baseUrl;
-          }
-          if (result.config.hasPipeline) {
-            _pipelineController.text = _encodePipeline(
-              result.config.pipelineJson()!,
-            );
-          }
+          _siteController.text = result.config.baseUrl;
+          _pipelineController.text = _encodePipeline(
+            result.config.rule.pipelineJson(),
+          );
+          _testInput = _input;
+          _report = result.validation;
+          _rounds = result.rounds;
         });
         HapticFeedback.heavyImpact();
       }
@@ -283,24 +280,15 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     if (_busy) return;
     HapticFeedback.mediumImpact();
 
-    final config = _validateCurrentRule();
+    final config = _readRule(validate: false);
     if (config == null) return;
 
     setState(() => _saving = true);
     try {
-      final sourceKey = widget.seed?.sourceKey ?? widget.source?.id;
-      final catalog = sourceCatalog;
-
-      bool saved;
-      if (sourceKey != null && AdapterRegistry.isBuiltinSource(sourceKey)) {
-        saved = await catalog.updateBuiltinSource(sourceKey, config);
-      } else if (sourceKey != null &&
-          (widget.source != null ||
-              AdapterRegistry.isCustomSource(sourceKey))) {
-        saved = await catalog.updateCustomSource(config);
-      } else {
-        saved = await catalog.addCustomSource(config);
-      }
+      final saved = await sourceCatalog.saveSource(
+        config,
+        replace: _original != null,
+      );
 
       if (!mounted) return;
       if (!saved) {
@@ -347,20 +335,17 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
     try {
       final decoded = SourceCodec.decode(text);
-      if (decoded is! Map) throw const FormatException();
-      final json = Map<String, dynamic>.from(decoded);
-      final pipeline = CustomSourceConfig.fromJson({
-        ...json,
-        'format': kSourceRuleFormatV2,
-      }).pipelineJson();
-      if (pipeline == null || pipeline.isEmpty) throw const FormatException();
+      if (decoded is! Map<String, dynamic>) throw const FormatException();
+      final config = CustomSourceConfig.fromJson(decoded);
+      final pipeline = config.pipelineJson();
+      if (pipeline == null) throw const FormatException();
 
       _pipelineController.text = _encodePipeline(pipeline);
-      if (json['name'] != null && _nameController.text.trim().isEmpty) {
-        _nameController.text = json['name'].toString();
+      if (decoded['name'] != null && _nameController.text.trim().isEmpty) {
+        _nameController.text = config.name;
       }
-      if (json['baseUrl'] != null && _siteController.text.trim().isEmpty) {
-        _siteController.text = json['baseUrl'].toString();
+      if (_siteController.text.trim().isEmpty) {
+        _siteController.text = config.baseUrl;
       }
       showSnackBar('已成功导入规则');
     } catch (_) {
@@ -369,7 +354,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   }
 
   void _copyRule({bool share = false}) {
-    final validated = _validateCurrentRule();
+    final validated = _readRule();
     if (validated == null) return;
     final json = validated.toJson();
     Clipboard.setData(
@@ -381,11 +366,13 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   }
 
   void _invalidateTests() {
-    if (_testAdapter == null || _input == _testInput) return;
+    if (_testInput == null || _input == _testInput) return;
     _testInput = null;
     _testAdapter?.dispose();
     _testAdapter = null;
     setState(() {
+      if (_report != null) _activity.clear();
+      _report = null;
       _runningTest = null;
       _testSeriesUrl = null;
       _testEpisodeUrl = null;
@@ -393,14 +380,18 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     });
   }
 
+  bool _canTest(_TestStage stage) =>
+      !_busy &&
+      switch (stage) {
+        _TestStage.search => true,
+        _TestStage.episodes => _testSeriesUrl != null,
+        _TestStage.playback => _testEpisodeUrl != null,
+      };
+
   Future<void> _runTest(_TestStage stage) async {
-    if (_busy) return;
-    if (stage == _TestStage.episodes && _testSeriesUrl == null ||
-        stage == _TestStage.playback && _testEpisodeUrl == null) {
-      return;
-    }
+    if (!_canTest(stage)) return;
     if (_testAdapter == null) {
-      final config = _validateCurrentRule();
+      final config = _readRule();
       if (config == null) return;
       _testInput = _input;
       _testAdapter = SourceAdapter(config.rule);
@@ -412,52 +403,49 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       if (stage == _TestStage.search) _testSeriesUrl = null;
       if (stage != _TestStage.playback) _testEpisodeUrl = null;
     });
+    var series = _testSeriesUrl;
+    var episode = _testEpisodeUrl;
+    String log;
+    bool passed;
     try {
-      final String log;
-      final bool passed;
       switch (stage) {
         case _TestStage.search:
           final keyword = _keywordController.text.trim();
           if (keyword.isEmpty) throw const FormatException('请输入测试关键词');
           final results = await adapter.search(keyword, enhanceWithBgm: false);
-          if (!mounted || !identical(adapter, _testAdapter)) return;
-          passed = results.isNotEmpty;
-          _testSeriesUrl = passed ? results.first.seriesId : null;
+          series = results.firstOrNull?.seriesId;
+          passed = series != null;
           final preview = results
               .take(3)
               .map((e) => '• ${e.name} (${e.seriesId})')
               .join('\n');
           log = passed ? '成功命中 ${results.length} 部番剧：\n$preview' : '未找到搜索结果';
         case _TestStage.episodes:
-          final catalog = await adapter.getPlaybackCatalog(_testSeriesUrl!);
-          if (!mounted || !identical(adapter, _testAdapter)) return;
-          passed = !catalog.isEmpty && catalog.episodes.first.lines.isNotEmpty;
-          final firstEpisode = passed ? catalog.episodes.first : null;
-          _testEpisodeUrl = firstEpisode?.lineAt(
-            firstEpisode.availableLineIndexes.firstOrNull ?? 1,
-          );
+          final catalog = await adapter.getPlaybackCatalog(series!);
+          episode = catalog.episodeToken();
+          passed = episode != null;
           log = passed
               ? '解析成功：${catalog.sourceNames.length} 条线路，共 ${catalog.episodes.length} 集\n线路：${catalog.sourceNames.join('、')}'
               : '未提取到播放线路';
         case _TestStage.playback:
           final url = (await adapter.resolvePlaybackMedia(
-            _testEpisodeUrl!,
+            episode!,
             forceRefresh: true,
           )).url;
-          if (!mounted || !identical(adapter, _testAdapter)) return;
           passed = url.isNotEmpty;
           log = passed ? '播放直链解析成功：\n$url' : '未提取到播放直链';
       }
-      setState(() => _testResults[stage] = (passed: passed, log: log));
     } catch (error) {
-      if (mounted && identical(adapter, _testAdapter)) {
-        setState(() => _testResults[stage] = (passed: false, log: '失败：$error'));
-      }
-    } finally {
-      if (mounted && identical(adapter, _testAdapter)) {
-        setState(() => _runningTest = null);
-      }
+      passed = false;
+      log = '失败：$error';
     }
+    if (!mounted || adapter != _testAdapter) return;
+    setState(() {
+      _testSeriesUrl = series;
+      _testEpisodeUrl = episode;
+      _testResults[stage] = (passed: passed, log: log);
+      _runningTest = null;
+    });
   }
 
   Widget _buildSetup(BuildContext context) {
@@ -808,13 +796,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
               overflow: TextOverflow.ellipsis,
             ),
             trailing: TextButton(
-              onPressed:
-                  _busy ||
-                      (stage == _TestStage.episodes &&
-                          _testSeriesUrl == null) ||
-                      (stage == _TestStage.playback && _testEpisodeUrl == null)
-                  ? null
-                  : () => _runTest(stage),
+              onPressed: _canTest(stage) ? () => _runTest(stage) : null,
               child: Text(_testResults.containsKey(stage) ? '重测' : '测试'),
             ),
           ),
@@ -861,7 +843,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
               ? 'AI 修复图源'
               : _isBuiltinSource
               ? '编辑内置源'
-              : _isEditingExisting
+              : _original != null
               ? '编辑图源'
               : 'AI 规则工坊',
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),

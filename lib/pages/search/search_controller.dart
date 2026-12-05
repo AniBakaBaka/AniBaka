@@ -3,17 +3,17 @@ import 'dart:convert';
 
 import 'package:baka/api/bgm.dart';
 import 'package:baka/api/post.dart';
+import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/services/matching/source_match_engine.dart';
 import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/source_registry.dart';
-import 'package:baka/utils/bgm_utils.dart';
 import 'package:flutter/widgets.dart';
 
-enum SearchStatus { history, loading, done }
+enum SearchStatus { history, loading, done, failed }
 
 class AnimeSearchController {
   AnimeSearchController({String? initialKeyword, int? initialSource})
@@ -25,6 +25,7 @@ class AnimeSearchController {
   static const aggregateSourceIndex = 1;
   static const _historyKey = 'search_history';
   static const _historyLimit = 15;
+  static final _postId = RegExp(r'^gv([0-9]+)$');
   static const _defaultSources = [
     (key: 'bgm', label: 'BGM'),
     (key: 'all', label: '聚合搜索'),
@@ -33,7 +34,9 @@ class AnimeSearchController {
   final TextEditingController input;
   final sources = ValueNotifier((items: _defaultSources, selected: 0));
   final status = ValueNotifier(SearchStatus.history);
-  final results = FilteredPages<Map<String, dynamic>>(ContentFilter.isNsfw);
+  final results = FilteredPages<SourceSearchResult>(
+    (item) => item.postData != null && ContentFilter.isNsfw(item.postData!),
+  );
   final history = ValueNotifier(_readHistory());
 
   late final Future<void> _ready;
@@ -111,75 +114,73 @@ class AnimeSearchController {
   }
 
   Future<void> _search(String query, SourceOperation operation) async {
+    var statusAfterSearch = SearchStatus.done;
+    var failedSources = 0;
     try {
-      await _ready;
+      final digits = _postId.firstMatch(query)?.group(1);
+      final id = digits == null ? null : int.tryParse(digits);
+      if (id == null) await _ready;
       if (operation.isCancelled) return;
       final catalog = sources.value;
       final key = catalog.items[catalog.selected].key;
-      if (query.startsWith('gv') && query.length > 2) {
-        final id = int.tryParse(query.substring(2));
-        if (id == null) return;
+      if (id != null) {
         final abort = Completer<void>();
         final detach = operation.token.onCancel(abort.complete);
         try {
           final post = await getPostDetail(id, abortTrigger: abort.future);
-          if (!operation.isCancelled) results.addPage([post]);
+          if (!operation.isCancelled) {
+            results.addPage([SourceSearchResult.post(post)]);
+          }
+        } on ApiException catch (error) {
+          if (error.statusCode != 404) rethrow;
         } finally {
           detach();
         }
-        return;
-      }
-
-      if (key == 'bgm') {
+      } else if (key == 'bgm') {
         final subjects = await operation.wait(searchBgmSubjects(query));
         if (operation.isCancelled) return;
         results.addPage([
           for (final subject in subjects)
-            {
-              'source': 'bgm',
-              'bgmId': subject.subjectId,
-              'title': subject.displayTitle.isEmpty
-                  ? '未知标题'
-                  : subject.displayTitle,
-              'subtitle':
-                  subject.nameCn != null &&
-                      subject.name != null &&
-                      subject.name != subject.nameCn
-                  ? subject.name
-                  : subject.summary ?? '暂无描述',
-              'bgmImageUrl': BgmUtils.bgmCoverProxyUrl(subject.subjectId!),
-              'nsfw': subject.nsfw,
-              'score': ?subject.score,
-            },
+            SourceSearchResult.post(
+              subject.toSearchCard(),
+              source: 'bgm',
+              displayName: 'BGM',
+            ),
         ]);
-      } else if (key == 'all') {
-        await runConcurrent(catalog.items.length - _defaultSources.length, 4, (
-          index,
-        ) async {
+      } else {
+        final all = key == 'all';
+        final count = all ? catalog.items.length - _defaultSources.length : 1;
+        await runConcurrent(count, 4, (index) async {
           if (operation.isCancelled) return;
-          final key = catalog.items[index + _defaultSources.length].key;
-          final source = SourceOperation(
-            parent: operation,
-            timeout: SourceMatchEngine.sourceSearchBudget,
-          );
+          final source = all
+              ? catalog.items[index + _defaultSources.length].key
+              : key;
           try {
-            await _searchSource(key, query, source, enhance: false);
+            final items = await operation.run(
+              () => sourceRepository.search(
+                source,
+                query,
+                enhanceWithBgm: !all && !AdapterRegistry.isCustomSource(source),
+              ),
+            );
+            if (!operation.isCancelled && items.isNotEmpty) {
+              results.addPage(items);
+            }
           } catch (error) {
-            if (!operation.isCancelled) Log.w('Search', '搜索 $key 失败: $error');
-          } finally {
-            source.close();
+            failedSources++;
+            if (!operation.isCancelled) {
+              Log.w('Search', '搜索 $source 失败: $error');
+            }
           }
         });
-      } else {
-        await _searchSource(
-          key,
-          query,
-          operation,
-          enhance: !AdapterRegistry.isCustomSource(key),
-        );
+        if (count > 0 && failedSources == count) {
+          statusAfterSearch = SearchStatus.failed;
+        }
       }
 
-      if (!operation.isCancelled && history.value.firstOrNull != query) {
+      if (!operation.isCancelled &&
+          statusAfterSearch == SearchStatus.done &&
+          history.value.firstOrNull != query) {
         _saveHistory([
           query,
           ...history.value
@@ -188,32 +189,16 @@ class AnimeSearchController {
         ]);
       }
     } catch (error) {
+      statusAfterSearch = SearchStatus.failed;
       if (!operation.isCancelled) Log.w('Search', '搜索 $query 失败: $error');
     } finally {
       operation.close();
       if (!operation.isCancelled) {
-        _active = null;
-        status.value = SearchStatus.done;
+        if (statusAfterSearch == SearchStatus.failed || failedSources > 0) {
+          _active = null;
+        }
+        status.value = statusAfterSearch;
       }
-    }
-  }
-
-  Future<void> _searchSource(
-    String key,
-    String query,
-    SourceOperation operation, {
-    required bool enhance,
-  }) async {
-    final items = await operation.run(
-      () => sourceRepository.search(
-        key,
-        query,
-        fallbackDescription: '暂无描述',
-        skipBgmEnhancement: !enhance,
-      ),
-    );
-    if (!operation.isCancelled && items.isNotEmpty) {
-      results.addPage([for (final item in items) item.toLegacyMap()]);
     }
   }
 

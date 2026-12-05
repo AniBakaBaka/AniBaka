@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/network_service.dart';
-import 'package:baka/instance.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/models/rule_hub.dart';
@@ -17,21 +16,19 @@ import 'package:baka/source/source_registry.dart';
 
 enum RuleInstallResult { added, updated, failed }
 
-enum InstallStatus { notInstalled, upToDate, updateAvailable }
-
 /// Official anx-rulehub/2 repository client and installer.
 late RuleRepositoryService ruleRepository;
 
 class RuleRepositoryService extends ChangeNotifier {
-  RuleRepositoryService(this.adapters, this.catalog) {
+  RuleRepositoryService(this.catalog) {
     catalog.addListener(_catalogChanged);
   }
-  final SourceAdapterService adapters;
   final SourceCatalog catalog;
   List<RuleHubIndex> _indices = const [];
+  Map<String, RuleHubEntry> _rulesById = const {};
   RuleHubCatalog? _hubCatalog;
   RuleHubCatalog get hubCatalog =>
-      _hubCatalog ??= RuleHubCatalog.build(_indices, catalog);
+      _hubCatalog ??= RuleHubCatalog(_rulesById, catalog);
   final Set<String> _offlineSubscriptions = {};
   bool _disposed = false;
   int _fetchGeneration = 0;
@@ -40,6 +37,7 @@ class RuleRepositoryService extends ChangeNotifier {
   DateTime? _lastCheck;
 
   int get updateCount => hubCatalog.updates.length;
+  bool get hasIndices => _indices.isNotEmpty;
   bool get usingCachedIndices =>
       _offlineSubscriptions.isNotEmpty &&
       subscriptions.any(_offlineSubscriptions.contains);
@@ -63,11 +61,12 @@ class RuleRepositoryService extends ChangeNotifier {
 
   Future<void> _checkForUpdates() async {
     try {
-      await adapters.init();
+      await catalog.init();
       if (_disposed) return;
       if (_indices.isEmpty) {
-        _indices = [for (final url in subscriptions) ?_loadPersistedIndex(url)];
-        _catalogChanged();
+        _setIndices([
+          for (final url in subscriptions) ?_loadPersistedIndex(url),
+        ]);
       }
       await fetchAll();
     } catch (error) {
@@ -114,7 +113,7 @@ class RuleRepositoryService extends ChangeNotifier {
   }
 
   List<String> get subscriptions {
-    final stored = Instances.sp.getStringList(_subscriptionsKey);
+    final stored = catalog.preferences.getStringList(_subscriptionsKey);
     final values = stored == null || stored.isEmpty
         ? const <String>[defaultSubscription]
         : stored;
@@ -131,13 +130,16 @@ class RuleRepositoryService extends ChangeNotifier {
   }
 
   Future<bool> addSubscription(String url) async {
-    final value = url.trim();
+    final trimmed = url.trim();
+    final value = _legacyOfficialSubscriptions.contains(trimmed)
+        ? defaultSubscription
+        : trimmed;
     if (!_isHttpUrl(value)) return false;
     final current = subscriptions;
     if (current.contains(value)) return false;
     current.add(value);
     _lastCheck = null;
-    await Instances.sp.setStringList(_subscriptionsKey, current);
+    await catalog.preferences.setStringList(_subscriptionsKey, current);
     notifyListeners();
     return true;
   }
@@ -148,18 +150,20 @@ class RuleRepositoryService extends ChangeNotifier {
     if (!current.remove(value)) return false;
     _lastCheck = null;
     _memoryCache.remove(value);
-    _indices = _indices.where((index) => index.sourceUrl != value).toList();
     _offlineSubscriptions.remove(value);
-    await Instances.sp.setStringList(_subscriptionsKey, current);
-    await Instances.sp.remove('$_cacheKeyPrefix$value');
-    _catalogChanged();
+    final saved = catalog.preferences.setStringList(_subscriptionsKey, current);
+    _setIndices(_indices.where((index) => index.sourceUrl != value).toList());
+    await Future.wait([
+      saved,
+      catalog.preferences.remove('$_cacheKeyPrefix$value'),
+    ]);
     return true;
   }
 
-  Future<List<RuleHubIndex>> fetchAll({bool forceRefresh = false}) async {
+  Future<void> fetchAll({bool forceRefresh = false}) async {
     final generation = ++_fetchGeneration;
-    await adapters.init();
-    if (_disposed) return const [];
+    await catalog.init();
+    if (_disposed) return;
     final results = await Future.wait([
       for (final url in subscriptions)
         fetchIndex(url, forceRefresh: forceRefresh).then<RuleHubIndex?>(
@@ -170,16 +174,36 @@ class RuleRepositoryService extends ChangeNotifier {
           },
         ),
     ]);
-    final indices = results.whereType<RuleHubIndex>().toList(growable: false);
     if (!_disposed && generation == _fetchGeneration) {
       final active = subscriptions.toSet();
-      _indices = indices
-          .where((index) => active.contains(index.sourceUrl))
-          .toList();
       _lastCheck = DateTime.now();
-      _catalogChanged();
+      _setIndices([
+        for (final index in results)
+          if (index != null && active.contains(index.sourceUrl)) index,
+      ]);
     }
-    return indices;
+  }
+
+  void _setIndices(List<RuleHubIndex> indices) {
+    _indices = indices;
+    final rules = <String, RuleHubEntry>{};
+    for (final index in indices) {
+      for (final item in index.rules) {
+        final previous = rules[item.id]?.item;
+        if (previous != null) {
+          if (!item.hasResolvableConfig && previous.hasResolvableConfig) {
+            continue;
+          }
+          if (item.hasResolvableConfig == previous.hasResolvableConfig &&
+              item.version <= previous.version) {
+            continue;
+          }
+        }
+        rules[item.id] = RuleHubEntry(item, index.sourceUrl);
+      }
+    }
+    _rulesById = UnmodifiableMapView(rules);
+    _catalogChanged();
   }
 
   Future<RuleHubIndex> fetchIndex(String url, {bool forceRefresh = false}) {
@@ -190,7 +214,7 @@ class RuleRepositoryService extends ChangeNotifier {
         final index = _parseIndex(body, url);
         _offlineSubscriptions.remove(url);
         if (!local && subscriptions.contains(url)) {
-          await Instances.sp.setString('$_cacheKeyPrefix$url', body);
+          await catalog.preferences.setString('$_cacheKeyPrefix$url', body);
         }
         return index;
       } catch (_) {
@@ -202,14 +226,11 @@ class RuleRepositoryService extends ChangeNotifier {
     }, refresh: forceRefresh || local);
   }
 
-  Future<CustomSourceConfig> resolveConfig(
-    RuleHubItem item, {
-    required String indexUrl,
-    bool forceRefresh = false,
-  }) async {
+  Future<CustomSourceConfig> resolveConfig(RuleHubEntry entry) async {
+    final item = entry.item;
     final body = await _getString(
-      resolveRuleUrl(indexUrl, item.file),
-      forceRefresh: forceRefresh,
+      resolveRuleUrl(entry.indexUrl, item.file),
+      forceRefresh: true,
     );
     final decoded = SourceCodec.decode(body);
     if (decoded is! Map<String, dynamic>) {
@@ -222,17 +243,11 @@ class RuleRepositoryService extends ChangeNotifier {
     return config;
   }
 
-  Future<RuleInstallResult> install(
-    RuleHubItem item, {
-    required String indexUrl,
-  }) async {
+  Future<RuleInstallResult> install(RuleHubEntry entry) async {
+    final item = entry.item;
     try {
-      final config = await resolveConfig(
-        item,
-        indexUrl: indexUrl,
-        forceRefresh: true,
-      );
-      await adapters.init();
+      final config = await resolveConfig(entry);
+      await catalog.init();
 
       // Downloads may overlap, but each config and its revision must finish
       // saving before the next install reads or changes the catalog.
@@ -252,38 +267,16 @@ class RuleRepositoryService extends ChangeNotifier {
     RuleHubItem item,
     CustomSourceConfig config,
   ) async {
-    if (AdapterRegistry.isBuiltinSource(item.id)) {
-      if (!await catalog.updateBuiltinSource(
-        item.id,
-        config,
-        revision: item.version,
-      )) {
-        return RuleInstallResult.failed;
-      }
-      return RuleInstallResult.updated;
-    }
-
-    final existing = catalog.customSourceById(item.id);
-    final now = DateTime.now();
-    final next = existing == null
-        ? config.copyWith(updatedAt: now)
-        : config.copyWith(
-            enabled: existing.enabled,
-            createdAt: existing.createdAt,
-            updatedAt: now,
-          );
-    final installed = existing == null
-        ? await catalog.addCustomSource(next)
-        : await catalog.updateCustomSource(next);
-    if (!installed) return RuleInstallResult.failed;
-    await Instances.sp.setInt(
-      SourceCatalog.installedVersionKey(item.id),
-      item.version,
+    final replace =
+        AdapterRegistry.isBuiltinSource(item.id) ||
+        catalog.customSourceById(item.id) != null;
+    final saved = await catalog.saveSource(
+      config,
+      replace: replace,
+      revision: item.version,
     );
-    _catalogChanged();
-    return existing == null
-        ? RuleInstallResult.added
-        : RuleInstallResult.updated;
+    if (!saved) return RuleInstallResult.failed;
+    return replace ? RuleInstallResult.updated : RuleInstallResult.added;
   }
 
   RuleHubIndex _parseIndex(String body, String url) => RuleHubIndex.fromJson(
@@ -292,7 +285,7 @@ class RuleRepositoryService extends ChangeNotifier {
   );
 
   RuleHubIndex? _loadPersistedIndex(String url) {
-    final body = Instances.sp.getString('$_cacheKeyPrefix$url');
+    final body = catalog.preferences.getString('$_cacheKeyPrefix$url');
     if (body == null) return null;
     try {
       return _parseIndex(body, url);
@@ -348,89 +341,50 @@ class RuleRepositoryService extends ChangeNotifier {
 
   static bool _isHttpUrl(String url) {
     final uri = Uri.tryParse(url);
-    return uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
+    return uri != null &&
+        uri.host.isNotEmpty &&
+        (uri.scheme == 'http' || uri.scheme == 'https');
   }
 }
 
 class RuleHubCatalog {
-  final Map<String, RuleHubEntry> installedBySourceId;
+  final Map<String, RuleHubEntry> byId;
   final List<RuleHubEntry> available;
-  final List<RuleHubEntry> installable;
   final List<RuleHubEntry> updates;
+  Iterable<RuleHubEntry> get installable =>
+      available.where((rule) => rule.item.hasResolvableConfig);
 
-  const RuleHubCatalog.empty()
-    : installedBySourceId = const {},
-      available = const [],
-      installable = const [],
-      updates = const [];
+  RuleHubCatalog._(this.byId, this.available, this.updates);
 
-  RuleHubCatalog({
-    required this.installedBySourceId,
-    required this.available,
-    required this.installable,
-    required this.updates,
-  });
-
-  factory RuleHubCatalog.build(
-    List<RuleHubIndex> indices,
+  factory RuleHubCatalog(
+    Map<String, RuleHubEntry> byId,
     SourceCatalog catalog,
   ) {
-    final installed = <String, RuleHubEntry>{};
-    final available = <String, RuleHubEntry>{};
-    for (final index in indices) {
-      for (final item in index.rules) {
-        final source = AdapterRegistry.isBuiltinSource(item.id)
-            ? catalog.builtinSourceById(item.id)
-            : catalog.customSourceById(item.id);
-        final entries = source == null ? available : installed;
-        final key =
-            source?.id ??
-            '${item.id}\n${item.name}\n${item.baseUrl ?? ''}\n${item.file}';
-        final previous = entries[key];
-        if (previous != null && previous.item.version >= item.version) continue;
-        entries[key] = RuleHubEntry(
-          item: item,
-          indexUrl: index.sourceUrl,
-          status: source == null
-              ? InstallStatus.notInstalled
-              : catalog.installedVersionFor(item.id) < item.version
-              ? InstallStatus.updateAvailable
-              : InstallStatus.upToDate,
-        );
+    final available = <RuleHubEntry>[];
+    final updates = <RuleHubEntry>[];
+    for (final entry in byId.values) {
+      final id = entry.item.id;
+      if (!AdapterRegistry.isBuiltinSource(id) &&
+          catalog.customSourceById(id) == null) {
+        available.add(entry);
+      } else if (entry.isUpdateFor(catalog.installedVersionFor(id))) {
+        updates.add(entry);
       }
     }
-    if (installed.isEmpty && available.isEmpty) {
-      return const RuleHubCatalog.empty();
-    }
-
-    final availableRules = List<RuleHubEntry>.unmodifiable(available.values);
-    return RuleHubCatalog(
-      installedBySourceId: UnmodifiableMapView(installed),
-      available: availableRules,
-      updates: List<RuleHubEntry>.unmodifiable(
-        installed.values.where(
-          (rule) =>
-              rule.status == InstallStatus.updateAvailable &&
-              rule.item.hasResolvableConfig,
-        ),
-      ),
-      installable: List<RuleHubEntry>.unmodifiable(
-        availableRules.where((rule) => rule.item.hasResolvableConfig),
-      ),
+    return RuleHubCatalog._(
+      byId,
+      UnmodifiableListView(available),
+      UnmodifiableListView(updates),
     );
   }
 }
 
 class RuleHubEntry {
+  const RuleHubEntry(this.item, this.indexUrl);
+
   final RuleHubItem item;
   final String indexUrl;
-  final InstallStatus status;
 
-  const RuleHubEntry({
-    required this.item,
-    required this.indexUrl,
-    required this.status,
-  });
-
-  String get operationKey => '$indexUrl\n${item.id}';
+  bool isUpdateFor(int version) =>
+      item.hasResolvableConfig && item.version > version;
 }

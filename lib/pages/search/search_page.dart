@@ -1,11 +1,7 @@
 import 'package:baka/app/navigation.dart';
-import 'package:baka/core/app_logger.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/source/source_management_page.dart';
-import 'package:baka/services/source/source_repository.dart';
-import 'package:baka/source/models/source_search_result.dart';
-import 'package:baka/source/source_registry.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
 
@@ -275,6 +271,14 @@ class _SearchPageState extends State<SearchPage> {
       valueListenable: _search.results,
       builder: (context, items, _) {
         final loading = status == SearchStatus.loading;
+        if (status == SearchStatus.failed) {
+          return Center(
+            child: TextButton(
+              onPressed: _search.submit,
+              child: const Text('搜索失败，点击重试'),
+            ),
+          );
+        }
         if (items.isEmpty) {
           return Center(child: Text(loading ? '正在搜索…' : '未找到结果'));
         }
@@ -294,12 +298,11 @@ class _SearchPageState extends State<SearchPage> {
                 itemCount: items.length,
                 itemBuilder: (_, index) {
                   final item = items[index];
-                  final adapter = AdapterRegistry.isAdapterSource(
-                    item['source'] as String?,
-                  );
                   return PostCard(
-                    item,
-                    onTap: adapter ? () => _openSeries(item) : null,
+                    item.cardData,
+                    onTap: item.series == null
+                        ? null
+                        : () => NavigationService.openSeries(context, item),
                   );
                 },
               ),
@@ -308,29 +311,5 @@ class _SearchPageState extends State<SearchPage> {
         );
       },
     );
-  }
-
-  Future<void> _openSeries(Map<String, dynamic> item) async {
-    final name = item['sourceDisplayName'] ?? item['source'];
-    String message;
-    try {
-      final request = await sourceRepository.buildPlaybackRequest(
-        SourceSearchResult.fromLegacy(item),
-      );
-      if (!mounted) return;
-      if (request != null) {
-        NavigationService.toPlayback(context, request, autoMatch: false);
-        return;
-      }
-      message = '未找到剧集数据: $name';
-    } catch (error) {
-      Log.w('Search', '打开 $name 失败: $error');
-      message = '打开失败: $name';
-    }
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
-      );
-    }
   }
 }

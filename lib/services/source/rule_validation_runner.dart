@@ -6,7 +6,6 @@ import 'dart:typed_data';
 import 'package:baka/models/ai_rule_authoring.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/services/source/site_probe_service.dart';
-import 'package:baka/source/engine/rule_validator.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:dio/dio.dart';
 
@@ -36,13 +35,8 @@ class RuleValidationRunner {
     var lineCount = 0;
     var episodeCount = 0;
     try {
-      if (!config.hasPipeline) throw StateError('缺少 anx-rule/2 pipeline');
-      final rule = config.rule;
-      final validation = RuleValidator.validate(rule);
-      if (!validation.isValid) {
-        throw FormatException(validation.errors.join('；'));
-      }
-      adapter = SourceAdapter(rule);
+      config.validate();
+      adapter = SourceAdapter(config.rule);
       _activeAdapters.add(adapter);
 
       stage = 'search';
@@ -61,18 +55,7 @@ class RuleValidationRunner {
       lineCount = catalog.sourceNames.length;
       episodeCount = catalog.episodes.length;
       if (catalog.isEmpty) throw StateError('详情页没有提取到剧集或播放线路');
-      String? episodeToken;
-      outer:
-      for (final episode in catalog.episodes) {
-        for (final token in episode.lines) {
-          if (preferredEpisodeId == null
-              ? token.isNotEmpty
-              : token == preferredEpisodeId) {
-            episodeToken = token;
-            break outer;
-          }
-        }
-      }
+      final episodeToken = catalog.episodeToken(preferredEpisodeId);
       if (episodeToken == null) {
         throw StateError(
           preferredEpisodeId == null

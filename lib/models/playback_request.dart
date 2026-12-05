@@ -25,20 +25,17 @@ class PlaybackRequest {
     String? source,
     Map<String, dynamic>? metadataUpdates,
   }) : source = source ?? data['source'] as String? ?? '',
-      episodes = PlaybackEpisodeCatalog.episodesOf(
-        data,
-        mergeDuplicateTitles: true,
-      ),
-      episodeIndex = data['currPlayIndex'] as int?,
-      lineIndex = data['currUrl'] as int?,
-      sourceNames = (data['sourceNames'] as List?)?.cast<String>(),
-      prefetched = data['_prefetchedPlayback'] as PrefetchedMedia?,
-      httpHeaders = (data['httpHeaders'] as Map?)?.cast<String, String>(),
-      metadata = UnmodifiableMapView({
-        for (final key in data.keys.cast<String>())
-          if (!_typedKeys.contains(key)) key: data[key],
-        ...?metadataUpdates,
-      });
+       episodes = PlaybackEpisodeCatalog.episodesOf(data),
+       episodeIndex = data['currPlayIndex'] as int?,
+       lineIndex = data['currUrl'] as int?,
+       sourceNames = (data['sourceNames'] as List?)?.cast<String>(),
+       prefetched = data['_prefetchedPlayback'] as PrefetchedMedia?,
+       httpHeaders = (data['httpHeaders'] as Map?)?.cast<String, String>(),
+       metadata = UnmodifiableMapView({
+         for (final key in data.keys.cast<String>())
+           if (!_typedKeys.contains(key)) key: data[key],
+         ...?metadataUpdates,
+       });
 
   /// Older cloud history stored a Bangumi ID in `id` without a source marker.
   /// It must be matched to a source instead of being queried as a site post.
@@ -88,6 +85,24 @@ class PlaybackRequest {
   final Map<String, String>? httpHeaders;
   Object? get contentId => metadata['seriesId'] ?? metadata['id'];
   String get title => metadata['title'] as String? ?? '';
+  String get downloadTaskPrefix =>
+      source.isEmpty ? '${metadata['id']}_' : '${source}_${metadata['id']}_';
+
+  PlaybackMedia? prefetchedMediaFor(int episode, int line, String token) {
+    final cached = prefetched;
+    if (cached == null ||
+        cached.source != source ||
+        cached.episodeIndex != episode ||
+        cached.lineIndex != line ||
+        cached.episodeId != token ||
+        cached.media.url.isEmpty) {
+      return null;
+    }
+    final age = DateTime.now().millisecondsSinceEpoch - cached.resolvedAt;
+    return age >= 0 && age <= const Duration(minutes: 10).inMilliseconds
+        ? cached.media
+        : null;
+  }
 
   /// Metadata updates merge once; a selection-only copy shares its metadata.
   PlaybackRequest copyWith({

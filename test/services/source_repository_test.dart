@@ -33,7 +33,7 @@ void main() {
       Hive.init(storage.path);
       await Hive.openBox<List>(AppStorage.customSourcesBoxName);
       configureSourceServices();
-      ruleRepository = RuleRepositoryService(sourceRepository, sourceCatalog);
+      ruleRepository = RuleRepositoryService(sourceCatalog);
       addTearDown(ruleRepository.dispose);
       await sourceRepository.init();
     });
@@ -53,7 +53,9 @@ void main() {
         baseUrl: 'https://example.test',
         pipeline: const {'search': [], 'detail': [], 'play': []},
       );
-      await tester.runAsync(() => sourceCatalog.addCustomSource(source));
+      await tester.runAsync(
+        () => sourceCatalog.saveSource(source, replace: false),
+      );
       await tester.binding.setSurfaceSize(const Size(360, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
@@ -131,12 +133,91 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    testWidgets('builtin editor reads and saves the active switch', (
+      tester,
+    ) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      const id = 'akianime';
+      await sourceCatalog.setSourceEnabled(id, false);
+      final source = sourceCatalog.builtinSourceById(id)!;
+      await tester.pumpWidget(
+        MaterialApp(home: AiRuleAuthoringPage(source: source)),
+      );
+      await tester.pumpAndSettle();
+      final control = find.byType(Switch);
+      await Scrollable.ensureVisible(tester.element(control), alignment: 0.5);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(control).value, isFalse);
+      await tester.tap(control);
+      await tester.pump();
+      expect(tester.widget<Switch>(control).value, isTrue);
+      await tester.runAsync(() async {
+        final saved = Completer<void>();
+        sourceCatalog.addListener(saved.complete);
+        try {
+          await tester.tap(find.text('保存图源'));
+          await saved.future.timeout(const Duration(seconds: 5));
+        } finally {
+          sourceCatalog.removeListener(saved.complete);
+        }
+        final restored = SourceCatalog(Instances.sp);
+        await restored.init();
+        expect(restored.isBuiltinEnabled(id), isTrue);
+        expect(restored.builtinOverrideById(id), isNotNull);
+        restored.dispose();
+      });
+      await tester.pumpAndSettle();
+    });
+
+    test(
+      'deletion keeps lookups valid during the write and after reopening',
+      () async {
+        for (final id in ['first', 'second']) {
+          final source = CustomSourceConfig(
+            id: id,
+            name: id,
+            baseUrl: 'https://example.test',
+            pipeline: const {
+              'id': 'unrelated',
+              'search': [],
+              'detail': [],
+              'play': [],
+            },
+          );
+          expect(
+            await sourceCatalog.saveSource(source, replace: false, revision: 3),
+            isTrue,
+          );
+        }
+        final deletion = sourceCatalog.deleteCustomSource('first');
+        expect(sourceCatalog.customSourceById('first'), isNull);
+        final remaining = sourceCatalog.customSourceById('second')!;
+        expect(remaining.name, 'second');
+        await deletion;
+        await sourceCatalog.setSourceEnabled('second', false);
+        expect(
+          sourceCatalog.customSourceById('second')!.updatedAt,
+          remaining.updatedAt,
+        );
+        expect(sourceCatalog.installedVersionFor('second'), 3);
+        await sourceCatalog.saveSource(
+          remaining.copyWith(name: 'edited'),
+          replace: true,
+        );
+        final restored = SourceCatalog(Instances.sp);
+        await restored.init();
+        expect(restored.customSources.single.name, 'edited');
+        expect(restored.installedVersionFor('second'), 0);
+        restored.dispose();
+      },
+    );
+
     testWidgets(
       'batch update shows actual revisions and retains failed updates on narrow screens',
       (tester) async {
         CachedNetworkImageProvider.defaultCacheManager = _NoNetworkImageCache();
         final pageRepository = (await tester.runAsync(
-          () async => _UpdatePageRepository(sourceRepository, sourceCatalog),
+          () async => _UpdatePageRepository(sourceCatalog),
         ))!;
         addTearDown(pageRepository.dispose);
         ruleRepository = pageRepository;
@@ -222,7 +303,7 @@ void main() {
       (tester) async {
         CachedNetworkImageProvider.defaultCacheManager = _NoNetworkImageCache();
         final pageRepository = (await tester.runAsync(
-          () async => _InstallPageRepository(sourceRepository, sourceCatalog),
+          () async => _InstallPageRepository(sourceCatalog),
         ))!;
         addTearDown(pageRepository.dispose);
         ruleRepository = pageRepository;
@@ -236,7 +317,9 @@ void main() {
           enabled: false,
           pipeline: const {'search': [], 'detail': [], 'play': []},
         );
-        await tester.runAsync(() => sourceCatalog.addCustomSource(local));
+        await tester.runAsync(
+          () => sourceCatalog.saveSource(local, replace: false),
+        );
         await tester.binding.setSurfaceSize(const Size(1280, 1400));
         addTearDown(() => tester.binding.setSurfaceSize(null));
         await tester.runAsync(() async {
@@ -352,12 +435,12 @@ void main() {
           baseUrl: origin,
           pipeline: const {'search': [], 'detail': [], 'play': []},
         );
-        await sourceCatalog.addCustomSource(custom);
+        await sourceCatalog.saveSource(custom, replace: false);
         await Instances.sp.setInt(
           SourceCatalog.installedVersionKey(custom.id),
           1,
         );
-        await sourceCatalog.setBuiltinEnabled('akianime', false);
+        await sourceCatalog.setSourceEnabled('akianime', false);
         server.listen((request) async {
           if (request.uri.path.endsWith('index.json')) {
             indexCalls++;
@@ -380,9 +463,19 @@ void main() {
                   },
                   {
                     'key': 'not-installed',
-                    'title': 'New source',
-                    'ref': 'new.json',
-                    'rev': 1,
+                    'title': request.uri.path.startsWith('/first/')
+                        ? 'Original'
+                        : 'Renamed',
+                    'ref': request.uri.path.startsWith('/first/')
+                        ? 'old.json'
+                        : 'new.json',
+                    'rev': request.uri.path.startsWith('/first/') ? 1 : 2,
+                  },
+                  {
+                    'key': 'not-installed',
+                    'title': 'Unavailable',
+                    'ref': '',
+                    'rev': 9,
                   },
                 ],
               }),
@@ -405,6 +498,9 @@ void main() {
         );
         expect(indexCalls, 2);
         expect(ruleRepository.updateCount, 2);
+        final installable = ruleRepository.hubCatalog.installable.single;
+        expect(installable.item.name, 'Renamed');
+        expect(installable.indexUrl, '$origin/second/index.json');
         expect(counts, contains(2));
         expect(
           ruleRepository.hubCatalog.updates.map((rule) => rule.item.id).toSet(),
@@ -416,19 +512,13 @@ void main() {
         final failed = ruleRepository.hubCatalog.updates.firstWhere(
           (rule) => rule.item.id == custom.id,
         );
-        expect(
-          await ruleRepository.install(failed.item, indexUrl: failed.indexUrl),
-          RuleInstallResult.failed,
-        );
+        expect(await ruleRepository.install(failed), RuleInstallResult.failed);
         expect(sourceCatalog.installedVersionFor(custom.id), 1);
         expect(ruleRepository.updateCount, 2);
         final update = ruleRepository.hubCatalog.updates.firstWhere(
           (rule) => rule.item.id == 'akianime',
         );
-        expect(
-          await ruleRepository.install(update.item, indexUrl: update.indexUrl),
-          RuleInstallResult.updated,
-        );
+        expect(await ruleRepository.install(update), RuleInstallResult.updated);
         expect(ruleRepository.updateCount, 1);
         expect(sourceCatalog.isBuiltinEnabled('akianime'), isFalse);
         expect(sourceCatalog.installedVersionFor('akianime'), bundled + 1);
@@ -509,7 +599,7 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         Instances.sp = await SharedPreferences.getInstance();
         configureSourceServices();
-        ruleRepository = RuleRepositoryService(sourceRepository, sourceCatalog);
+        ruleRepository = RuleRepositoryService(sourceCatalog);
         addTearDown(ruleRepository.dispose);
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => server.close(force: true));
@@ -573,7 +663,7 @@ void main() {
 }
 
 abstract class _ControlledPageRepository extends RuleRepositoryService {
-  _ControlledPageRepository(super.adapters, super.catalog, List<String> ids)
+  _ControlledPageRepository(super.catalog, List<String> ids)
     : started = {for (final id in ids) id: Completer<void>()},
       release = {for (final id in ids) id: Completer<void>()},
       completed = {for (final id in ids) id: Completer<void>()};
@@ -585,48 +675,34 @@ abstract class _ControlledPageRepository extends RuleRepositoryService {
   int _activeDownloads = 0;
   int peakDownloads = 0;
 
-  Future<CustomSourceConfig> loadConfig(
-    RuleHubItem item, {
-    required String indexUrl,
-    required bool forceRefresh,
-  });
+  Future<CustomSourceConfig> loadConfig(RuleHubItem item);
 
   @override
-  Future<CustomSourceConfig> resolveConfig(
-    RuleHubItem item, {
-    required String indexUrl,
-    bool forceRefresh = false,
-  }) async {
+  Future<CustomSourceConfig> resolveConfig(RuleHubEntry entry) async {
+    final item = entry.item;
     _activeDownloads++;
     if (_activeDownloads > peakDownloads) peakDownloads = _activeDownloads;
     started[item.id]!.complete();
     try {
       await release[item.id]!.future;
-      return await loadConfig(
-        item,
-        indexUrl: indexUrl,
-        forceRefresh: forceRefresh,
-      );
+      return await loadConfig(item);
     } finally {
       _activeDownloads--;
     }
   }
 
   @override
-  Future<RuleInstallResult> install(
-    RuleHubItem item, {
-    required String indexUrl,
-  }) async {
-    final result = await super.install(item, indexUrl: indexUrl);
-    completed[item.id]!.complete();
+  Future<RuleInstallResult> install(RuleHubEntry entry) async {
+    final result = await super.install(entry);
+    completed[entry.item.id]!.complete();
     if (completed.values.every((c) => c.isCompleted)) finished.complete();
     return result;
   }
 }
 
 class _UpdatePageRepository extends _ControlledPageRepository {
-  _UpdatePageRepository(SourceAdapterService adapters, SourceCatalog catalog)
-    : super(adapters, catalog, ['akianime', 'dm84']);
+  _UpdatePageRepository(SourceCatalog catalog)
+    : super(catalog, ['akianime', 'dm84']);
 
   @override
   Future<RuleHubIndex> fetchIndex(
@@ -651,11 +727,7 @@ class _UpdatePageRepository extends _ControlledPageRepository {
   }
 
   @override
-  Future<CustomSourceConfig> loadConfig(
-    RuleHubItem item, {
-    required String indexUrl,
-    required bool forceRefresh,
-  }) async {
+  Future<CustomSourceConfig> loadConfig(RuleHubItem item) async {
     final body = await File('assets/rules/${item.file}').readAsString();
     return CustomSourceConfig.fromJson(
       jsonDecode(body) as Map<String, dynamic>,
@@ -664,8 +736,8 @@ class _UpdatePageRepository extends _ControlledPageRepository {
 }
 
 class _InstallPageRepository extends _ControlledPageRepository {
-  _InstallPageRepository(SourceAdapterService adapters, SourceCatalog catalog)
-    : super(adapters, catalog, [for (var i = 0; i < 6; i++) 'batch-$i']);
+  _InstallPageRepository(SourceCatalog catalog)
+    : super(catalog, [for (var i = 0; i < 6; i++) 'batch-$i']);
 
   @override
   Future<RuleHubIndex> fetchIndex(
@@ -680,11 +752,7 @@ class _InstallPageRepository extends _ControlledPageRepository {
   );
 
   @override
-  Future<CustomSourceConfig> loadConfig(
-    RuleHubItem item, {
-    required String indexUrl,
-    required bool forceRefresh,
-  }) async {
+  Future<CustomSourceConfig> loadConfig(RuleHubItem item) async {
     if (item.id == 'batch-1') throw const FormatException('Invalid rule');
     return CustomSourceConfig(
       id: item.id,

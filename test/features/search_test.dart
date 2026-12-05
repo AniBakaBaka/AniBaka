@@ -9,6 +9,7 @@ import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/search/search_page.dart';
 import 'package:baka/pages/search/tag_page.dart';
 import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/source/models/series.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:flutter/material.dart';
@@ -37,8 +38,7 @@ class _Repository extends SourceAdapterService {
   Future<List<SourceSearchResult>> search(
     String sourceKey,
     String query, {
-    String fallbackDescription = '',
-    bool skipBgmEnhancement = false,
+    bool enhanceWithBgm = true,
   }) {
     final response = Completer<List<SourceSearchResult>>();
     requests.add((
@@ -62,6 +62,65 @@ void main() {
     addTearDown(sourceCatalog.dispose);
     addTearDown(repository.dispose);
   });
+
+  testWidgets(
+    'numeric gv links open the post API and share the normal search history',
+    (tester) async {
+      final paths = <String>[];
+      apiTransport = ApiTransport(
+        session: AccountSession(Instances.sp, refreshTokens: (_) async => null),
+        client: MockClient((request) async {
+          paths.add(request.url.path);
+          return http.Response(
+            '{"code":0,"data":{"id":73,"title":"Post"}}',
+            200,
+          );
+        }),
+        version: 'test',
+        credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
+      );
+      addTearDown(apiTransport.close);
+      final search = AnimeSearchController(initialSource: 2);
+      addTearDown(search.dispose);
+      search.input.text = 'gv73';
+      await search.submit();
+      expect(paths, ['/post/73']);
+      expect(search.history.value, ['gv73']);
+      expect(search.results.value.single.title, 'Post');
+      expect(repository.requests, isEmpty);
+      repository.ready.complete();
+    },
+  );
+
+  testWidgets(
+    'gv words use the selected source and retries retain the original result',
+    (tester) async {
+      final search = AnimeSearchController(
+        initialKeyword: 'gvoice',
+        initialSource: 2,
+      );
+      addTearDown(search.dispose);
+      repository.ready.complete();
+      await tester.pump();
+      expect(repository.requests.single.query, 'gvoice');
+      repository.requests.single.response.completeError(StateError('offline'));
+      await tester.pump();
+      expect(search.status.value, SearchStatus.failed);
+      final retry = search.submit();
+      await tester.pump();
+      final result = SourceSearchResult(
+        Series('s1', 'Original'),
+        source: 'adapter',
+        displayName: 'Adapter',
+      );
+      repository.requests.last.response.complete([result]);
+      await retry;
+      await search.submit();
+      expect(repository.requests, hasLength(2));
+      expect(search.results.value.single, same(result));
+      expect(result.cardData['title'], 'Original');
+    },
+  );
 
   testWidgets(
     'typing during startup, submitting and switching layout share one search',
@@ -105,14 +164,17 @@ void main() {
       repository.ready.complete();
       await tester.pump();
       expect(repository.requests, hasLength(4));
+      await tester.pump(const Duration(seconds: 9));
+      expect(repository.requests, hasLength(4));
+      expect(repository.requests.first.operation.isCancelled, isFalse);
       repository.requests.first.response.complete([
-        SourceSearchResult.internal({'title': 'visible'}),
-        SourceSearchResult.internal({'title': 'hidden', 'nsfw': true}),
+        SourceSearchResult.post({'title': 'visible'}),
+        SourceSearchResult.post({'title': 'hidden', 'nsfw': true}),
       ]);
       await tester.pump();
       expect(repository.requests, hasLength(5));
       expect(search.status.value, SearchStatus.loading);
-      expect(search.results.value.single['title'], 'visible');
+      expect(search.results.value.single.title, 'visible');
       contentFilter.value = false;
       expect(search.results.value, hasLength(2));
 
@@ -123,14 +185,14 @@ void main() {
       expect(stale.every((r) => r.operation.isCancelled), isTrue);
       for (final request in stale) {
         request.response.complete([
-          SourceSearchResult.internal({'title': 'stale'}),
+          SourceSearchResult.post({'title': 'stale'}),
         ]);
       }
       repository.requests.last.response.complete([
-        SourceSearchResult.internal({'title': 'latest'}),
+        SourceSearchResult.post({'title': 'latest'}),
       ]);
       await tester.pump();
-      expect(search.results.value.single['title'], 'latest');
+      expect(search.results.value.single.title, 'latest');
       expect(search.history.value, ['second']);
       expect(search.status.value, SearchStatus.done);
     },
@@ -145,6 +207,9 @@ void main() {
       client: MockClient((request) async {
         final offset = request.url.queryParameters['offset']!;
         offsets.add(offset);
+        if (offset == '15' && offsets.length == 2) {
+          return http.Response('', 503);
+        }
         final rows = offset == '0' ? List.generate(15, (id) => {'id': id}) : [];
         return http.Response(jsonEncode({'data': rows}), 200);
       }),
@@ -155,10 +220,10 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: TagPage('动画', 0)));
     await tester.pumpAndSettle();
     expect(offsets, ['0']);
-    for (var i = 0; i < 2; i++) {
+    for (var i = 0; i < 3; i++) {
       await tester.drag(find.byType(GridView), const Offset(0, -300));
       await tester.pumpAndSettle();
     }
-    expect(offsets, ['0', '15']);
+    expect(offsets, ['0', '15', '15']);
   });
 }

@@ -48,16 +48,21 @@ void main() {
       final firstStarted = Completer<void>();
       final releaseFirst = Completer<void>();
       final tokens = <String>[];
+      final previousTokens = <String?>[];
       server.listen((request) async {
         final body = await utf8.decoder.bind(request).join();
         final token = Uri.splitQueryString(body)['token']!;
         tokens.add(token);
+        previousTokens.add(
+          request.cookies.where((c) => c.name == 'previous').firstOrNull?.value,
+        );
         final sequence = tokens.length;
         if (sequence == 1) {
           firstStarted.complete();
           await releaseFirst.future;
         }
         request.response.cookies.addAll([
+          Cookie('previous', token)..path = '/api',
           Cookie('credential', '$token-$sequence')..path = '/media',
           Cookie('session_key', 'selected')..path = '/media',
           Cookie('unrelated', 'excluded')..path = '/',
@@ -107,11 +112,10 @@ void main() {
       final first = adapter.resolvePlaybackMedia('A%2BB', skipValidation: true);
       await firstStarted.future;
       final second = adapter.resolvePlaybackMedia('C', skipValidation: true);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(tokens, ['A+B']);
       releaseFirst.complete();
       final results = await Future.wait([first, second]);
       expect(tokens, ['A+B', 'C']);
+      expect(previousTokens, [null, 'A+B']);
       for (var i = 0; i < results.length; i++) {
         final media = results[i];
         expect(media.url, '$base/media/video.mp4');

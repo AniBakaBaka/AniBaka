@@ -1,20 +1,24 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 @immutable
 class PlaybackEpisode {
   const PlaybackEpisode({required this.title, required this.lines});
 
-  static const separator = '\$';
-
   final String title;
   final List<String> lines;
-
-  int get lineCount => lines.length;
 
   Iterable<int> get availableLineIndexes sync* {
     for (var i = 0; i < lines.length; i++) {
       if (lines[i].isNotEmpty) yield i + 1;
     }
+  }
+
+  int? playableLine(int preferred) {
+    if (lineAt(preferred) != null) return preferred;
+    final index = lines.indexWhere((line) => line.isNotEmpty);
+    return index < 0 ? null : index + 1;
   }
 
   /// Preferred route first, followed by each remaining distinct media token.
@@ -35,124 +39,84 @@ class PlaybackEpisode {
         ? lines[index]
         : null;
   }
-
-  String serialize() =>
-      lines.isEmpty ? title : '$title$separator${lines.join(separator)}';
-
-  static PlaybackEpisode? parse(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) return null;
-
-    final titleEnd = trimmed.indexOf(separator);
-    if (titleEnd < 0) {
-      return PlaybackEpisode(title: trimmed, lines: const []);
-    }
-
-    final title = trimmed.substring(0, titleEnd).trim();
-    final lines = trimmed.substring(titleEnd + 1).split(separator);
-    for (var i = 0; i < lines.length; i++) {
-      lines[i] = lines[i].trim();
-    }
-
-    return PlaybackEpisode(title: title, lines: lines);
-  }
 }
 
-class PlaybackEpisodeCatalog {
-  PlaybackEpisodeCatalog._();
+abstract final class PlaybackEpisodeCatalog {
+  static const _separator = r'$';
+  // 只规范序号的前导零与标题分隔符，保留集号（含半集）和副标题。
+  static final _ordinal = RegExp(r'^(\d+)(\.\d+)?(?:[\s.、:：]+|$)');
 
-  /// 从 Map 数据中提取已解析的剧集列表。
-  static List<PlaybackEpisode> episodesOf(
-    Map data, {
-    bool mergeDuplicateTitles = false,
-  }) {
-    final rawList = data['videoList'];
-    if (rawList is List<PlaybackEpisode>) return rawList;
-    if (rawList is List) {
-      final episodes = parse(
-        rawList,
-        mergeDuplicateTitles: mergeDuplicateTitles,
-      );
-      if (episodes.isNotEmpty) return episodes;
-    }
-    final raw = data['videos'];
-    if (raw is! String || raw.isEmpty) return const [];
-    return parse(raw.split('\n'), mergeDuplicateTitles: mergeDuplicateTitles);
+  static Object _key(String title) {
+    final match = _ordinal.matchAsPrefix(title);
+    if (match == null) return title;
+    final digits = match[1]!;
+    return (
+      int.tryParse(digits) ?? digits,
+      match[2],
+      title.substring(match.end),
+    );
   }
 
-  /// 计算剧集总数。
+  // 旧格式的 videoList 有内容时优先，否则按行读取 videos。
+  static Iterable<(String, Object, int)> _rows(Map data) sync* {
+    final list = data['videoList'];
+    final videos = data['videos'];
+    for (final rows in <Iterable<Object?>>[
+      if (list is List) list,
+      if (videos is String) LineSplitter.split(videos),
+    ]) {
+      var found = false;
+      for (final row in rows) {
+        if (row is PlaybackEpisode) {
+          yield (row.title.trim(), row, -1);
+        } else if (row is String && row.trim().isNotEmpty) {
+          final end = row.indexOf(_separator);
+          yield ((end < 0 ? row : row.substring(0, end)).trim(), row, end);
+        } else {
+          continue;
+        }
+        found = true;
+      }
+      if (found) return;
+    }
+  }
+
+  static List<PlaybackEpisode> episodesOf(Map data) {
+    final list = data['videoList'];
+    if (list is List<PlaybackEpisode>) return list;
+
+    final byTitle = <Object, PlaybackEpisode>{};
+    for (final (title, row, end) in _rows(data)) {
+      final episode = byTitle.putIfAbsent(
+        _key(title),
+        () => PlaybackEpisode(
+          title: title,
+          lines: List<String>.empty(growable: true),
+        ),
+      );
+      if (row is PlaybackEpisode) {
+        episode.lines.addAll(row.lines);
+      } else if (end >= 0) {
+        final text = row as String;
+        var start = end + 1;
+        while (true) {
+          final next = text.indexOf(_separator, start);
+          episode.lines.add(
+            text.substring(start, next < 0 ? null : next).trim(),
+          );
+          if (next < 0) break;
+          start = next + 1;
+        }
+      }
+    }
+    return byTitle.values.toList(growable: false);
+  }
+
   static int countFrom(Map data) {
-    final rawList = data['videoList'];
-    if (rawList is List<PlaybackEpisode>) return rawList.length;
-    if (rawList is List) {
-      final count = rawList
-          .where(
-            (item) =>
-                item is PlaybackEpisode ||
-                (item is String && item.trim().isNotEmpty),
-          )
-          .length;
-      if (count > 0) return count;
-    }
-    final raw = data['videos'];
-    return raw is String ? _nonBlankLine.allMatches(raw).length : 0;
+    final list = data['videoList'];
+    if (list is List<PlaybackEpisode>) return list.length;
+    return {for (final (title, _, _) in _rows(data)) _key(title)}.length;
   }
-
-  // `\s*` may cross blank lines, so each match ends on a distinct line.
-  static final _nonBlankLine = RegExp(r'^\s*\S', multiLine: true);
-
-  /// 解析序列化字符串集合为 [PlaybackEpisode] 列表。
-  static List<PlaybackEpisode> parse(
-    Iterable<Object?> values, {
-    bool mergeDuplicateTitles = false,
-  }) {
-    final slotOf = mergeDuplicateTitles ? <String, int>{} : null;
-    final episodes = <PlaybackEpisode>[];
-    Map<int, List<String>>? mergedLines;
-
-    for (final value in values) {
-      final episode = switch (value) {
-        PlaybackEpisode() => value,
-        String() => PlaybackEpisode.parse(value),
-        _ => null,
-      };
-      if (episode == null) continue;
-      if (slotOf == null) {
-        episodes.add(episode);
-        continue;
-      }
-
-      final key = _mergeKey(episode.title);
-      final slot = slotOf[key];
-      if (slot == null) {
-        slotOf[key] = episodes.length;
-        episodes.add(episode);
-      } else {
-        final existing = episodes[slot];
-        ((mergedLines ??= {})[slot] ??= List<String>.of(
-          existing.lines,
-        )).addAll(episode.lines);
-      }
-    }
-
-    for (final entry
-        in mergedLines?.entries ?? const <MapEntry<int, List<String>>>[]) {
-      episodes[entry.key] = PlaybackEpisode(
-        title: episodes[entry.key].title,
-        lines: entry.value,
-      );
-    }
-
-    return episodes;
-  }
-
-  static String _mergeKey(String title) {
-    final trimmed = title.trim();
-    final normalized = trimmed.replaceFirst(_titlePrefix, '').trim();
-    return normalized.isEmpty ? trimmed : normalized;
-  }
-
-  static final _titlePrefix = RegExp(r'^\d+[\s.、:：]*');
 
   /// 按搜索词和正倒序过滤剧集下标。
   static List<int> filterIndexes(

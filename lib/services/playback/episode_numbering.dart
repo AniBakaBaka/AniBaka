@@ -1,6 +1,8 @@
 /// 集号解析：在源数组下标、标题里的集号与 Bangumi 的集序之间换算。
 library;
 
+import 'package:baka/models/playback_episode.dart';
+
 /// 从分集标题里读集号；排除分辨率、年份这类数字。
 int? parseEpisodeNumber(String title) {
   final text = title.trim();
@@ -30,56 +32,80 @@ int? parseEpisodeNumber(String title) {
 }
 
 class EpisodeNumbering {
+  // 播放请求共享只读剧集目录；目录释放时，对应的索引也可回收。
+  static final _catalogs = Expando<EpisodeNumbering>();
+  factory EpisodeNumbering.forEpisodes(List<PlaybackEpisode> episodes) =>
+      _catalogs[episodes] ??= EpisodeNumbering(episodes.map((e) => e.title));
+
   EpisodeNumbering(Iterable<String> titles)
-    : _numbers = titles.map(parseEpisodeNumber).toList() {
+    : _numbers = titles.map(parseEpisodeNumber).toList(growable: false) {
     final numbered = <int, int>{};
-    final extras = <int>[];
+    var inOrder = true;
+    var previous = 0;
     for (var i = 0; i < _numbers.length; i++) {
       final number = _numbers[i];
-      if (number == null) {
-        extras.add(i);
-      } else if (numbered.containsKey(number)) {
-        return;
-      } else {
-        numbered[number] = i;
-      }
+      if (number == null) continue;
+      if (numbered.containsKey(number)) return;
+      if (number < previous || numbered.length != i) inOrder = false;
+      numbered[number] = i;
+      previous = number;
     }
-    if (numbered.isEmpty) return;
     _byNumber = numbered;
+    if (inOrder) return;
     _order = [
       ...(numbered.keys.toList()..sort()).map((n) => numbered[n]!),
-      ...extras,
+      for (var i = 0; i < _numbers.length; i++)
+        if (_numbers[i] == null) i,
     ];
-    _positions = {for (var i = 0; i < _order.length; i++) _order[i]: i};
+    _positions = List.filled(_order.length, 0);
+    for (var i = 0; i < _order.length; i++) {
+      _positions[_order[i]] = i;
+    }
   }
 
   final List<int?> _numbers;
   Map<int, int> _byNumber = const {};
   List<int> _order = const [];
-  Map<int, int> _positions = const {};
+  List<int> _positions = const [];
 
-  bool get isUsable => _order.isNotEmpty;
+  bool get isUsable => _byNumber.isNotEmpty;
   int? numberAt(int index) => isUsable && index >= 0 && index < _numbers.length
       ? _numbers[index]
       : null;
   int? indexOfNumber(int number) => _byNumber[number];
   int? nextIndex(int index) => _adjacent(index, 1);
   int? previousIndex(int index) => _adjacent(index, -1);
+  int remainingAfter(int index) => _numbers.length - 1 - _position(index);
+
+  int _position(int index) => _positions.isEmpty ? index : _positions[index];
 
   int? _adjacent(int index, int step) {
     if (index < 0 || index >= _numbers.length) return null;
-    final position = (_positions[index] ?? index) + step;
+    final position = _position(index) + step;
     if (position < 0 || position >= _numbers.length) return null;
-    return isUsable ? _order[position] : position;
+    return _order.isEmpty ? position : _order[position];
   }
 }
 
+/// Bangumi 分集按数值 `sort` 升序排列。取第一个匹配，保留半集和缺集。
 Map<String, dynamic>? findBgmEpisode(
   List<Map<String, dynamic>> episodes,
   int? number,
-) => number == null
-    ? null
-    : episodes.where((episode) => episode['sort'] == number).firstOrNull;
+) {
+  if (number == null) return null;
+  var low = 0, high = episodes.length;
+  while (low < high) {
+    final mid = (low + high) ~/ 2;
+    if ((episodes[mid]['sort'] as num) < number) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low < episodes.length && episodes[low]['sort'] == number
+      ? episodes[low]
+      : null;
+}
 
 const _implausibleNumbers = <int>{360, 480, 540, 576, 720, 1080, 1440, 2160};
 

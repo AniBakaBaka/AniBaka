@@ -32,6 +32,17 @@ class PlaybackCatalog {
 
   bool get isEmpty => episodes.isEmpty;
 
+  String? episodeToken([String? preferred]) {
+    for (final episode in episodes) {
+      for (final token in episode.lines) {
+        if (token.isNotEmpty && (preferred == null || token == preferred)) {
+          return token;
+        }
+      }
+    }
+    return null;
+  }
+
   factory PlaybackCatalog.fromSources(List<Source> sources) {
     final prefix = <_EpisodeSlot>[];
     Map<int, _EpisodeSlot>? sparse;

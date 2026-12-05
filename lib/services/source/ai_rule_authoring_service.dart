@@ -26,7 +26,7 @@ class AiRuleAuthoringService {
   AiRuleAuthoringService({
     Dio? modelClient,
     RuleValidationRunner? validationRunner,
-    SiteProbeService? probeService,
+    this._probeService,
     Future<void> Function(Uri)? uriValidator,
     this.includeBundledExamples = true,
   }) : _modelClient =
@@ -40,10 +40,8 @@ class AiRuleAuthoringService {
              ),
            ),
        _validationRunner = validationRunner ?? RuleValidationRunner(),
-       _probeService = probeService ?? SiteProbeService(),
        _uriValidator = uriValidator ?? SiteProbeService.validatePublicUri;
 
-  static const int maxRounds = 25;
   static const int maxProbes = 60;
   static const int maxCandidates = 15;
 
@@ -58,7 +56,7 @@ class AiRuleAuthoringService {
 
   final Dio _modelClient;
   final RuleValidationRunner _validationRunner;
-  final SiteProbeService _probeService;
+  SiteProbeService? _probeService;
   final Future<void> Function(Uri) _uriValidator;
   final bool includeBundledExamples;
   final CancelToken _cancelToken = CancelToken();
@@ -66,13 +64,12 @@ class AiRuleAuthoringService {
       'anibaka_session_${DateTime.now().millisecondsSinceEpoch}';
 
   bool _cancelled = false;
-  late String _targetId;
 
   void dispose() {
     if (_cancelled) return;
     _cancelled = true;
     _cancelToken.cancel('AI rule authoring cancelled');
-    _probeService.dispose();
+    _probeService?.dispose();
     _validationRunner.dispose();
     _modelClient.close(force: true);
   }
@@ -112,7 +109,7 @@ class AiRuleAuthoringService {
     }
     await _uriValidator(siteUri);
 
-    _targetId = seed.currentConfig?.id ?? _newSourceId(siteUri.host);
+    final targetId = seed.currentConfig?.id ?? _newSourceId(siteUri.host);
     if (includeBundledExamples) await BundledRuleStore.load();
     final messages = <Map<String, String>>[
       {
@@ -126,12 +123,9 @@ class AiRuleAuthoringService {
     RuleValidationReport? lastValidation;
 
     final isUnlimited = seed.maxRounds <= 0;
-    final effectiveMaxRounds = isUnlimited ? 999999 : seed.maxRounds;
-    final effectiveMaxProbes = isUnlimited
-        ? 999999
-        : math.max(maxProbes, effectiveMaxRounds * 3);
+    final probeLimit = math.max(maxProbes, seed.maxRounds * 3);
 
-    for (var round = 1; round <= effectiveMaxRounds; round++) {
+    for (var round = 1; isUnlimited || round <= seed.maxRounds; round++) {
       _throwIfCancelled();
       onProgress(
         RuleAuthoringProgress(
@@ -139,7 +133,7 @@ class AiRuleAuthoringService {
           stage: 'model',
           message: isUnlimited
               ? '正在请求模型分析（第 $round 轮·不限轮数）'
-              : '正在请求模型分析（$round/$effectiveMaxRounds）',
+              : '正在请求模型分析（$round/${seed.maxRounds}）',
         ),
       );
       final content = await _complete(provider, messages);
@@ -180,7 +174,9 @@ class AiRuleAuthoringService {
             });
             continue;
           }
-          final remaining = effectiveMaxProbes - probeCount;
+          final remaining = isUnlimited
+              ? 4
+              : math.min(4, probeLimit - probeCount);
           if (remaining <= 0) {
             messages.add({
               'role': 'user',
@@ -189,7 +185,7 @@ class AiRuleAuthoringService {
             });
             continue;
           }
-          final batch = rawRequests.take(remaining < 4 ? remaining : 4);
+          final batch = rawRequests.take(remaining);
           final results = <Map<String, dynamic>>[];
           for (final raw in batch) {
             _throwIfCancelled();
@@ -204,10 +200,11 @@ class AiRuleAuthoringService {
                   stage: 'probe',
                   message: isUnlimited
                       ? '正在探测站点（已探测 $probeCount 次）：${_displayHost(request.url)}'
-                      : '正在探测站点（$probeCount/$effectiveMaxProbes）：${_displayHost(request.url)}',
+                      : '正在探测站点（$probeCount/$probeLimit）：${_displayHost(request.url)}',
                 ),
               );
-              results.add(await _probeService.execute(request));
+              final probe = _probeService ??= SiteProbeService();
+              results.add(await probe.execute(request));
             } catch (error) {
               results.add({'error': SiteProbeService.safeError(error)});
             }
@@ -252,7 +249,7 @@ class AiRuleAuthoringService {
           );
           try {
             candidate = CustomSourceConfig(
-              id: _targetId,
+              id: targetId,
               name:
                   (action['name'] ??
                           (rawRule is Map ? rawRule['name'] : null) ??
@@ -304,26 +301,6 @@ class AiRuleAuthoringService {
           break;
 
         case 'abort':
-          if (round < effectiveMaxRounds &&
-              probeCount < 8 &&
-              candidateCount == 0) {
-            onProgress(
-              RuleAuthoringProgress(
-                round: round,
-                stage: 'summary',
-                message: '直接访问受限，AI 正在继续尝试浏览器渲染和其他公开入口。',
-              ),
-            );
-            messages.add({
-              'role': 'user',
-              'content': jsonEncode({
-                'type': 'continue_required',
-                'message':
-                    '不能仅因少量 403/404 就放弃。继续调查主页、www/裸域、robots.txt、sitemap、公开 JS、移动端入口；直接请求受限时使用 render=true 的 WebView 探测，或提交 useWebview/sniff(goal=html) 候选规则验证。',
-              }),
-            });
-            break;
-          }
           final reason = _publicSummary(
             action['reasonZh'] ?? action['summary'] ?? action['reason'],
           );
@@ -343,9 +320,7 @@ class AiRuleAuthoringService {
     final suffix = lastValidation == null
         ? ''
         : '，最后失败于 ${lastValidation.stage}：${lastValidation.message}';
-    throw AiRuleAuthoringException(
-      isUnlimited ? 'AI 探索已终止$suffix' : '已达到 $effectiveMaxRounds 轮上限$suffix',
-    );
+    throw AiRuleAuthoringException('已达到 ${seed.maxRounds} 轮上限$suffix');
   }
 
   Future<String> _complete(

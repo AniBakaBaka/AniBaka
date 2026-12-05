@@ -28,7 +28,6 @@ class RuleAuthoringSeed {
     required this.siteUrl,
     required this.keyword,
     this.instructions = '',
-    this.sourceKey,
     this.currentConfig,
     this.seriesId,
     this.episodeId,
@@ -40,7 +39,6 @@ class RuleAuthoringSeed {
   final String siteUrl;
   final String keyword;
   final String instructions;
-  final String? sourceKey;
   final CustomSourceConfig? currentConfig;
   final String? seriesId;
   final String? episodeId;

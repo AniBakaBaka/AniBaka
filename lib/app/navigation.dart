@@ -1,9 +1,12 @@
 import 'package:baka/instance.dart';
+import 'package:baka/core/app_logger.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/pages/login/login_page.dart';
 import 'package:baka/pages/player/player_page.dart';
 import 'package:baka/pages/search/search_page.dart';
 import 'package:baka/pages/source/source_management_page.dart';
+import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_placeholder.dart';
 import 'package:baka/widgets/platform/tv/tv_anime_detail.dart';
 import 'package:flutter/material.dart';
@@ -76,6 +79,30 @@ abstract final class NavigationService {
         ),
       ),
     );
+  }
+
+  static Future<void> openSeries(
+    BuildContext context,
+    SourceSearchResult item,
+  ) async {
+    String message;
+    try {
+      final request = await sourceRepository.buildPlaybackRequest(item);
+      if (!context.mounted) return;
+      if (request != null) {
+        toPlayback(context, request, autoMatch: false);
+        return;
+      }
+      message = '未找到剧集数据: ${item.displayName}';
+    } catch (error, stack) {
+      Log.w('Search', '打开 ${item.displayName} 失败', error, stack);
+      message = '打开失败: ${item.displayName}';
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
   }
 
   static void toSearch(
