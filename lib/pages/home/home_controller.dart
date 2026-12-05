@@ -3,11 +3,9 @@ import 'package:baka/core/content_filter.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/models/anime_filter.dart';
-import 'package:baka/models/anime_detail_view_data.dart';
 import 'package:flutter/foundation.dart';
 
 import 'package:baka/api/bgm.dart';
-import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/api/post.dart';
 import 'package:baka/core/app_storage.dart';
 
@@ -17,11 +15,6 @@ typedef HomeItems = List<HomeItem>;
 /// 首页的数据与请求状态。各板块独立通知 UI，网络结果缓存 24 小时。
 class HomeController {
   static const List<int> rankDays = [1000, 90, 30, 2];
-
-  static final TtlCache _homeCache = TtlCache(
-    AppStorage.homeCacheBox,
-    ttl: const Duration(hours: 24),
-  );
 
   static final _requests = RequestCache<String, HomeItems>(limit: 0);
 
@@ -33,7 +26,7 @@ class HomeController {
   final ValueNotifier<List<HomeItems>> schedule = ValueNotifier(
     _emptyGroups(7),
   );
-  final ranks = ValueNotifier(_emptyGroups(rankDays.length));
+  final ranks = ValueNotifier(List<HomeItems?>.filled(rankDays.length, null));
   final ValueNotifier<int> week = ValueNotifier(DateTime.now().weekday - 1);
   final ValueNotifier<int> rankIndex = ValueNotifier(0);
   final filter = ValueNotifier(AnimeFilter.presets.first);
@@ -53,8 +46,7 @@ class HomeController {
     _swipersKey = _swiperCacheKey(_seasonStart(_now()));
     if (!Instances.isTV) {
       swipers.value = _cachedItems(_swipersKey, allowExpired: true) ?? const [];
-      ranks.value[0] =
-          _cachedItems('home_rank_bgm_v2_0', allowExpired: true) ?? const [];
+      ranks.value[0] = _cachedItems('home_rank_bgm_v2_0', allowExpired: true);
     }
     if (Instances.isDesktopPlatform) {
       final cached = peekBgmCalendar(allowExpired: true);
@@ -102,12 +94,16 @@ class HomeController {
   }
 
   Future<bool> loadMore() async {
-    while (!_disposed && _firstPage != null) {
-      await _firstPage!.result;
-    }
     if (_disposed) return false;
+    final request = _feedRequest;
+    final first = _firstPage;
+    if (first != null) {
+      final ready = await first.result;
+      if (request != _feedRequest) return !_disposed;
+      if (!ready) return false;
+    }
     if (_loadingFeed) return true;
-    return _loadPage(_nextPage, _feedRequest);
+    return _loadPage(_nextPage, request);
   }
 
   Future<bool> _loadPage(int page, int request, {bool force = false}) async {
@@ -239,25 +235,6 @@ class HomeController {
     // 不把上游空响应缓存一天；同季已有内容可保留，后续刷新还能重试。
     if (items.isEmpty) throw StateError('Bangumi 当季暂无可展示的番剧');
 
-    await Future.wait(
-      items.map((item) async {
-        final bgmId = item['bgmId'] as int;
-        item['bannerImageUrl'] = resolveCoverImage(item)!;
-        try {
-          // 横图只是增强：补图失败或超时仍使用 Bangumi 封面。
-          final detail = await AniBakaApi.getAnimeDetail(
-            bgmId,
-          ).timeout(const Duration(seconds: 8));
-          final url = AnimeDetailViewData.pickTmdbBackdrop(detail);
-          if (url != null) {
-            item['backdropUrl'] = url;
-            item['bannerImageUrl'] = url;
-          }
-        } catch (error) {
-          Log.w('Home', 'home swiper backdrop $bgmId: $error');
-        }
-      }),
-    );
     return items;
   }
 
@@ -275,6 +252,9 @@ class HomeController {
       if (!_disposed) ranks.value = List.of(ranks.value)..[index] = items;
     } catch (error) {
       Log.w('Home', 'home rank $index: $error');
+      if (!_disposed && ranks.value[index] == null) {
+        ranks.value = List.of(ranks.value)..[index] = const [];
+      }
     }
   }
 
@@ -288,7 +268,7 @@ class HomeController {
   Future<void> selectRank(int index) async {
     if (rankIndex.value == index) return;
     rankIndex.value = index;
-    if (ranks.value[index].isEmpty) await loadRank();
+    if (ranks.value[index]?.isNotEmpty != true) await loadRank();
   }
 
   Future<void> loadSchedule({bool force = false}) async {
@@ -313,13 +293,13 @@ class HomeController {
 
     return _requests.get(key, () async {
       final data = await loader();
-      await _homeCache.write(key, data);
+      await AppStorage.homeCache.write(key, data);
       return data;
     });
   }
 
   static HomeItems? _cachedItems(String key, {bool allowExpired = false}) {
-    final cached = _homeCache.read(key, allowExpired: allowExpired);
+    final cached = AppStorage.homeCache.read(key, allowExpired: allowExpired);
     return cached is List ? cached.cast<Map>() : null;
   }
 }

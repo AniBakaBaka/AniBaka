@@ -94,7 +94,7 @@ class AppRuntime {
     final imageClient = NetworkService.createClient();
     final imageCache = MonitoredImageCache(
       Config(
-        'libCachedImageData',
+        DefaultCacheManager.key,
         fileService: HttpFileService(httpClient: imageClient),
       ),
       networkNotices,
@@ -102,8 +102,11 @@ class AppRuntime {
     CachedNetworkImageProvider.defaultCacheManager = imageCache;
     _cleanup.add(imageClient.close);
     _cleanup.add(imageCache.dispose);
-    _cleanup.add(() {
+    _cleanup.add(() async {
       networkNotices.dispose();
+      if (_closing != null && PlaybackSettingsService.getClearCacheOnExit()) {
+        await AppStorage.clearAllCache();
+      }
       if (identical(
         CachedNetworkImageProvider.defaultCacheManager,
         imageCache,
@@ -254,9 +257,6 @@ class AppRuntime {
     }
     playbacks.clear();
     await _releaseResources();
-    if (PlaybackSettingsService.getClearCacheOnExit()) {
-      await AppStorage.clearAllCache();
-    }
     await Hive.close();
     Log.i('App', 'Closed');
     await Log.flush();

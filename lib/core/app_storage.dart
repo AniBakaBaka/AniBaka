@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
 
 import 'package:baka/core/app_logger.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:file/local.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:hive/hive.dart';
 import 'package:path_provider/path_provider.dart';
@@ -48,9 +49,12 @@ abstract final class AppStorage {
   static Box<List> get customSourcesBox => Hive.box<List>(customSourcesBoxName);
   static Box<List> get downloadTasksBox => Hive.box<List>(downloadTasksBoxName);
   static Box<List> get playHistoryBox => Hive.box<List>(playHistoryBoxName);
-  static Box<Map> get threadCommentsBox => Hive.box<Map>(threadCommentsBoxName);
-  static Box<Map> get bgmCacheBox => Hive.box<Map>(bgmCacheBoxName);
-  static Box<Map> get homeCacheBox => Hive.box<Map>(homeCacheBoxName);
+  static const threadComments = TtlCache._(
+    threadCommentsBoxName,
+    Duration(hours: 1),
+  );
+  static const bgmCache = TtlCache._(bgmCacheBoxName, Duration(days: 7));
+  static const homeCache = TtlCache._(homeCacheBoxName, Duration(days: 1));
 
   /// [hiveDirectory] enables backups of boxes rebuilt during recovery.
   static Future<void> init({
@@ -125,16 +129,17 @@ abstract final class AppStorage {
     )).path;
   }
 
-  static Future<int>? _sizing;
+  static final _cacheSize = RequestCache<Null, int>(limit: 0);
 
   /// Bytes in the image and application caches, scanned off the UI isolate.
-  static Future<int> getCacheSize() => _sizing ??= _cacheDirectories()
-      .then((paths) => Isolate.run(() => _sizeOf(paths)))
-      .whenComplete(() => _sizing = null);
+  static Future<int> getCacheSize() => _cacheSize.get(null, () async {
+    final paths = await _cacheDirectories();
+    return Isolate.run(() => _sizeOf(paths));
+  });
 
   static Future<bool> clearAllCache() async {
     try {
-      await DefaultCacheManager().emptyCache();
+      await CachedNetworkImageProvider.defaultCacheManager.emptyCache();
       final paths = await _cacheDirectories();
       await Isolate.run(() => _clear(paths));
       Log.i('Storage', 'Cache cleared');
@@ -142,37 +147,32 @@ abstract final class AppStorage {
     } catch (error, stack) {
       Log.w('Storage', 'Cache clear failed', error, stack);
       return false;
+    } finally {
+      _cacheSize.clear();
     }
   }
 
   static Future<List<String>> _cacheDirectories() async {
+    final paths = const LocalFileSystem().path;
     final temp = (await getTemporaryDirectory()).path;
-    final images = '$temp${Platform.pathSeparator}${DefaultCacheManager.key}';
+    final images = paths.join(temp, DefaultCacheManager.key);
     final app = (await getApplicationCacheDirectory()).path;
     // The Windows temporary directory is shared system-wide; never scan or
     // clear it as a whole.
-    return [images, if (!_samePath(app, temp) && !_samePath(app, images)) app];
+    if (paths.equals(app, temp) || paths.isWithin(app, temp)) return [images];
+    return [
+      images,
+      if (!paths.equals(app, images) && !paths.isWithin(images, app)) app,
+    ];
   }
 
-  static bool _samePath(String a, String b) {
-    String normalize(String path) {
-      var value = path.replaceAll('\\', '/');
-      while (value.endsWith('/')) {
-        value = value.substring(0, value.length - 1);
-      }
-      return Platform.isWindows ? value.toLowerCase() : value;
-    }
-
-    return normalize(a) == normalize(b);
-  }
-
-  static int _sizeOf(List<String> paths) {
+  static Future<int> _sizeOf(List<String> paths) async {
     var total = 0;
     for (final path in paths) {
       try {
-        for (final entity in Directory(
+        await for (final entity in Directory(
           path,
-        ).listSync(recursive: true, followLinks: false)) {
+        ).list(recursive: true, followLinks: false)) {
           if (entity is File) {
             final size = entity.statSync().size;
             if (size > 0) total += size;
@@ -185,15 +185,15 @@ abstract final class AppStorage {
     return total;
   }
 
-  static void _clear(List<String> paths) {
+  static Future<void> _clear(List<String> paths) async {
     for (final path in paths) {
       final directory = Directory(path);
       if (!directory.existsSync()) continue;
-      for (final entity in directory.listSync(followLinks: false)) {
+      await for (final entity in directory.list(followLinks: false)) {
         try {
           entity.deleteSync(recursive: true);
-        } on FileSystemException {
-          // In use by another process; cleared next time.
+        } on PathNotFoundException {
+          // Another cache user already removed this entry.
         }
       }
     }
@@ -202,9 +202,10 @@ abstract final class AppStorage {
 
 /// Hive entries stored as `{data, timestamp}` and read back within [ttl].
 class TtlCache {
-  TtlCache(this._box, {required this.ttl});
+  const TtlCache._(this._name, this.ttl);
 
-  final Box<Map> _box;
+  final String _name;
+  Box<Map> get _box => Hive.box<Map>(_name);
   final Duration ttl;
 
   /// Unexpired data, or any data when [allowExpired] (stale-first display).
@@ -235,12 +236,12 @@ final class RequestCache<K, V> {
   final int limit;
   final Duration? ttl;
   final bool Function(V value)? shouldCache;
-  final LinkedHashMap<K, _CacheEntry<V>> _entries = LinkedHashMap();
+  final _entries = <K, ({Future<V> future, V value, int? expiresAt})>{};
   // Capacity/TTL apply to completed values. Evicting a running request would
   // start duplicate I/O and parsing when callers outnumber cache slots.
   final Map<K, Future<V>> _pending = {};
 
-  static int get _now => DateTime.now().millisecondsSinceEpoch;
+  static final _clock = Stopwatch()..start();
 
   Future<V> get(K key, Future<V> Function() load, {bool refresh = false}) {
     final active = _pending[key];
@@ -248,23 +249,22 @@ final class RequestCache<K, V> {
     final cached = refresh ? null : _fresh(key);
     if (cached != null) return cached.future;
 
-    late final Future<V> request;
-    // The async wrapper normalizes SynchronousFuture and synchronous throws.
-    Future<V> invoke() async => load();
-    request = invoke().then(
-      (value) {
-        if (identical(_pending[key], request)) {
-          _pending.remove(key);
-          _store(key, value, request, ttl);
+    final result = Completer<V>();
+    _pending[key] = result.future;
+    Future<V> loadValue() async {
+      try {
+        final value = await load();
+        if (identical(_pending[key], result.future)) {
+          _store(key, value, result.future, ttl);
         }
         return value;
-      },
-      onError: (Object error, StackTrace stack) {
-        if (identical(_pending[key], request)) _pending.remove(key);
-        Error.throwWithStackTrace(error, stack);
-      },
-    );
-    return _pending[key] = request;
+      } finally {
+        if (identical(_pending[key], result.future)) _pending.remove(key);
+      }
+    }
+
+    result.complete(loadValue());
+    return result.future;
   }
 
   /// A completed, unexpired value for first-frame UI initialization.
@@ -288,10 +288,12 @@ final class RequestCache<K, V> {
     _pending.clear();
   }
 
-  _CacheEntry<V>? _fresh(K key) {
+  ({Future<V> future, V value, int? expiresAt})? _fresh(K key) {
     final entry = _entries.remove(key);
     if (entry == null) return null;
-    if (entry.expiresAt != null && _now >= entry.expiresAt!) return null;
+    if (entry.expiresAt case final at? when _clock.elapsedMicroseconds >= at) {
+      return null;
+    }
     _entries[key] = entry;
     return entry;
   }
@@ -299,21 +301,13 @@ final class RequestCache<K, V> {
   void _store(K key, V value, Future<V> future, Duration? ttl) {
     _entries.remove(key);
     if (limit == 0 || shouldCache?.call(value) == false) return;
-    while (_entries.length >= limit) {
-      _entries.remove(_entries.keys.first);
-    }
-    _entries[key] = _CacheEntry(
-      future,
-      value,
-      ttl == null ? null : _now + ttl.inMilliseconds,
+    if (_entries.length == limit) _entries.remove(_entries.keys.first);
+    _entries[key] = (
+      future: future,
+      value: value,
+      expiresAt: ttl == null
+          ? null
+          : _clock.elapsedMicroseconds + ttl.inMicroseconds,
     );
   }
-}
-
-final class _CacheEntry<V> {
-  const _CacheEntry(this.future, this.value, this.expiresAt);
-
-  final Future<V> future;
-  final V value;
-  final int? expiresAt;
 }

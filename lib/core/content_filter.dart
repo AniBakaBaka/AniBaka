@@ -26,9 +26,16 @@ class ContentFilter extends ValueNotifier<bool> {
 
   bool allows(Map item) => !value || !isNsfw(item);
 
-  List<T> visibleItems<T extends Map>(List<T> items) => value
-      ? items.where((item) => !isNsfw(item)).toList(growable: false)
-      : items;
+  List<T> visibleItems<T extends Map>(List<T> items) {
+    if (!value) return items;
+    final hidden = items.indexWhere(isNsfw);
+    if (hidden < 0) return items;
+    return [
+      ...items.take(hidden),
+      for (var i = hidden + 1; i < items.length; i++)
+        if (!isNsfw(items[i])) items[i],
+    ];
+  }
 }
 
 /// Keeps the display list indexable while filtering only newly appended pages.
@@ -49,13 +56,16 @@ class FilteredPages<T> extends ChangeNotifier
       ? _visible ??= _items.where((item) => !isHidden(item)).toList()
       : _items;
 
-  void addPage(List<T> page, {bool reset = false}) {
+  void addPage(Iterable<T> page, {bool reset = false}) {
     if (reset) {
       _items = List.of(page);
       _visible = null;
     } else {
+      final start = _items.length;
       _items.addAll(page);
-      _visible?.addAll(page.where((item) => !isHidden(item)));
+      _visible?.addAll(
+        _items.getRange(start, _items.length).where((item) => !isHidden(item)),
+      );
     }
     notifyListeners();
   }
@@ -80,8 +90,10 @@ class ContentVisibility extends ChangeNotifier {
   static String _fingerprint(String content) =>
       sha256.convert(utf8.encode(content)).toString();
 
-  bool isDismissed(String id, String content) =>
-      Instances.sp.getString(_key(id)) == _fingerprint(content);
+  bool isDismissed(String id, String content) {
+    final saved = Instances.sp.getString(_key(id));
+    return saved != null && saved == _fingerprint(content);
+  }
 
   Future<void> dismiss(String id, String content) async {
     await Instances.sp.setString(_key(id), _fingerprint(content));

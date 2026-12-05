@@ -13,6 +13,8 @@ import 'package:baka/pages/login/qr_scanner_page.dart';
 import 'package:baka/pages/thread/thread_controller.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/comment/comment_widget.dart';
+import 'package:baka/widgets/common/refresh.dart';
+import 'package:baka/widgets/common/retained_tab.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -24,7 +26,8 @@ class ThreadPage extends StatefulWidget {
   State<ThreadPage> createState() => _ThreadPageState();
 }
 
-class _ThreadPageState extends State<ThreadPage> {
+class _ThreadPageState extends State<ThreadPage>
+    with SingleTickerProviderStateMixin {
   static final _gvRegex = RegExp(r'^gv(\d+)$');
   final _tabs = [
     (name: '#茶馆', feed: ThreadController(6)),
@@ -34,39 +37,43 @@ class _ThreadPageState extends State<ThreadPage> {
     (name: '#反馈', feed: ThreadController(9)),
     (name: '#里世界', feed: ThreadController(10)),
   ];
-  final _pageController = PageController();
+  late final _channels = TabController(
+    length: _tabs.length,
+    vsync: this,
+    animationDuration: Duration.zero,
+  );
   final _watchRooms = ValueNotifier(
     const AsyncSnapshot<List<WatchPartyInvite>>.nothing(),
   );
   final _joiningRoomCode = ValueNotifier('');
   Completer<void>? _watchRoomsAbort;
-
-  /// Only the header depends on the selected tab; the pages do not rebuild.
-  final _index = ValueNotifier(0);
+  int _visibleChannel = -1;
 
   @override
   void initState() {
     super.initState();
-    _tabs.first.feed!.load();
+    _channels.animation!.addListener(_loadChannel);
+    _loadChannel();
   }
 
   @override
   void dispose() {
-    _pageController.dispose();
+    _channels.dispose();
     for (final tab in _tabs) {
       tab.feed?.dispose();
     }
     _watchRoomsAbort?.complete();
     _watchRooms.dispose();
     _joiningRoomCode.dispose();
-    _index.dispose();
     super.dispose();
   }
 
-  void _switch(int i) {
-    if (i == _index.value) return;
-    _index.value = i;
-    final tab = _tabs[i].feed;
+  void _loadChannel() {
+    // Match PageView.onPageChanged while the gesture is still in progress.
+    final index = _channels.animation!.value.round();
+    if (_visibleChannel == index) return;
+    _visibleChannel = index;
+    final tab = _tabs[index].feed;
     if (tab == null) {
       _refreshWatchRooms();
     } else if (tab.comments.isEmpty) {
@@ -76,7 +83,7 @@ class _ThreadPageState extends State<ThreadPage> {
 
   Future<void> _sendComment() async {
     HapticFeedback.mediumImpact();
-    final tab = _tabs[_index.value].feed;
+    final tab = _tabs[_channels.index].feed;
     if (tab == null) {
       showSnackBar('一起看房间页不支持发帖');
       return;
@@ -150,23 +157,25 @@ class _ThreadPageState extends State<ThreadPage> {
       children: [
         _header(theme, isDark),
         Expanded(
-          child: PageView.builder(
-            controller: _pageController,
-            itemCount: _tabs.length,
-            onPageChanged: _switch,
-            itemBuilder: (_, i) {
-              final tab = _tabs[i].feed;
-              return tab == null
-                  ? ValueListenableBuilder(
-                      valueListenable: _watchRooms,
-                      builder: (_, snapshot, _) =>
-                          _watchPartyPage(theme, snapshot),
-                    )
-                  : ListenableBuilder(
-                      listenable: tab,
-                      builder: (_, _) => _page(tab, theme),
-                    );
-            },
+          child: TabBarView(
+            controller: _channels,
+            children: [
+              for (final channel in _tabs)
+                if (channel.feed case final tab?)
+                  ListenableBuilder(
+                    listenable: tab,
+                    builder: (_, _) => RetainedTab(
+                      keepAlive: tab.comments.isNotEmpty,
+                      child: _page(tab, theme),
+                    ),
+                  )
+                else
+                  ValueListenableBuilder(
+                    valueListenable: _watchRooms,
+                    builder: (_, snapshot, _) =>
+                        _watchPartyPage(theme, snapshot),
+                  ),
+            ],
           ),
         ),
       ],
@@ -197,12 +206,11 @@ class _ThreadPageState extends State<ThreadPage> {
       backgroundColor: theme.colorScheme.surface,
       displacement: 24,
       strokeWidth: 2.5,
-      child: NotificationListener<ScrollUpdateNotification>(
+      child: NotificationListener<ScrollNotification>(
         onNotification: (event) {
-          if (event.depth == 0 &&
-              event.metrics.extentAfter < 400 &&
-              tab.canLoadMore &&
-              tab == _tabs[_index.value].feed) {
+          if (tab.canLoadMore &&
+              approachesListEnd(event) &&
+              tab == _tabs[_channels.index].feed) {
             tab.load();
           }
           return false;
@@ -218,7 +226,7 @@ class _ThreadPageState extends State<ThreadPage> {
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
                 sliver: CommentList(
-                  comments: tab.isRefreshing && tab.comments.isEmpty
+                  comments: tab.hasMore && tab.comments.isEmpty
                       ? null
                       : tab.comments,
                   onReply: (text, rid, name) => _reply(tab, text, rid, name),
@@ -263,6 +271,7 @@ class _ThreadPageState extends State<ThreadPage> {
       displacement: 24,
       strokeWidth: 2.5,
       child: CustomScrollView(
+        key: const PageStorageKey('watchRooms'),
         physics: const AlwaysScrollableScrollPhysics(
           parent: BouncingScrollPhysics(),
         ),
@@ -284,7 +293,10 @@ class _ThreadPageState extends State<ThreadPage> {
                         ),
                       ),
                       FilledButton.tonalIcon(
-                        onPressed: _scanWatchParty,
+                        onPressed: () => NavigationService.push<void>(
+                          context,
+                          const QrScannerPage(),
+                        ),
                         icon: const Icon(Icons.qr_code_scanner_rounded),
                         label: const Text('扫一扫'),
                       ),
@@ -460,9 +472,6 @@ class _ThreadPageState extends State<ThreadPage> {
     }
   }
 
-  Future<void> _scanWatchParty() =>
-      NavigationService.push<void>(context, const QrScannerPage());
-
   Widget _header(ThemeData theme, bool isDark) {
     final top = MediaQuery.paddingOf(context).top;
     final borderColor = isDark
@@ -480,67 +489,42 @@ class _ThreadPageState extends State<ThreadPage> {
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 6, 10, 10),
-        child: ValueListenableBuilder(
-          valueListenable: _index,
-          builder: (_, index, _) => Row(
-            children: [
-              Expanded(child: _tabBar(theme, isDark, chipBg, index)),
-              const SizedBox(width: 8),
-              _refreshBtn(theme, isDark, chipBg, index),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _tabBar(ThemeData theme, bool isDark, Color chipBg, int index) {
-    return Container(
-      height: 40,
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: chipBg,
-        borderRadius: BorderRadius.circular(100),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
         child: Row(
           children: [
-            for (var i = 0; i < _tabs.length; i++)
-              _tabChip(i, i == index, theme, isDark),
+            Expanded(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: chipBg,
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: TabBar(
+                  controller: _channels,
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
+                  dividerHeight: 0,
+                  padding: const EdgeInsets.all(3),
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 14),
+                  indicatorSize: TabBarIndicatorSize.tab,
+                  indicator: BoxDecoration(
+                    color: theme.colorScheme.primary,
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  labelColor: theme.colorScheme.onPrimary,
+                  unselectedLabelColor: theme.colorScheme.onSurfaceVariant,
+                  onTap: (_) => HapticFeedback.lightImpact(),
+                  tabs: [
+                    for (final tab in _tabs) Tab(text: tab.name, height: 34),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ListenableBuilder(
+              listenable: _channels,
+              builder: (_, _) =>
+                  _refreshBtn(theme, isDark, chipBg, _channels.index),
+            ),
           ],
-        ),
-      ),
-    );
-  }
-
-  Widget _tabChip(int i, bool selected, ThemeData theme, bool isDark) {
-    final muted = isDark
-        ? Colors.white54
-        : theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.55) ??
-              Colors.black54;
-
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.lightImpact();
-        _pageController.jumpToPage(i);
-      },
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? theme.colorScheme.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(100),
-        ),
-        child: Text(
-          _tabs[i].name,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            letterSpacing: 0.3,
-            color: selected ? Colors.white : muted,
-          ),
         ),
       ),
     );

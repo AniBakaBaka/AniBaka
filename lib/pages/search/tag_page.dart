@@ -38,14 +38,19 @@ class _TagPageState extends State<TagPage> {
           : await getPost('', '', page, pageSize, uid: widget.uid);
       if (!mounted) return false;
       _items.addPage(
-        byTag ? convertBgmSubjectsToAppFormat(raw, compact: true) : raw,
+        byTag
+            ? [
+                for (final subject in raw.map(BgmInfo.fromJson))
+                  if (subject.displayTitle.isNotEmpty) subject.toSearchCard(),
+              ]
+            : raw,
         reset: page == 1,
       );
       _nextPage = raw.length == pageSize ? page + 1 : null;
       return _nextPage != null;
     } catch (error) {
       Log.w('Search', '加载条目失败: $error');
-      return false;
+      return _nextPage != null;
     }
   }
 

@@ -5,9 +5,7 @@ import 'package:baka/instance.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
 import 'package:baka/widgets/home/swiper_banner.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderSliver;
 
@@ -114,7 +112,6 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
     if (widget.items.isEmpty) return const SizedBox.shrink();
 
     final item = widget.items[_index];
-    final url = item['bannerImageUrl']?.toString() ?? '';
     return LayoutBuilder(
       builder: (context, constraints) {
         final height = (constraints.maxWidth / 2.75).clamp(240.0, 440.0);
@@ -133,39 +130,29 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
             onLongPress: _toggleHidden,
             child: SizedBox(
               height: height,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    const ColoredBox(color: Color(0xFF15161A)),
-                    _HeroSlide(
-                      item: item,
-                      image: url.isEmpty
-                          ? null
-                          : ResizeImage.resizeIfNeeded(
-                              imageWidth,
-                              null,
-                              CachedNetworkImageProvider(url),
-                            ),
-                      wide: constraints.maxWidth >= 720,
-                    ),
-                    Positioned(
-                      right: 28,
-                      bottom: 28,
-                      child: _buildControls(context),
-                    ),
-                    if (widget.items.length > 1)
-                      ValueListenableBuilder<bool>(
-                        valueListenable: _hovered,
-                        builder: (_, hovered, _) => _pageArrows(
-                          inset: 18,
-                          previous: hovered ? () => _goTo(_index - 1) : null,
-                          next: hovered ? () => _goTo(_index + 1) : null,
-                        ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _HeroSlide(
+                    item: item,
+                    cacheWidth: imageWidth,
+                    wide: constraints.maxWidth >= 720,
+                  ),
+                  Positioned(
+                    right: 28,
+                    bottom: 28,
+                    child: _buildControls(context),
+                  ),
+                  if (widget.items.length > 1)
+                    ValueListenableBuilder<bool>(
+                      valueListenable: _hovered,
+                      builder: (_, hovered, _) => _pageArrows(
+                        inset: 18,
+                        previous: hovered ? () => _goTo(_index - 1) : null,
+                        next: hovered ? () => _goTo(_index + 1) : null,
                       ),
-                  ],
-                ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -219,12 +206,12 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
 
 class _HeroSlide extends StatelessWidget {
   final Map item;
-  final ImageProvider? image;
+  final int cacheWidth;
   final bool wide;
 
   const _HeroSlide({
     required this.item,
-    required this.image,
+    required this.cacheWidth,
     required this.wide,
   });
 
@@ -240,42 +227,29 @@ class _HeroSlide extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (image case final provider?)
-              Image(
-                image: provider,
-                gaplessPlayback: true,
-                fit: BoxFit.cover,
-                alignment: const Alignment(0, -0.2),
-                filterQuality: FilterQuality.medium,
-                errorBuilder: (_, _, _) => const Center(
-                  child: Icon(
-                    Icons.broken_image_outlined,
-                    color: Colors.white24,
-                    size: 32,
-                  ),
-                ),
-              ),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  colors: [
-                    Color(0xC7000000),
-                    Color(0x59000000),
-                    Color(0x00000000),
-                  ],
-                  stops: [0, 0.42, 0.78],
+            ClipRRect(
+              borderRadius: const BorderRadius.all(Radius.circular(16)),
+              child: ColoredBox(
+                color: const Color(0xFF15161A),
+                child: HomeBannerImage(
+                  item: item,
+                  cacheWidth: cacheWidth,
+                  alignment: const Alignment(0, -0.2),
                 ),
               ),
             ),
             const DecoratedBox(
               decoration: BoxDecoration(
+                borderRadius: BorderRadius.all(Radius.circular(16)),
                 gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.topCenter,
-                  colors: [Color(0x99000000), Color(0x00000000)],
-                  stops: [0, 0.55],
+                  begin: Alignment.bottomLeft,
+                  end: Alignment.topRight,
+                  colors: [
+                    Color(0xDF000000),
+                    Color(0x59000000),
+                    Color(0x00000000),
+                  ],
+                  stops: [0, 0.42, 0.78],
                 ),
               ),
             ),
@@ -298,9 +272,6 @@ class _HeroSlide extends StatelessWidget {
                         height: 1.2,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.3,
-                        shadows: const [
-                          Shadow(color: Color(0x66000000), blurRadius: 12),
-                        ],
                       ),
                     ),
                     if (subtitle.isNotEmpty) ...[
@@ -510,15 +481,6 @@ class _Segment extends StatelessWidget {
                         : Colors.white)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(7),
-              boxShadow: selected && !isDark
-                  ? const [
-                      BoxShadow(
-                        color: Color(0x14000000),
-                        blurRadius: 4,
-                        offset: Offset(0, 1),
-                      ),
-                    ]
-                  : null,
             ),
             child: Text(
               label,
@@ -896,61 +858,6 @@ class _RankNumeralPainter extends CustomPainter {
       old.text != text || old.style != style;
 }
 
-/// 排行加载中的占位条目。
-class WindowsRankSkeleton extends StatelessWidget {
-  final double posterWidth;
-
-  const WindowsRankSkeleton({required this.posterWidth, super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return AppSkeletonizer(
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: 8,
-        separatorBuilder: (_, _) => const SizedBox(width: 18),
-        itemBuilder: (context, index) => Padding(
-          padding: const EdgeInsets.only(left: 38),
-          child: SizedBox(
-            width: posterWidth,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  height: posterWidth * 1.5,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(windowsPosterRadius),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  height: 12,
-                  width: posterWidth * 0.8,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  height: 10,
-                  width: posterWidth * 0.5,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _TileGesture extends StatelessWidget {
   final ValueChanged<bool> onHover;
   final VoidCallback onTap;
@@ -1010,12 +917,12 @@ class _PosterFrame extends StatelessWidget {
               ]
             : const [],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(windowsPosterRadius),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            AnimatedScale(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(windowsPosterRadius),
+            child: AnimatedScale(
               scale: hovered && !reduceMotion ? 1.06 : 1,
               duration: const Duration(milliseconds: 260),
               curve: Curves.easeOutCubic,
@@ -1024,37 +931,37 @@ class _PosterFrame extends StatelessWidget {
                 child: buildCachedImage(data, double.infinity, double.infinity),
               ),
             ),
-            if (tagText.isNotEmpty)
-              Positioned(
-                left: 8,
-                top: 8,
-                right: score == null ? 8 : 64,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: _Badge(child: Text(tagText, maxLines: 1)),
+          ),
+          if (tagText.isNotEmpty)
+            Positioned(
+              left: 8,
+              top: 8,
+              right: score == null ? 8 : 64,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: _Badge(child: Text(tagText, maxLines: 1)),
+              ),
+            ),
+          if (score != null)
+            Positioned(
+              right: 8,
+              top: 8,
+              child: _Badge(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.star_rounded,
+                      size: 12,
+                      color: Color(0xFFFFC53D),
+                    ),
+                    const SizedBox(width: 2),
+                    Text(score),
+                  ],
                 ),
               ),
-            if (score != null)
-              Positioned(
-                right: 8,
-                top: 8,
-                child: _Badge(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.star_rounded,
-                        size: 12,
-                        color: Color(0xFFFFC53D),
-                      ),
-                      const SizedBox(width: 2),
-                      Text(score),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }

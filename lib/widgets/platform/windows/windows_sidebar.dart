@@ -250,8 +250,8 @@ class _SearchEntry extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.4)),
         ),
-        clipBehavior: Clip.antiAlias,
         child: InkWell(
+          borderRadius: BorderRadius.circular(10),
           onTap: onTap,
           splashFactory: NoSplash.splashFactory,
           overlayColor: _itemOverlay(colors),
@@ -394,8 +394,8 @@ class _NavItem extends StatelessWidget {
             ? colors.primary.withValues(alpha: isDark ? 0.18 : 0.1)
             : Colors.transparent,
         borderRadius: BorderRadius.circular(8),
-        clipBehavior: Clip.antiAlias,
         child: InkWell(
+          borderRadius: BorderRadius.circular(8),
           onTap: onTap,
           splashFactory: NoSplash.splashFactory,
           overlayColor: _itemOverlay(colors),
@@ -502,8 +502,8 @@ class _AccountCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(12),
           side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.4)),
         ),
-        clipBehavior: Clip.antiAlias,
         child: InkWell(
+          borderRadius: BorderRadius.circular(12),
           onTap: () => NavigationService.toLogin(context),
           splashFactory: NoSplash.splashFactory,
           overlayColor: _itemOverlay(colors),

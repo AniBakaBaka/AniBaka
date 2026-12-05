@@ -11,15 +11,12 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
-/// Application log. Debug/profile builds echo every line to the console;
-/// info and above are appended to a rotating file in batches through one open
-/// handle. Errors are written immediately. Lines logged before [init] are kept
-/// and written once the file is open.
+/// Debug/profile builds echo logs to the console. Info and above share one
+/// writer that drains pending lines as soon as the file is available.
 abstract final class Log {
   static const _maxFileBytes = 2 << 20;
   static const _maxFiles = 5;
   static const _maxStackLines = 24;
-  static const _batchDelay = Duration(seconds: 2);
   static const _maxBufferedChars = 1 << 20;
   static const _console = kDebugMode || kProfileMode;
 
@@ -34,8 +31,7 @@ abstract final class Log {
   static int _size = 0;
   static bool _ready = false;
   static final _pending = StringBuffer();
-  static Timer? _timer;
-  static Future<void> _io = Future.value();
+  static Future<void>? _writing;
   static Future<void>? _initializing;
 
   /// Console only; never persisted.
@@ -118,11 +114,14 @@ abstract final class Log {
       ..write(message);
     if (error != null) line.write('\n  $error');
     if (stack != null) {
-      final frames = stack.toString().trimRight().split('\n');
-      for (final frame in frames.take(_maxStackLines)) {
+      var count = 0;
+      for (final frame in LineSplitter.split(stack.toString())) {
+        if (count++ == _maxStackLines) {
+          line.write('\n  …');
+          break;
+        }
         line.write('\n  $frame');
       }
-      if (frames.length > _maxStackLines) line.write('\n  …');
     }
     final text = line.toString().replaceAllMapped(
       _secret,
@@ -131,30 +130,26 @@ abstract final class Log {
     if (_console) debugPrint(text);
     if (!_ready && _pending.length > _maxBufferedChars) _pending.clear();
     _pending.writeln(text);
-    if (!_ready) return;
-    if (level == 'E') {
-      flush();
-    } else {
-      _timer ??= Timer(_batchDelay, flush);
-    }
+    if (_ready && _writing == null) unawaited(flush());
   }
 
   /// Writes buffered lines; completes after all earlier writes.
   static Future<void> flush() {
-    _timer?.cancel();
-    _timer = null;
-    if (!_ready || _pending.isEmpty) return _io;
-    final bytes = utf8.encode(_pending.toString());
-    _pending.clear();
-    return _io = _io.then((_) => _append(bytes)).catchError((Object error) {
-      if (_console) debugPrint('Log write failed: $error');
+    if (!_ready || _pending.isEmpty) return _writing ?? Future.value();
+    return _writing ??= Future.microtask(() async {
+      while (_pending.isNotEmpty) {
+        final bytes = utf8.encode(_pending.toString());
+        _pending.clear();
+        try {
+          if (_size + bytes.length > _maxFileBytes) await _rotate();
+          await _file!.writeFrom(bytes);
+          _size += bytes.length;
+        } catch (error) {
+          if (_console) debugPrint('Log write failed: $error');
+        }
+      }
+      _writing = null;
     });
-  }
-
-  static Future<void> _append(Uint8List bytes) async {
-    if (_size + bytes.length > _maxFileBytes) await _rotate();
-    await _file!.writeFrom(bytes);
-    _size += bytes.length;
   }
 
   /// app.log → app.1.log → … → app.{_maxFiles - 1}.log (dropped).

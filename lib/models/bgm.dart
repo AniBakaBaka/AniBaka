@@ -26,6 +26,41 @@ class BgmInfo {
 
   List<String> get searchTitles => buildSearchTitles([nameCn, name]);
 
+  factory BgmInfo.fromCache(Map data) => BgmInfo(
+    subjectId: toInt(data['subjectId']),
+    score: toDouble(data['score']),
+    name: data['name'] as String?,
+    nameCn: data['nameCn'] as String?,
+    nsfw: data['nsfw'] as bool,
+    imageUrl: data['imageUrl'] as String?,
+    summary: data['summary'] as String?,
+  );
+
+  Map<String, dynamic> toCache() => {
+    'subjectId': subjectId,
+    'score': ?score,
+    'name': ?name,
+    'nameCn': ?nameCn,
+    'nsfw': nsfw,
+    'imageUrl': ?imageUrl,
+    'summary': ?summary,
+  };
+
+  Map<String, dynamic> toSearchCard() => {
+    'source': 'bgm',
+    'bgmId': subjectId,
+    'title': nameCn ?? name ?? '未知标题',
+    'subtitle': nameCn != null && name != null && nameCn != name
+        ? name
+        : summary ?? '暂无描述',
+    if (imageUrl != null)
+      'bgmImageUrl': BgmUtils.bgmImageProxyUrl(imageUrl!)
+    else if (subjectId != null)
+      'bgmImageUrl': BgmUtils.bgmCoverProxyUrl(subjectId!),
+    'nsfw': nsfw,
+    'score': ?score,
+  };
+
   factory BgmInfo.fromData(Map data) {
     final detail = data['bgmDetailData'] as Map?;
     return BgmInfo(
@@ -70,8 +105,6 @@ String? resolveCoverImage(Map data, {BgmInfo? bgmInfo}) {
 List<Map<String, dynamic>> convertBgmSubjectsToAppFormat(
   List<Map<String, dynamic>> items, {
   bool trending = false,
-  // Card lists that open by bgmId do not need to retain full subject metadata.
-  bool compact = false,
 }) {
   final result = <Map<String, dynamic>>[];
   for (final item in items) {
@@ -85,23 +118,25 @@ List<Map<String, dynamic>> convertBgmSubjectsToAppFormat(
 
     // Calendar subjects can have no cover or rating yet. Keep the entry;
     // cards already handle a missing image and an unrated score.
-    final imageUrl = trimmed((subject['images'] as Map?)?['large']) ?? '';
+    final images = subject['images'] as Map?;
+    final imageUrl = trimmed(images?['large']) ?? '';
     final rating = subject['rating'] as Map?;
     final converted = <String, dynamic>{
-      if (!compact) 'id': id,
+      'id': id,
       'title': title,
       'subtitle': nameCn != null && name != null && name != nameCn ? name : '',
       'bgmImageUrl': imageUrl,
-      if (!compact) 'tag': '动画',
-      if (!compact) 'sort': trending ? '推荐' : '',
-      if (!compact) 'status': 'public',
-      if (!compact) 'time': trimmed(subject['date']) ?? '',
+      'bgmThumbnailUrl': ?trimmed(images?['common']),
+      'tag': '动画',
+      'sort': trending ? '推荐' : '',
+      'status': 'public',
+      'time': trimmed(subject['date']) ?? '',
       'bgmId': id,
       'nsfw': subject['nsfw'] == true,
       'score': BgmUtils.extractScore(rating) ?? 0.0,
-      if (!compact) 'rank': toInt(rating?['rank']) ?? 0,
-      if (!compact) 'summary': trimmed(subject['summary']) ?? '',
-      if (!compact) 'eps': subject['eps'] ?? subject['total_episodes'] ?? 0,
+      'rank': toInt(rating?['rank']) ?? 0,
+      'summary': trimmed(subject['summary']) ?? '',
+      'eps': subject['eps'] ?? subject['total_episodes'] ?? 0,
       'source': 'bgm',
       if (trending) 'info': trimmed(subject['info']) ?? '',
     };

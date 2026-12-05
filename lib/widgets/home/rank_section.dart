@@ -3,7 +3,6 @@ import 'package:baka/app/page_routes.dart';
 import 'package:flutter/material.dart';
 
 import 'package:baka/widgets/anime/post_card.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
 
 class RankSection extends StatelessWidget {
   static const double _cardWidth = 136;
@@ -11,7 +10,7 @@ class RankSection extends StatelessWidget {
   static const double _cardHeight = _cardWidth / _cardAspectRatio;
   static const _rankNames = ['总榜', '季榜', '月榜', '日榜'];
 
-  final List<Map> items;
+  final List<Map>? items;
   final int selectedIndex;
   final ValueChanged<int> onTypeChanged;
 
@@ -24,28 +23,25 @@ class RankSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final items = this.items;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildHeader(context),
         SizedBox(
           height: _cardHeight + 42,
-          child: AppSkeletonizer(
-            enabled: items.isEmpty,
-            child: ListView.builder(
-              padding: EdgeInsets.zero,
-              scrollDirection: Axis.horizontal,
-              physics: items.isEmpty
-                  ? const NeverScrollableScrollPhysics()
-                  : const BouncingScrollPhysics(),
-              itemCount: items.isEmpty ? 5 : items.length,
-              itemBuilder: (context, index) => _buildRankItem(
-                context,
-                items.isEmpty ? null : items[index],
-                index,
-              ),
-            ),
-          ),
+          child: items == null || items.isEmpty
+              ? Center(child: Text(items == null ? '正在加载排行…' : '暂无可显示的排行'))
+              : ListView.builder(
+                  key: ValueKey(selectedIndex),
+                  padding: EdgeInsets.zero,
+                  scrollDirection: Axis.horizontal,
+                  itemExtent: _cardWidth + 12,
+                  physics: const BouncingScrollPhysics(),
+                  itemCount: items.length,
+                  itemBuilder: (context, index) =>
+                      _buildRankItem(context, items[index], index),
+                ),
         ),
       ],
     );
@@ -66,13 +62,13 @@ class RankSection extends StatelessWidget {
               color: Theme.of(context).textTheme.titleLarge?.color,
             ),
           ),
-          _buildModernSelector(context),
+          _buildRankSelector(context),
         ],
       ),
     );
   }
 
-  Widget _buildModernSelector(BuildContext context) {
+  Widget _buildRankSelector(BuildContext context) {
     final theme = Theme.of(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -101,7 +97,7 @@ class RankSection extends StatelessWidget {
     );
   }
 
-  Widget _buildRankItem(BuildContext context, Map? item, int index) {
+  Widget _buildRankItem(BuildContext context, Map item, int index) {
     final rank = index + 1;
     final rankColor = switch (rank) {
       1 => const Color(0xFFFFD700),
@@ -124,13 +120,11 @@ class RankSection extends StatelessWidget {
                     borderRadius: BorderRadius.circular(8),
                     child: AspectRatio(
                       aspectRatio: _cardAspectRatio,
-                      child: item == null
-                          ? const ColoredBox(color: Colors.white)
-                          : buildCachedImage(
-                              item,
-                              double.infinity,
-                              double.infinity,
-                            ),
+                      child: buildCachedImage(
+                        item,
+                        double.infinity,
+                        double.infinity,
+                      ),
                     ),
                   ),
                   _buildRankBadge(rank, rankColor),
@@ -139,7 +133,7 @@ class RankSection extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              item == null ? '排行动画标题' : item['title'] as String,
+              item['title'] as String,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -153,7 +147,6 @@ class RankSection extends StatelessWidget {
         ),
       ),
     );
-    if (item == null) return card;
     return Builder(
       builder: (context) => GestureDetector(
         onTap: () {

@@ -47,10 +47,7 @@ class ThreadController extends ChangeNotifier {
         try {
           await AppStorage.open(AppStorage.threadCommentsBoxName);
           if (abort != _abort) return;
-          cache = TtlCache(
-            AppStorage.threadCommentsBox,
-            ttl: const Duration(hours: 1),
-          );
+          cache = AppStorage.threadComments;
           if (comments.isEmpty) {
             final cached = cache.read('raw_comments_$pid', allowExpired: true);
             if (cached is List && cached.isNotEmpty) {

@@ -64,16 +64,11 @@ String? _resolveScoreText(Object? value) {
 
 String _episodeTag(String? info) {
   if (info == null) return '';
-  var start = 0;
-  while (start < info.length) {
-    var end = info.indexOf('/', start);
-    if (end < 0) end = info.length;
-    if (info.indexOf('话', start) < end) {
-      return info.substring(start, end).trim();
-    }
-    start = end + 1;
-  }
-  return '';
+  final marker = info.indexOf('话');
+  if (marker < 0) return '';
+  final start = info.lastIndexOf('/', marker) + 1;
+  final end = info.indexOf('/', marker);
+  return info.substring(start, end < 0 ? info.length : end).trim();
 }
 
 double _asDouble(Object? value) {
@@ -120,7 +115,10 @@ Widget buildCachedImage(
   double height, {
   BoxFit fit = BoxFit.cover,
 }) {
-  final resolvedUrl = resolveCoverImage(data) ?? getSuo(data['content']);
+  final resolvedUrl =
+      data['bgmThumbnailUrl'] as String? ??
+      resolveCoverImage(data) ??
+      getSuo(data['content']);
   return buildNetworkImage(resolvedUrl, width, height, fit: fit);
 }
 
@@ -130,6 +128,7 @@ Widget buildNetworkImage(
   double height, {
   BoxFit fit = BoxFit.cover,
   int cacheWidth = 300,
+  Alignment alignment = Alignment.center,
 }) {
   // 原生 Image 保留快速滚动时延迟解码的行为；缓存仍交给同一个 provider。
   // 不走零时长的淡入淡出组件，避免每张新封面创建两套动画状态和叠层。
@@ -143,6 +142,7 @@ Widget buildNetworkImage(
     height: height,
     fit: fit,
     gaplessPlayback: true,
+    alignment: alignment,
     filterQuality: FilterQuality.low,
     frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
       if (wasSynchronouslyLoaded || frame != null) return child;

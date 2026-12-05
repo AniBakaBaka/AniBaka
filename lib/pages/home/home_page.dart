@@ -64,29 +64,26 @@ class _HomePageState extends State<HomePage> {
       return WindowsHomePage(svc: _svc, onRefresh: _refresh);
     }
 
-    return ListenableBuilder(
-      listenable: contentFilter,
-      builder: (context, _) => DefaultTabController(
-        length: 2,
-        child: Scaffold(
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          extendBodyBehindAppBar: true,
-          body: RefreshWrapper(
-            onLoadMore: _svc.loadMore,
-            onRefresh: _refresh,
-            loadMoreResetListenable: _svc.filter,
-            showInitialIndicator: false,
-            child: CustomScrollView(
-              physics: const BouncingScrollPhysics(),
-              slivers: [
-                _buildAppBar(),
-                _buildBanner(),
-                _buildRankSection(),
-                _buildTagRow(),
-                _buildFeedGrid(),
-                const SliverToBoxAdapter(child: SizedBox(height: 32)),
-              ],
-            ),
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        extendBodyBehindAppBar: true,
+        body: RefreshWrapper(
+          onLoadMore: _svc.loadMore,
+          onRefresh: _refresh,
+          loadMoreResetListenable: _svc.filter,
+          showInitialIndicator: false,
+          child: CustomScrollView(
+            physics: const BouncingScrollPhysics(),
+            slivers: [
+              _buildAppBar(),
+              _buildBanner(),
+              _buildRankSection(),
+              _buildTagRow(),
+              _buildFeedGrid(),
+              const SliverToBoxAdapter(child: SizedBox(height: 32)),
+            ],
           ),
         ),
       ),
@@ -144,8 +141,6 @@ class _HomePageState extends State<HomePage> {
 
     return SliverAppBar(
       pinned: true,
-      floating: true,
-      snap: true,
       backgroundColor: Colors.transparent,
       elevation: 0,
       toolbarHeight: 64,
@@ -321,10 +316,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildBanner() {
-    return ValueListenableBuilder<HomeItems>(
-      valueListenable: _svc.swipers,
-      builder: (context, rawSwipers, _) {
-        final swipers = contentFilter.visibleItems(rawSwipers);
+    return ListenableBuilder(
+      listenable: Listenable.merge([_svc.swipers, contentFilter]),
+      builder: (context, _) {
+        final swipers = contentFilter.visibleItems(_svc.swipers.value);
         if (swipers.isEmpty) {
           return const SliverToBoxAdapter(child: SizedBox.shrink());
         }
@@ -361,17 +356,21 @@ class _HomePageState extends State<HomePage> {
         padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
         child: RepaintBoundary(
           key: _rankSectionKey,
-          child: ValueListenableBuilder<int>(
-            valueListenable: _svc.rankIndex,
-            builder: (context, index, _) =>
-                ValueListenableBuilder<List<HomeItems>>(
-                  valueListenable: _svc.ranks,
-                  builder: (context, ranks, _) => RankSection(
-                    items: contentFilter.visibleItems(ranks[index]),
-                    selectedIndex: index,
-                    onTypeChanged: _svc.selectRank,
-                  ),
-                ),
+          child: ListenableBuilder(
+            listenable: Listenable.merge([
+              _svc.rankIndex,
+              _svc.ranks,
+              contentFilter,
+            ]),
+            builder: (context, _) {
+              final index = _svc.rankIndex.value;
+              final items = _svc.ranks.value[index];
+              return RankSection(
+                items: items == null ? null : contentFilter.visibleItems(items),
+                selectedIndex: index,
+                onTypeChanged: _svc.selectRank,
+              );
+            },
           ),
         ),
       ),

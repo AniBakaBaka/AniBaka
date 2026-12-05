@@ -1,5 +1,4 @@
 import 'package:baka/models/bgm.dart';
-import 'package:baka/utils/json_values.dart';
 import 'package:flutter/foundation.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/utils/title_matcher.dart';
@@ -120,16 +119,13 @@ Future<List<Map<String, dynamic>>> getTrendingSubjects({
 }
 
 const _calendarKey = 'home_xinfan_bgm_v3';
-final _calendarCache = TtlCache(
-  AppStorage.homeCacheBox,
-  ttl: const Duration(hours: 24),
-);
 final _calendarRequests = RequestCache<int, List<List<Map>>>(limit: 0);
 
 /// 首页与排期页共用日历条目；Hive 恢复后只创建类型视图，不复制条目。
 List<List<Map>>? peekBgmCalendar({bool allowExpired = false}) {
   final days =
-      _calendarCache.read(_calendarKey, allowExpired: allowExpired) as List?;
+      AppStorage.homeCache.read(_calendarKey, allowExpired: allowExpired)
+          as List?;
   return days == null
       ? null
       : List.generate(
@@ -154,7 +150,7 @@ Future<List<List<Map>>> getBgmCalendar({bool force = false}) {
         trending: true,
       );
     }
-    await _calendarCache.write(_calendarKey, days);
+    await AppStorage.homeCache.write(_calendarKey, days);
     return days;
   });
 }
@@ -227,14 +223,6 @@ Future<List<Map<String, dynamic>>> searchBgm({
   return (response['data'] as List<dynamic>).cast<Map<String, dynamic>>();
 }
 
-const _scoreCacheDuration = Duration(days: 7);
-
-/// 分数在 Hive 中持久化 7 天（读时间 TTL），避免列表反复按标题回源搜索。
-final TtlCache _scoreCache = TtlCache(
-  AppStorage.bgmCacheBox,
-  ttl: _scoreCacheDuration,
-);
-
 Future<BgmInfo> resolveBgmFromData(Map data) async {
   final existing = BgmInfo.fromData(data);
   if (existing.subjectId != null) return existing;
@@ -269,13 +257,9 @@ Future<BgmInfo?> resolveBgmSubject({required String title}) async {
   final cacheKey = querySeason == null
       ? 'bgm_score_$normalized'
       : 'bgm_score_$normalized#season:$querySeason';
-  if (_scoreCache.read(cacheKey) case final Map cached) {
-    return BgmInfo(
-      score: toDouble(cached['score']),
-      subjectId: toInt(cached['subjectId']),
-      imageUrl: cached['imageUrl'] as String?,
-      summary: cached['summary'] as String?,
-    );
+  if (AppStorage.bgmCache.read(cacheKey) case final Map cached
+      when cached['nsfw'] is bool) {
+    return BgmInfo.fromCache(cached);
   }
 
   final batches = await Future.wait(
@@ -307,12 +291,7 @@ Future<BgmInfo?> resolveBgmSubject({required String title}) async {
     }
   }
   if (best != null) {
-    await _scoreCache.write(cacheKey, {
-      'score': best.score,
-      'subjectId': best.subjectId,
-      'imageUrl': best.imageUrl,
-      'summary': best.summary,
-    });
+    await AppStorage.bgmCache.write(cacheKey, best.toCache());
   }
   return best;
 }

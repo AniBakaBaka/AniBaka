@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/models/anime_detail_view_data.dart';
+import 'package:baka/models/bgm.dart';
 
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
@@ -60,6 +63,51 @@ void openBannerItem(BuildContext context, Map data) {
   NavigationService.toDetail(context, data);
 }
 
+class HomeBannerImage extends StatefulWidget {
+  HomeBannerImage({
+    required this.item,
+    required this.cacheWidth,
+    this.alignment = Alignment.center,
+  }) : super(key: ObjectKey(item));
+
+  final Map item;
+  final int cacheWidth;
+  final Alignment alignment;
+
+  @override
+  State<HomeBannerImage> createState() => _HomeBannerImageState();
+}
+
+class _HomeBannerImageState extends State<HomeBannerImage> {
+  late final _backdrop =
+      widget.item['backdropUrl'] == null && widget.item['bgmId'] is int
+      ? AniBakaApi.getAnimeDetail(
+          widget.item['bgmId'] as int,
+        ).then(AnimeDetailViewData.pickTmdbBackdrop)
+      : null;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _backdrop,
+    builder: (_, snapshot) {
+      final url =
+          snapshot.data ??
+          widget.item['backdropUrl'] as String? ??
+          widget.item['bannerImageUrl'] as String? ??
+          resolveCoverImage(widget.item);
+      return url == null
+          ? const SizedBox.expand()
+          : buildNetworkImage(
+              url,
+              double.infinity,
+              double.infinity,
+              cacheWidth: widget.cacheWidth,
+              alignment: widget.alignment,
+            );
+    },
+  );
+}
+
 class SwiperBanner extends StatefulWidget {
   final List<Map> swiperData;
 
@@ -81,7 +129,7 @@ class _SwiperBannerState extends State<SwiperBanner> {
   @override
   void didUpdateWidget(covariant SwiperBanner oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (identical(oldWidget.swiperData, widget.swiperData)) return;
+    if (oldWidget.swiperData.length == widget.swiperData.length) return;
 
     final index = widget.swiperData.isEmpty
         ? 0
@@ -198,10 +246,6 @@ class _SwiperBannerState extends State<SwiperBanner> {
 
     final theme = Theme.of(context);
     final primaryColor = theme.colorScheme.primary;
-    final animationDuration = _reduceVisualEffects
-        ? Duration.zero
-        : const Duration(milliseconds: 400);
-
     return GestureDetector(
       onLongPress: _showSettingsDialog,
       child: Stack(
@@ -226,10 +270,8 @@ class _SwiperBannerState extends State<SwiperBanner> {
                   MobileRouteBinding.useClip(context);
                   openBannerItem(context, widget.swiperData[index]);
                 },
-                child: buildNetworkImage(
-                  widget.swiperData[index]['bannerImageUrl'] as String,
-                  double.infinity,
-                  double.infinity,
+                child: HomeBannerImage(
+                  item: widget.swiperData[index],
                   cacheWidth: 1080,
                 ),
               ),
@@ -269,42 +311,24 @@ class _SwiperBannerState extends State<SwiperBanner> {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Expanded(
-                        child: AnimatedSwitcher(
-                          duration: animationDuration,
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          transitionBuilder: (child, animation) {
-                            return FadeTransition(
-                              opacity: animation,
-                              child: SlideTransition(
-                                position: Tween<Offset>(
-                                  begin: const Offset(0.0, 0.3),
-                                  end: Offset.zero,
-                                ).animate(animation),
-                                child: child,
+                        child: Text(
+                          widget.swiperData[currentIndex]['title'] as String,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 22,
+                            height: 1.2,
+                            fontWeight: FontWeight.w900,
+                            fontStyle: FontStyle.italic,
+                            letterSpacing: 0.5,
+                            shadows: [
+                              Shadow(
+                                color: Colors.black87,
+                                blurRadius: 8,
+                                offset: Offset(0, 2),
                               ),
-                            );
-                          },
-                          child: Text(
-                            widget.swiperData[currentIndex]['title'] as String,
-                            key: ValueKey<int>(currentIndex),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 22,
-                              height: 1.2,
-                              fontWeight: FontWeight.w900,
-                              fontStyle: FontStyle.italic,
-                              letterSpacing: 0.5,
-                              shadows: [
-                                Shadow(
-                                  color: Colors.black87,
-                                  blurRadius: 8,
-                                  offset: Offset(0, 2),
-                                ),
-                              ],
-                            ),
+                            ],
                           ),
                         ),
                       ),
@@ -315,11 +339,7 @@ class _SwiperBannerState extends State<SwiperBanner> {
                           idx,
                         ) {
                           final isActive = idx == currentIndex;
-                          return AnimatedContainer(
-                            duration: _reduceVisualEffects
-                                ? Duration.zero
-                                : const Duration(milliseconds: 300),
-                            curve: Curves.easeOutQuart,
+                          return Container(
                             margin: const EdgeInsets.only(left: 4, bottom: 6),
                             height: 4,
                             width: isActive ? 18 : 6,
@@ -328,17 +348,6 @@ class _SwiperBannerState extends State<SwiperBanner> {
                                   ? primaryColor
                                   : Colors.white.withValues(alpha: 0.4),
                               borderRadius: BorderRadius.circular(2),
-                              boxShadow: isActive && !_reduceVisualEffects
-                                  ? [
-                                      BoxShadow(
-                                        color: primaryColor.withValues(
-                                          alpha: 0.5,
-                                        ),
-                                        blurRadius: 8,
-                                        spreadRadius: 1,
-                                      ),
-                                    ]
-                                  : null,
                             ),
                           );
                         }),

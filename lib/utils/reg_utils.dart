@@ -17,9 +17,9 @@ String getSuo(String? content) {
   return src == null ? kDefaultImage : Uri.decodeComponent(src);
 }
 
-String getAvatar({String avatar = ''}) {
+String getAvatar({String avatar = '', int size = 640}) {
   if (_isDigits(avatar)) {
-    return 'https://q1.qlogo.cn/g?b=qq&nk=$avatar&s=640';
+    return 'https://q1.qlogo.cn/g?b=qq&nk=$avatar&s=$size';
   }
   final cached = _avatarUrlCache[avatar];
   if (cached != null) return cached;

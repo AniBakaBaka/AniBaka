@@ -52,7 +52,6 @@ class NetworkNotices {
   static const networkCooldown = Duration(minutes: 1);
   static const imageCooldown = Duration(minutes: 10);
   static const imageWindow = Duration(minutes: 1);
-  static const imageSettleTime = Duration(seconds: 2);
   static const minImageFailures = 8;
   static const minImageFailureRatio = 0.7;
 
@@ -62,7 +61,7 @@ class NetworkNotices {
   final _images = <String, ({DateTime at, bool? succeeded})>{};
   int _failedImages = 0;
   DateTime? _lastNetworkNotice, _lastImageNotice;
-  Timer? _imageTimer;
+  bool _imageCheckQueued = false;
   bool _disposed = false;
 
   static bool isNetworkError(Object error) =>
@@ -107,11 +106,12 @@ class NetworkNotices {
     _images[key] = (at: now, succeeded: succeeded);
     if (succeeded == false) _failedImages++;
     if (succeeded == false &&
-        _imageTimer == null &&
+        !_imageCheckQueued &&
         !_coolingDown(_lastImageNotice, imageCooldown, now) &&
         _hasWidespreadImageFailures) {
-      // Let successful requests in the same batch finish before judging it.
-      _imageTimer = Timer(imageSettleTime, _checkImageFailures);
+      // Include every start and result reported in this turn.
+      _imageCheckQueued = true;
+      scheduleMicrotask(_checkImageFailures);
     }
   }
 
@@ -129,14 +129,11 @@ class NetworkNotices {
       _failedImages >= _images.length * minImageFailureRatio;
 
   void _checkImageFailures() {
-    _imageTimer = null;
+    _imageCheckQueued = false;
     if (_disposed) return;
     final now = _now();
     _pruneImages(now);
-    if (!_hasWidespreadImageFailures ||
-        _coolingDown(_lastImageNotice, imageCooldown, now)) {
-      return;
-    }
+    if (!_hasWidespreadImageFailures) return;
     _lastImageNotice = now;
     // The more useful image hint also covers subsequent generic failures.
     _lastNetworkNotice = now;
@@ -148,8 +145,6 @@ class NetworkNotices {
 
   void dispose() {
     _disposed = true;
-    _imageTimer?.cancel();
-    _imageTimer = null;
     _images.clear();
   }
 }

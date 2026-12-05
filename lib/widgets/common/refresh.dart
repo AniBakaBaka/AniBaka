@@ -1,8 +1,21 @@
 import 'package:baka/core/app_logger.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection;
 
 typedef LoadMoreCallback = Future<bool> Function();
+
+bool approachesListEnd(ScrollNotification event) {
+  final metrics = event.metrics;
+  if (event.depth != 0 ||
+      metrics.axis != Axis.vertical ||
+      metrics.extentAfter > metrics.viewportDimension) {
+    return false;
+  }
+  return switch (event) {
+    ScrollUpdateNotification() => (event.scrollDelta ?? 0) > 0,
+    OverscrollNotification() => event.overscroll > 0,
+    _ => false,
+  };
+}
 
 class RefreshWrapper extends StatefulWidget {
   final Widget child;
@@ -26,7 +39,7 @@ class RefreshWrapper extends StatefulWidget {
 
 class _RefreshWrapperState extends State<RefreshWrapper> {
   final _refreshIndicatorKey = GlobalKey<RefreshIndicatorState>();
-  bool _isLoading = false;
+  int? _loadingGeneration;
   bool _hasMore = true;
   int _loadMoreGeneration = 0;
 
@@ -67,29 +80,24 @@ class _RefreshWrapperState extends State<RefreshWrapper> {
     _loadMoreGeneration++;
   }
 
-  Future<void> _onLoadMore() async {
-    if (!mounted || _isLoading || !_hasMore) return;
-    _isLoading = true;
-    final generation = _loadMoreGeneration;
+  Future<void> _load({bool refresh = false}) async {
+    if (_loadingGeneration == _loadMoreGeneration || (!refresh && !_hasMore)) {
+      return;
+    }
+    final generation = _loadingGeneration = _loadMoreGeneration;
     try {
-      final hasMore = await widget.onLoadMore();
-      if (mounted && generation == _loadMoreGeneration) _hasMore = hasMore;
+      if (refresh) {
+        _hasMore = true;
+        await widget.onRefresh();
+      } else {
+        final hasMore = await widget.onLoadMore();
+        if (generation == _loadMoreGeneration) _hasMore = hasMore;
+      }
     } catch (e) {
+      if (refresh) rethrow;
       Log.w('Refresh', 'load more error: $e');
     } finally {
-      _isLoading = false;
-    }
-  }
-
-  Future<void> _onRefresh() async {
-    if (!mounted || _isLoading) return;
-    _isLoading = true;
-    _resetLoadMore();
-
-    try {
-      await widget.onRefresh();
-    } finally {
-      _isLoading = false;
+      if (_loadingGeneration == generation) _loadingGeneration = null;
     }
   }
 
@@ -97,25 +105,11 @@ class _RefreshWrapperState extends State<RefreshWrapper> {
   Widget build(BuildContext context) {
     return RefreshIndicator(
       key: _refreshIndicatorKey,
-      onRefresh: _onRefresh,
+      onRefresh: () => _load(refresh: true),
       child: NotificationListener<ScrollNotification>(
         child: widget.child,
-        onNotification: (ScrollNotification scrollInfo) {
-          if (scrollInfo.depth != 0 ||
-              scrollInfo.metrics.axis != Axis.vertical) {
-            return false;
-          }
-
-          final isScrollingTowardEnd =
-              (scrollInfo is ScrollUpdateNotification &&
-                  (scrollInfo.scrollDelta ?? 0) > 0) ||
-              (scrollInfo is OverscrollNotification &&
-                  scrollInfo.overscroll > 0) ||
-              (scrollInfo is UserScrollNotification &&
-                  scrollInfo.direction == ScrollDirection.reverse);
-          if (isScrollingTowardEnd && scrollInfo.metrics.extentAfter <= 200) {
-            _onLoadMore();
-          }
+        onNotification: (event) {
+          if (approachesListEnd(event)) _load();
           return false;
         },
       ),

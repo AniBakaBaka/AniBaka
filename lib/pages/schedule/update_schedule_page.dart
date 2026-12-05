@@ -28,7 +28,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
   final _scrollController = ScrollController();
   late final ScheduleService _service = widget.service ?? ScheduleService();
   List<ScheduleEntry> _entries = const [];
-  final _simultaneous = <int, int>{};
+  late Future<Map<String, String>> Function(int) _episodeLabels;
   late DateTime _today = scheduleToday(_now());
   late DateTime _monday = _today.subtract(Duration(days: _today.weekday - 1));
   late int _selectedDay = _today.weekday - 1;
@@ -69,11 +69,13 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
     setState(() {
       _loading = true;
       _error = null;
+      if (monday != _monday || _selectedDay == _today.weekday - 1) {
+        _selectedDay = today.weekday - 1;
+      }
       if (monday != _monday) {
         _week = null;
-        _selectedDay = today.weekday - 1;
-        _updateEntries();
       }
+      if (today != _today) _updateEntries();
       _today = today;
       _monday = monday;
     });
@@ -82,6 +84,11 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _week = result;
+        final labels = <int, Future<Map<String, String>>>{};
+        _episodeLabels = (id) => labels.putIfAbsent(
+          id,
+          () => _service.loadEpisodeLabels(id, monday, refresh: force),
+        );
         _updateEntries();
         _loading = false;
       });
@@ -103,14 +110,6 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
               .where((entry) => contentFilter.allows(entry.post))
               .toList(growable: false)
         : entries;
-    _simultaneous.clear();
-    var start = 0;
-    for (var end = 1; end <= _entries.length; end++) {
-      final time = _entries[start].time;
-      if (end < _entries.length && _entries[end].time == time) continue;
-      if (time != null && end - start > 1) _simultaneous[start] = end - start;
-      start = end;
-    }
   }
 
   void _selectDay(int day) {
@@ -431,7 +430,13 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
     final firstInGroup = index == 0 || entries[index - 1].time != time;
     final lastInGroup =
         index + 1 == entries.length || entries[index + 1].time != time;
-    final groupSize = _simultaneous[index];
+    var end = index + 1;
+    if (firstInGroup && time != null) {
+      while (end < entries.length && entries[end].time == time) {
+        end++;
+      }
+    }
+    final groupSize = end - index;
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
     final narrow = MediaQuery.sizeOf(context).width < 360;
     final gutter = narrow || largeText ? 72.0 : 80.0;
@@ -442,10 +447,8 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
           left: gutter,
           top: 0,
           bottom: 0,
-          child: SizedBox(
-            width: 1,
-            child: ColoredBox(color: color.withValues(alpha: .22)),
-          ),
+          width: 1,
+          child: ColoredBox(color: color.withValues(alpha: .22)),
         ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -478,32 +481,28 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (groupSize != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8, top: 2),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: color.withValues(alpha: .09),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4,
-                            ),
-                            child: Text(
-                              '同一时刻 · $groupSize部',
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                color: color,
-                              ),
-                            ),
+                    if (groupSize > 1)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8, top: 2),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: color.withValues(alpha: .09),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          '同一时刻 · $groupSize部',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: color,
                           ),
                         ),
                       ),
                     _ScheduleRow(
                       key: ObjectKey(entry),
                       entry: entry,
-                      service: _service,
+                      loadLabels: _episodeLabels,
                       today: _today,
                       compact: narrow || largeText,
                       onPlatforms: _showPlatforms,
@@ -646,14 +645,14 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
 class _ScheduleRow extends StatefulWidget {
   const _ScheduleRow({
     required this.entry,
-    required this.service,
+    required this.loadLabels,
     required this.today,
     required this.compact,
     required this.onPlatforms,
     super.key,
   });
   final ScheduleEntry entry;
-  final ScheduleService service;
+  final Future<Map<String, String>> Function(int) loadLabels;
   final DateTime today;
   final bool compact;
   final ValueChanged<ScheduleEntry> onPlatforms;
@@ -675,7 +674,7 @@ class _ScheduleRowState extends State<_ScheduleRow> {
     if (_scrolling!.value) {
       _scrolling!.addListener(_loadWhenIdle);
     } else {
-      _labels = widget.service.loadEpisodeLabels(widget.entry);
+      _labels = widget.loadLabels(widget.entry.bgmId!);
     }
   }
 
@@ -683,7 +682,7 @@ class _ScheduleRowState extends State<_ScheduleRow> {
     if (_scrolling!.value) return;
     _scrolling!.removeListener(_loadWhenIdle);
     setState(() {
-      _labels = widget.service.loadEpisodeLabels(widget.entry);
+      _labels = widget.loadLabels(widget.entry.bgmId!);
     });
   }
 
@@ -698,6 +697,7 @@ class _ScheduleRowState extends State<_ScheduleRow> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final entry = widget.entry;
+    final platforms = entry.platforms;
     final coverUrl =
         resolveCoverImage(entry.post) ??
         (entry.bgmId == null ? null : BgmUtils.bgmCoverProxyUrl(entry.bgmId!));
@@ -800,57 +800,41 @@ class _ScheduleRowState extends State<_ScheduleRow> {
                       ),
                     ),
                   const SizedBox(height: 5),
-                  if (entry.platforms.isNotEmpty)
-                    InkWell(
-                      onTap: () => widget.onPlatforms(entry),
-                      borderRadius: BorderRadius.circular(4),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              Icons.smart_display,
-                              size: 14,
-                              color: colors.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                '${entry.platforms.first.name}  ${entry.platforms.first.time}${entry.platforms.length > 1 ? ' · ${entry.platforms.length}个平台' : ''}',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  fontSize: 11,
-                                  color: colors.onSurfaceVariant,
-                                ),
+                  InkWell(
+                    onTap: platforms.isEmpty
+                        ? null
+                        : () => widget.onPlatforms(entry),
+                    borderRadius: BorderRadius.circular(4),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            platforms.isEmpty
+                                ? Icons.help_outline
+                                : Icons.smart_display,
+                            size: 14,
+                            color: colors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              platforms.isEmpty
+                                  ? '平台时间未确认'
+                                  : '${platforms.first.name}  ${platforms.first.time}${platforms.length > 1 ? ' · ${platforms.length}个平台' : ''}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontSize: 11,
+                                color: colors.onSurfaceVariant,
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    )
-                  else
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          Icons.help_outline,
-                          size: 13,
-                          color: colors.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            '平台时间未确认',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              fontSize: 11,
-                              color: colors.onSurfaceVariant,
-                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
+                  ),
                 ],
               ),
             ),

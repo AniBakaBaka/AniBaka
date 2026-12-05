@@ -150,14 +150,41 @@ Future<bool> sendComment(
 Color _muted(ThemeData theme, [double alpha = 0.7]) =>
     theme.colorScheme.onSurfaceVariant.withValues(alpha: alpha);
 
-Widget _avatar(String url, double size) => CircleAvatar(
-  radius: size / 2,
-  backgroundImage: url.isEmpty
-      ? null
-      : ResizeImage(CachedNetworkImageProvider(url), width: (size * 2).round()),
-  onBackgroundImageError: url.isEmpty ? null : (_, _) {},
-  child: url.isEmpty ? Icon(Icons.person_rounded, size: size * 0.6) : null,
-);
+class _Avatar extends StatelessWidget {
+  const _Avatar.network(this.source, this.size) : isAccount = false;
+  const _Avatar.account(this.source, this.size) : isAccount = true;
+  final String source;
+  final bool isAccount;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final pixels = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
+    final url = isAccount
+        ? getAvatar(avatar: source, size: pixels <= 40 ? 40 : 100)
+        : source;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(size / 2),
+      child: SizedBox.square(
+        dimension: size,
+        child: ColoredBox(
+          color: Theme.of(context).colorScheme.primaryContainer,
+          child: url.isEmpty
+              ? Icon(Icons.person_rounded, size: size * 0.6)
+              : Image(
+                  image: ResizeImage(
+                    CachedNetworkImageProvider(url),
+                    width: pixels,
+                  ),
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.low,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
+        ),
+      ),
+    );
+  }
+}
 
 Widget _commentDivider(ThemeData theme, {double indent = 0}) => Divider(
   height: 1,
@@ -180,7 +207,7 @@ Widget _tag(String text, Color color) => Container(
 
 Widget _tile(
   ThemeData theme, {
-  required String avatar,
+  required Widget avatar,
   required String name,
   required String time,
   required List<Widget> body,
@@ -192,7 +219,7 @@ Widget _tile(
   child: Row(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      _avatar(avatar, 36),
+      avatar,
       const SizedBox(width: 12),
       Expanded(
         child: Column(
@@ -261,7 +288,7 @@ Widget _replyLine(
   ThemeData theme,
   String name,
   String content, {
-  required String avatar,
+  required Widget avatar,
   String? target,
 }) {
   final strong = TextStyle(
@@ -272,7 +299,7 @@ Widget _replyLine(
     crossAxisAlignment: CrossAxisAlignment.start,
     spacing: 8,
     children: [
-      _avatar(avatar, 24),
+      avatar,
       Expanded(
         child: Text.rich(
           TextSpan(
@@ -292,55 +319,6 @@ Widget _replyLine(
         ),
       ),
     ],
-  );
-}
-
-/// 评论加载时使用真正的占位块，避免渲染假评论和 Markdown。
-Widget _placeholder(ThemeData theme, int count) {
-  final color = AppShimmer.defaultBaseColor(theme);
-  Widget bar(double widthFactor, double height) => FractionallySizedBox(
-    widthFactor: widthFactor,
-    alignment: Alignment.centerLeft,
-    child: Container(
-      height: height,
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(6),
-      ),
-    ),
-  );
-  return Semantics(
-    container: true,
-    label: '正在加载评论',
-    child: ExcludeSemantics(
-      child: AppShimmer(
-        child: Column(
-          children: [
-            for (var i = 0; i < count; i++)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 12,
-                  children: [
-                    CircleAvatar(radius: 18, backgroundColor: color),
-                    Expanded(
-                      child: Column(
-                        children: [
-                          bar(0.3, 12),
-                          bar(i.isEven ? 0.92 : 0.8, 10),
-                          bar(i.isEven ? 0.6 : 0.7, 10),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
-    ),
   );
 }
 
@@ -405,7 +383,7 @@ typedef CommentReplyCallback =
 
 /// AniBaka 评论的惰性 Sliver，直接嵌入 [CustomScrollView]，避免 shrinkWrap 全量构建。
 /// [comments] 为 null 表示加载中；数据由调用方持有。
-class CommentList extends StatelessWidget {
+class CommentList extends StatefulWidget {
   const CommentList({
     required this.comments,
     required this.onReply,
@@ -416,6 +394,34 @@ class CommentList extends StatelessWidget {
   final List<Map>? comments;
   final CommentReplyCallback onReply;
   final MarkdownTapLinkCallback? onTapLink;
+
+  @override
+  State<CommentList> createState() => _CommentListState();
+}
+
+class _CommentListState extends State<CommentList> {
+  // Each comment occupies one row plus its replies. Pagination only appends.
+  final _rowEnds = <int>[];
+
+  @override
+  void didUpdateWidget(CommentList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.comments, widget.comments)) _rowEnds.clear();
+  }
+
+  int _commentAt(int row) {
+    var low = 0;
+    var high = _rowEnds.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (_rowEnds[mid] <= row) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
 
   static final _styles = Expando<MarkdownStyleSheet>();
 
@@ -454,9 +460,11 @@ class CommentList extends StatelessWidget {
     listenable: contentVisibility,
     builder: (context, _) {
       final theme = Theme.of(context);
-      final comments = this.comments;
+      final comments = widget.comments;
       if (comments == null) {
-        return SliverToBoxAdapter(child: _placeholder(theme, 3));
+        return SliverToBoxAdapter(
+          child: _hint(theme, Icons.forum_outlined, '正在加载评论'),
+        );
       }
       final pinned = comments.isNotEmpty && _isPinned(comments.first)
           ? comments.first
@@ -476,19 +484,65 @@ class CommentList extends StatelessWidget {
               : _hint(theme, Icons.mode_comment_outlined, '留下第一条评论吧'),
         );
       }
+      var rows = _rowEnds.lastOrNull ?? 0;
+      for (var i = _rowEnds.length; i < comments.length; i++) {
+        rows += 1 + ((comments[i]['replies'] as List?)?.length ?? 0);
+        _rowEnds.add(rows);
+      }
+      final skip = start == 0 ? 0 : _rowEnds.first;
       final style = _styles[theme] ??= _markdownStyle(theme);
-      return SliverList.separated(
-        itemCount: comments.length - start,
+      return SliverList.builder(
+        itemCount: rows - skip,
         addAutomaticKeepAlives: false,
-        separatorBuilder: (_, _) => _commentDivider(theme, indent: 48),
         itemBuilder: (_, index) {
-          final comment = comments[index + start];
-          return _CommentCard(
-            key: ValueKey(comment['id']),
+          final row = index + skip;
+          final group = _commentAt(row);
+          final comment = comments[group];
+          final firstRow = group == 0 ? 0 : _rowEnds[group - 1];
+          if (row != firstRow) {
+            final replies = comment['replies'] as List;
+            final reply = replies[_rowEnds[group] - row - 1] as Map;
+            return Padding(
+              key: ValueKey((comment['id'], reply['id'])),
+              padding: const EdgeInsets.only(left: 48),
+              child: ColoredBox(
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.05),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  child: GestureDetector(
+                    onTap: () => _replyTo(
+                      context,
+                      widget.onReply,
+                      comment,
+                      reply['uname'] as String? ?? '',
+                    ),
+                    onDoubleTap: () => _deleteComment(reply['id']),
+                    child: _replyLine(
+                      theme,
+                      reply['uname'] as String? ?? '',
+                      '${reply['content'] ?? ''}',
+                      avatar: _Avatar.account(reply['uqq'] ?? '', 24),
+                      target: switch (reply['runame']) {
+                        final String target
+                            when target.isNotEmpty &&
+                                target != (comment['uname'] ?? '匿名') =>
+                          target,
+                        _ => null,
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+          final card = _CommentCard(
             comment: comment,
             markdownStyle: style,
-            onTapLink: onTapLink,
-            onReply: onReply,
+            onTapLink: widget.onTapLink,
+            onReply: widget.onReply,
             onDismiss: _isPinned(comment)
                 ? () => contentVisibility.dismiss(
                     _pinnedId(comment),
@@ -496,10 +550,33 @@ class CommentList extends StatelessWidget {
                   )
                 : null,
           );
+          return Column(
+            key: ValueKey(comment['id']),
+            children: [if (index > 0) _commentDivider(theme, indent: 48), card],
+          );
         },
       );
     },
   );
+}
+
+void _deleteComment(Object? id) {
+  HapticFeedback.mediumImpact();
+  launchUrlString(
+    '$host/comment/delete/$id?token=${apiTransport.session.token}',
+  );
+}
+
+Future<void> _replyTo(
+  BuildContext context,
+  CommentReplyCallback send,
+  Map comment,
+  String name,
+) async {
+  final text = await CommentInputWidget.show(context);
+  if (text != null && context.mounted) {
+    await send(text, comment['id'] as int, name);
+  }
 }
 
 class _CommentCard extends StatefulWidget {
@@ -509,7 +586,6 @@ class _CommentCard extends StatefulWidget {
     required this.onReply,
     this.onTapLink,
     this.onDismiss,
-    super.key,
   });
 
   final Map comment;
@@ -535,17 +611,6 @@ class _CommentCardState extends State<_CommentCard> {
       onTapLink(text, url, title);
     } else if (!_isTimeLink(url)) {
       _openLink(url);
-    }
-  }
-
-  void _delete(Object? id) => launchUrlString(
-    '$host/comment/delete/$id?token=${apiTransport.session.token}',
-  );
-
-  Future<void> _reply(String runame) async {
-    final text = await CommentInputWidget.show(context);
-    if (text != null) {
-      await widget.onReply(text, widget.comment['id'] as int, runame);
     }
   }
 
@@ -618,12 +683,11 @@ class _CommentCardState extends State<_CommentCard> {
     final user = apiTransport.session.user.value;
     final likes = comment['uv'] as String? ?? '';
     final liked = user.isLoggedIn && likes.contains(user.name);
-    final replies = (comment['replies'] as List? ?? const []).cast<Map>();
     final name = comment['uname'] as String? ?? '匿名';
 
     return _tile(
       theme,
-      avatar: getAvatar(avatar: comment['uqq'] ?? ''),
+      avatar: _Avatar.account(comment['uqq'] ?? '', 36),
       name: name,
       nameColor: accent,
       time: DateTime.parse(comment['time'] as String).toRelativeTime(),
@@ -657,7 +721,7 @@ class _CommentCardState extends State<_CommentCard> {
                 _action(
                   theme,
                   Icons.delete_outline_rounded,
-                  () => _delete(comment['id']),
+                  () => _deleteComment(comment['id']),
                 ),
               _action(
                 theme,
@@ -668,54 +732,28 @@ class _CommentCardState extends State<_CommentCard> {
               _action(
                 theme,
                 Icons.chat_bubble_outline_rounded,
-                () => _reply(name),
+                () => _replyTo(context, widget.onReply, comment, name),
               ),
             ],
           ),
-        if (likes.isNotEmpty || replies.isNotEmpty)
+        if (likes.isNotEmpty)
           _replyBox(theme, [
-            if (likes.isNotEmpty)
-              Text.rich(
-                TextSpan(
-                  children: [
-                    WidgetSpan(
-                      alignment: PlaceholderAlignment.middle,
-                      child: Icon(
-                        Icons.favorite_rounded,
-                        size: 13,
-                        color: scheme.primary,
-                      ),
+            Text.rich(
+              TextSpan(
+                children: [
+                  WidgetSpan(
+                    alignment: PlaceholderAlignment.middle,
+                    child: Icon(
+                      Icons.favorite_rounded,
+                      size: 13,
+                      color: scheme.primary,
                     ),
-                    TextSpan(text: ' $likes'),
-                  ],
-                ),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: _muted(theme),
-                ),
+                  ),
+                  TextSpan(text: ' $likes'),
+                ],
               ),
-            for (final reply in replies.reversed)
-              GestureDetector(
-                onTap: () {
-                  HapticFeedback.lightImpact();
-                  _reply(reply['uname'] as String? ?? '');
-                },
-                onDoubleTap: () {
-                  HapticFeedback.mediumImpact();
-                  _delete(reply['id']);
-                },
-                child: _replyLine(
-                  theme,
-                  reply['uname'] as String? ?? '',
-                  '${reply['content'] ?? ''}',
-                  avatar: getAvatar(avatar: reply['uqq'] ?? ''),
-                  target: switch (reply['runame']) {
-                    final String target
-                        when target.isNotEmpty && target != name =>
-                      target,
-                    _ => null,
-                  },
-                ),
-              ),
+              style: theme.textTheme.bodySmall?.copyWith(color: _muted(theme)),
+            ),
           ]),
       ],
     );
@@ -937,7 +975,7 @@ _BgmComment? _parseBgmComment(Map<String, dynamic> value) {
 
 Widget _bgmTile(ThemeData theme, _BgmComment comment) => _tile(
   theme,
-  avatar: comment.avatarUrl,
+  avatar: _Avatar.network(comment.avatarUrl, 36),
   name: comment.name,
   time: DateTime.fromMillisecondsSinceEpoch(
     comment.createdAt * 1000,
@@ -963,7 +1001,12 @@ Widget _bgmTile(ThemeData theme, _BgmComment comment) => _tile(
     if (comment.replies.isNotEmpty)
       _replyBox(theme, [
         for (final reply in comment.replies)
-          _replyLine(theme, reply.name, reply.content, avatar: reply.avatarUrl),
+          _replyLine(
+            theme,
+            reply.name,
+            reply.content,
+            avatar: _Avatar.network(reply.avatarUrl, 24),
+          ),
       ]),
   ],
 );
@@ -1166,7 +1209,13 @@ class _CIslandCommentWidgetState extends State<CIslandCommentWidget>
                         if (_hasBgm) ...[
                           _section(theme, 'Bangumi', _bgmColor, '仅查看'),
                           if (bgm.connectionState == ConnectionState.waiting)
-                            SliverToBoxAdapter(child: _placeholder(theme, 2))
+                            SliverToBoxAdapter(
+                              child: _hint(
+                                theme,
+                                Icons.forum_outlined,
+                                '正在加载剧评',
+                              ),
+                            )
                           else if (bgmComments.isEmpty)
                             SliverToBoxAdapter(
                               child: _hint(theme, Icons.forum_outlined, '暂无剧评'),

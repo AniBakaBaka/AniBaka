@@ -3,18 +3,193 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:baka/core/account_session.dart';
+import 'package:baka/app_state.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/thread/thread_controller.dart';
+import 'package:baka/pages/thread/thread_page.dart';
+import 'package:baka/widgets/comment/comment_widget.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/app_dependencies.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('QQ avatar thumbnails follow the physical display size', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    Instances.sp = await SharedPreferences.getInstance();
+    configurePlaybackServices();
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(
+            slivers: [
+              CommentList(
+                comments: const [
+                  {
+                    'id': 1,
+                    'uqq': '12345',
+                    'content': 'hello',
+                    'time': '2026-01-01',
+                  },
+                ],
+                onReply: (_, _, _) async {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    (int?, String?) avatar() {
+      final image =
+          tester.widget<Image>(find.byType(Image)).image as ResizeImage;
+      final provider = image.imageProvider as CachedNetworkImageProvider;
+      return (image.width, Uri.parse(provider.url).queryParameters['s']);
+    }
+
+    expect(avatar(), (36, '40'));
+    tester.view.devicePixelRatio = 2;
+    await tester.pump();
+    expect(avatar(), (72, '100'));
+  });
+
+  testWidgets(
+    'long reply chains build only the viewport and preserve row order',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      Instances.sp = await SharedPreferences.getInstance();
+      configurePlaybackServices();
+      final time = DateTime.now().toIso8601String();
+      final comments = <Map>[
+        {
+          'id': -1,
+          'pid': 0,
+          'content': 'Notice',
+          'time': time,
+          'replies': [
+            for (var i = 0; i < 1000; i++)
+              {'id': i, 'uname': 'User', 'content': 'reply $i'},
+          ],
+        },
+        {'id': 2, 'content': 'Next comment', 'time': time},
+      ];
+      Widget view(List<Map> data) => MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(
+            slivers: [CommentList(comments: data, onReply: (_, _, _) async {})],
+          ),
+        ),
+      );
+      await tester.pumpWidget(view(comments));
+      final replies = find.textContaining('User：reply ', skipOffstage: false);
+      expect(replies.evaluate().length, inInclusiveRange(2, 50));
+      expect(find.textContaining('reply 999'), findsOneWidget);
+      expect(find.textContaining('reply 0', skipOffstage: false), findsNothing);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -550));
+      await tester.pumpAndSettle();
+      expect(replies.evaluate().length, lessThan(50));
+      final scroll = tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      scroll.jumpTo(0);
+      await tester.pump();
+      await tester.tap(find.byTooltip('关闭置顶评论，内容更新后再次显示'));
+      await tester.pumpAndSettle();
+      expect(find.text('Next comment', findRichText: true), findsOneWidget);
+      expect(replies, findsNothing);
+      comments.add({'id': 3, 'content': 'Appended', 'time': time});
+      await tester.pumpWidget(view(comments));
+      expect(find.text('Appended', findRichText: true), findsOneWidget);
+      await tester.pumpWidget(
+        view([
+          {'id': 4, 'content': 'Refreshed', 'time': time},
+        ]),
+      );
+      expect(find.text('Refreshed', findRichText: true), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'swiping channels loads the destination and restores the previous scroll position',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      Instances.sp = await SharedPreferences.getInstance();
+      await Hive.openBox<Map>(
+        AppStorage.threadCommentsBoxName,
+        bytes: Uint8List(0),
+      );
+      addTearDown(Hive.close);
+      Get.put(AppState());
+      addTearDown(Get.reset);
+      final channels = <String>[];
+      apiTransport = ApiTransport(
+        session: AccountSession(Instances.sp, refreshTokens: (_) async => null),
+        credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
+        version: 'test',
+        client: MockClient((request) async {
+          final pid = request.url.queryParameters['pid']!;
+          channels.add(pid);
+          return http.Response(
+            jsonEncode({
+              'code': 0,
+              'data': [
+                for (var i = 0; i < 18; i++)
+                  {
+                    'id': i,
+                    'content': 'channel $pid post $i',
+                    'time': '2026-01-01',
+                  },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(apiTransport.close);
+      await tester.pumpWidget(const MaterialApp(home: ThreadPage()));
+      await tester.pumpAndSettle();
+      final first = find.byKey(const PageStorageKey(6));
+      ScrollPosition position() => tester
+          .state<ScrollableState>(
+            find.descendant(of: first, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      await tester.drag(first, const Offset(0, -350));
+      await tester.pumpAndSettle();
+      final originalPosition = position();
+      final saved = originalPosition.pixels;
+      expect(saved, greaterThan(0));
+      final width = tester.getSize(first).width;
+      final swipe = await tester.startGesture(tester.getCenter(first));
+      await swipe.moveBy(Offset(-width * 0.2, 0));
+      await tester.pump();
+      expect(channels, ['6']);
+      await swipe.moveBy(Offset(-width * 0.5, 0));
+      await tester.pump();
+      expect(channels, ['6', '8']);
+      await swipe.up();
+      await tester.pumpAndSettle();
+      expect(find.text('channel 8 post 0', findRichText: true), findsOneWidget);
+      await tester.tap(find.text('#茶馆'));
+      await tester.pumpAndSettle();
+      expect(position(), same(originalPosition));
+      expect(originalPosition.pixels, closeTo(saved, 1));
+      expect(channels, ['6', '8']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   test(
     'refresh supersedes pagination and only page one enters the cache',

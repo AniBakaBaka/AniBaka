@@ -1,7 +1,19 @@
 import 'dart:io';
 import 'package:baka/core/app_storage.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
+import 'package:path_provider/path_provider.dart';
+
+class _ImageCache extends Fake implements BaseCacheManager {
+  int clears = 0;
+  @override
+  Future<void> emptyCache() async {
+    clears++;
+  }
+}
 
 class _LegacyValue {
   const _LegacyValue(this.value);
@@ -24,6 +36,38 @@ class _LegacyValueAdapter extends TypeAdapter<_LegacyValue> {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'cache maintenance uses the active manager and excludes shared temp files',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('baka-cache-test-');
+      addTearDown(() => temp.delete(recursive: true));
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => temp.path);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      expect((await getTemporaryDirectory()).path, temp.path);
+      expect((await getApplicationCacheDirectory()).path, temp.path);
+
+      final previous = CachedNetworkImageProvider.defaultCacheManager;
+      final manager = _ImageCache();
+      CachedNetworkImageProvider.defaultCacheManager = manager;
+      addTearDown(
+        () => CachedNetworkImageProvider.defaultCacheManager = previous,
+      );
+      final nested = await Directory(
+        '${temp.path}/${DefaultCacheManager.key}/nested',
+      ).create(recursive: true);
+      await File('${nested.path}/image').writeAsBytes([1, 2, 3]);
+      final other = await File('${temp.path}/unrelated').writeAsString('keep');
+      expect(await AppStorage.getCacheSize(), 3);
+      expect(await AppStorage.clearAllCache(), isTrue);
+      expect(manager.clears, 1);
+      expect(await AppStorage.getCacheSize(), 0);
+      expect(await other.readAsString(), 'keep');
+    },
+  );
 
   group('recovery', () {
     test(
@@ -71,6 +115,16 @@ void main() {
     tearDown(() async {
       await Hive.close();
       await directory.delete(recursive: true);
+    });
+    test('shared TTL cache follows the box across close and reopen', () async {
+      const cache = AppStorage.homeCache;
+      await AppStorage.open(AppStorage.homeCacheBoxName);
+      await cache.write('item', 1);
+      await Hive.close();
+      await AppStorage.open(AppStorage.homeCacheBoxName);
+      expect(cache.read('item'), 1);
+      await cache.write('item', 2);
+      expect(AppStorage.homeCache.read('item'), 2);
     });
     test('startup opens its dependencies and defers feature storage', () async {
       await AppStorage.init(

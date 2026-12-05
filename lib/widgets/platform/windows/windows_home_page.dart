@@ -100,10 +100,7 @@ class WindowsHomePage extends StatelessWidget {
             if (value != null && value > 0) updated.add(value);
           }
         }
-        return WindowsContinueWatching(
-          gutter: _gutter,
-          todaySubjects: updated,
-        );
+        return WindowsContinueWatching(gutter: _gutter, todaySubjects: updated);
       },
     );
   }
@@ -171,10 +168,13 @@ class WindowsHomePage extends StatelessWidget {
         child: ValueListenableBuilder<int>(
           valueListenable: svc.rankIndex,
           builder: (context, index, _) =>
-              ValueListenableBuilder<List<HomeItems>>(
+              ValueListenableBuilder<List<HomeItems?>>(
                 valueListenable: svc.ranks,
                 builder: (context, ranks, _) {
-                  final items = contentFilter.visibleItems(ranks[index]);
+                  final rank = ranks[index];
+                  final items = rank == null
+                      ? const <Map>[]
+                      : contentFilter.visibleItems(rank);
                   return WindowsShelf(
                     title: '热门排行',
                     subtitle: _rankHints[index],
@@ -188,8 +188,8 @@ class WindowsHomePage extends StatelessWidget {
                         onChanged: svc.selectRank,
                       ),
                     ],
-                    placeholder: const WindowsRankSkeleton(
-                      posterWidth: _rankPosterWidth,
+                    placeholder: Center(
+                      child: Text(rank == null ? '正在加载排行…' : '暂无可显示的排行'),
                     ),
                     itemCount: items.length,
                     itemBuilder: (context, rankIndex) {

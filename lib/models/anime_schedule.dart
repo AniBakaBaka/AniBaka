@@ -57,35 +57,36 @@ class ScheduleWeek {
 
   factory ScheduleWeek.merge({
     required DateTime monday,
-    required List<List<Map>> calendar,
+    List<List<Map>>? calendar,
     Map<String, dynamic>? timetable,
-    bool calendarUnavailable = false,
   }) {
     final dates = List.generate(7, (day) => monday.add(Duration(days: day)));
-    final dateKeys = List.generate(
-      8,
-      (day) => scheduleDate(monday.add(Duration(days: day))),
-    );
+    final nextMonday = scheduleDate(monday.add(const Duration(days: 7)));
+    int dayOf(Map event) =>
+        event['date'] == nextMonday ? 7 : (event['weekday'] as int) - 1;
+
     final days = List.generate(7, (_) => <ScheduleEntry>[]);
     final posts = <int, Map>{
-      for (final day in calendar)
-        for (final post in day) post['bgmId'] as int: post,
+      if (timetable != null && calendar != null)
+        for (final day in calendar)
+          for (final post in day) post['bgmId'] as int: post,
     };
     final records = <String, ({Map post, int? sourceOffset})>{};
-    final sites = <(String, String, String), Map>{};
+    final sites = <(String, String, String), ({Map data, int lastDay})>{};
     final scheduledIds = <int>{};
     for (final record
         in (timetable?['items'] as List? ?? const []).cast<Map>()) {
       final key = record['key'] as String;
       final item = record['item'] as Map;
       final id = record['bgm_id'] as int?;
-      Map createPost() => <String, dynamic>{
-        'title': record['name_cn'] as String,
-        'source': 'bgm',
-        'bgmId': id,
-      };
       records[key] = (
-        post: id == null ? createPost() : posts.putIfAbsent(id, createPost),
+        post:
+            posts[id] ??
+            <String, dynamic>{
+              'title': record['name_cn'] as String,
+              'source': 'bgm',
+              'bgmId': id,
+            },
         sourceOffset: switch (item['lang']) {
           'ja' => 9,
           'zh-Hans' || 'zh-Hant' => 8,
@@ -96,68 +97,45 @@ class ScheduleWeek {
           (record['rules'] as List).first['timing'] == 'broadcast') {
         scheduledIds.add(id);
       }
-      for (final site in (item['sites'] as List).cast<Map>()) {
-        sites[(key, site['site'] as String, site['id'] as String)] = site;
+      for (final site in (item['sites'] as List? ?? const []).cast<Map>()) {
+        sites[(key, site['site'] as String, site['id'] as String)] = (
+          data: site,
+          lastDay: -1,
+        );
       }
     }
 
     final events = (timetable?['events'] as List? ?? const []).cast<Map>();
-    final platformEvents = <(String, String), List<Map>>{};
-    for (final event in events) {
-      if (event['kind'] == 'platform') {
-        (platformEvents[(event['key'] as String, event['date'] as String)] ??=
-                [])
-            .add(event);
-      }
-    }
-    final meta = timetable?['site_meta'] as Map? ?? const {};
-    // API events are already ordered by timestamp; retain that order directly.
+    final broadcasts = List.generate(
+      8,
+      (_) => <String, ({String clock, List<SchedulePlatform> platforms})>{},
+      growable: false,
+    );
     for (final event in events) {
       if (event['kind'] != 'broadcast') continue;
-      if (event['date'] == dateKeys[7]) break;
       final key = event['key'] as String;
+      final day = dayOf(event);
+      final at = event['at'] as String;
+      final platforms = <SchedulePlatform>[];
+      // The endpoint returns RFC 3339 timestamps in the same UTC+8 offset.
+      // The clock suffix retains seconds and fractions that HH:mm omits.
+      broadcasts[day][key] = (clock: at.substring(11), platforms: platforms);
+      if (day == 7) continue;
+
       final record = records[key]!;
-      final day = (event['weekday'] as int) - 1;
-      final at = DateTime.parse(event['at'] as String);
       final id = record.post['bgmId'] as int?;
       if (id != null) scheduledIds.add(id);
-      final platforms = <SchedulePlatform>[];
-      final seen = <(String, String)>{};
-      // Index by record and date instead of scanning a record's entire week.
-      for (var delta = 0; delta <= 1; delta++) {
-        for (final platform
-            in platformEvents[(key, dateKeys[day + delta])] ?? const <Map>[]) {
-          if (delta == 1 &&
-              DateTime.parse(platform['at'] as String).difference(at) >
-                  const Duration(days: 1)) {
-            continue;
-          }
-          final site = platform['site'] as String;
-          final siteId = platform['site_id'] as String;
-          if (!seen.add((site, siteId))) continue;
-          final siteData = sites[(key, site, siteId)]!;
-          final url = siteData['url'] as String?;
-          platforms.add(
-            SchedulePlatform(
-              name: (meta[site] as Map)['title'] as String,
-              time: '${delta == 1 ? '次日 ' : ''}${platform['time']}',
-              url: url == null || url.isEmpty ? null : Uri.parse(url),
-              // The API has already applied site metadata defaults.
-              regions:
-                  (siteData['regions'] as List?)?.cast<String>() ?? const [],
-            ),
-          );
-        }
-      }
       days[day].add(
         ScheduleEntry(
-          key: '$key/${event['at']}',
+          key: '$key/$at',
           date: dates[day],
           time: event['time'] as String,
           episodeDate: record.sourceOffset == null
               ? null
               : scheduleDate(
-                  at.toUtc().add(Duration(hours: record.sourceOffset!)),
+                  DateTime.parse(
+                    at,
+                  ).toUtc().add(Duration(hours: record.sourceOffset!)),
                 ),
           post: record.post,
           platforms: platforms,
@@ -165,7 +143,41 @@ class ScheduleWeek {
         ),
       );
     }
-    for (var day = 0; day < 7; day++) {
+    final meta = timetable?['site_meta'] as Map?;
+    for (final event in events) {
+      if (event['kind'] != 'platform') continue;
+      final key = event['key'] as String;
+      final day = dayOf(event);
+      var broadcastDay = day;
+      var target = broadcasts[day][key];
+      // 午夜更新优先归到 24 小时内最近一次放送；同日提前上线也保留。
+      final previous = day == 0 ? null : broadcasts[day - 1][key];
+      if (previous != null) {
+        final clock = (event['at'] as String).substring(11);
+        if ((target == null || clock.compareTo(target.clock) < 0) &&
+            clock.compareTo(previous.clock) <= 0) {
+          target = previous;
+          broadcastDay--;
+        }
+      }
+      if (target == null || broadcastDay == 7) continue;
+      final site = event['site'] as String;
+      final siteKey = (key, site, event['site_id'] as String? ?? '');
+      final platform = sites[siteKey]!;
+      if (platform.lastDay == broadcastDay) continue;
+      final data = platform.data;
+      sites[siteKey] = (data: data, lastDay: broadcastDay);
+      final url = data['url'] as String?;
+      target.platforms.add(
+        SchedulePlatform(
+          name: meta![site]['title'] as String,
+          time: "${broadcastDay == day ? '' : '次日 '}${event['time']}",
+          url: url == null || url.isEmpty ? null : Uri.parse(url),
+          regions: (data['regions'] as List?)?.cast<String>() ?? const [],
+        ),
+      );
+    }
+    for (var day = 0; calendar != null && day < calendar.length; day++) {
       final seen = <int>{};
       for (final post in calendar[day]) {
         final id = post['bgmId'] as int;
@@ -179,7 +191,7 @@ class ScheduleWeek {
     return ScheduleWeek(
       days: days,
       timingUnavailable: timetable == null,
-      calendarUnavailable: calendarUnavailable,
+      calendarUnavailable: calendar == null,
       stale: source?['stale'] as bool? ?? false,
       checkedAt: timetable == null
           ? null
