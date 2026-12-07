@@ -1,10 +1,10 @@
-import 'package:baka/app/page_routes.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:baka/widgets/platform/tv/tv_anime_header.dart';
 
 import 'package:baka/api/bgm.dart';
 import 'package:baka/api/anibaka_api.dart';
@@ -13,23 +13,24 @@ import 'package:baka/models/collection.dart';
 import 'package:baka/models/playback_episode.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/collection/collection_repository.dart';
+import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
+import 'package:baka/widgets/anime_detail/controller/video_source_search_controller.dart';
+import 'package:baka/widgets/anime_detail/score_distribution_chart.dart';
 import 'package:baka/widgets/platform/tv/tv_episode_selector.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 
 class TvAnimeDetailPlaceholder extends StatefulWidget {
   final Map data;
-  final List<PlaybackEpisode>? episodes;
 
   /// The episode playback starts from, when the card remembers one.
   final int? episodeIndex;
 
   const TvAnimeDetailPlaceholder({
     required this.data,
-    this.episodes,
     this.episodeIndex,
     super.key,
   });
@@ -42,19 +43,24 @@ class TvAnimeDetailPlaceholder extends StatefulWidget {
 class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
   late BgmInfo _bgmInfo;
   late AnimeDetailViewData _detail;
-  late List<PlaybackEpisode> _videoList;
+  late final _seedBgm = (widget.data['bgmDetailData'] as Map?)
+      ?.cast<String, dynamic>();
+  late final _request = PlaybackRequest.fromMap(widget.data);
+  late final Future<BgmInfo> _subject = _resolveSubject();
 
-  AnimeCollection? _collection;
-  bool _isCollectionLoading = false;
-  bool _showEpisodeSelector = false;
+  AsyncSnapshot<AnimeCollection?> _collection = const AsyncSnapshot.waiting();
 
   int? get _subjectId => _bgmInfo.subjectId;
 
   // Enrich only at the navigation boundary; rendering shares the input data.
-  PlaybackRequest get _playbackRequest {
-    final request = PlaybackRequest.fromMap(
-      widget.data,
+  PlaybackRequest _playbackRequest({int? index, int? number}) {
+    return _request.copyWith(
+      episodeIndex: index ?? widget.episodeIndex,
       metadataUpdates: {
+        if (index != null) ...{
+          'episodeNumber': number,
+          'resumeNextEpisode': false,
+        },
         'nsfw': _detail.nsfw,
         if (_subjectId != null) 'bgmId': _subjectId,
         if (_bgmInfo.score != null) 'score': _bgmInfo.score,
@@ -62,158 +68,246 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
         if (_detail.logoUrl.isNotEmpty) 'logoUrl': _detail.logoUrl,
       },
     );
-    if (widget.episodeIndex case final index?) request.episodeIndex = index;
-    return request;
   }
 
   int? get _validPostId => AnimeCollection.postIdFrom(widget.data);
+
+  Future<void> _selectSource() async {
+    final request = _playbackRequest();
+    final episode = request.episodeIndex ?? 0;
+    final search =
+        VideoSourceSearchController(
+            seedData: request.metadata,
+            targetEpisodeIndex: episode,
+          )
+          ..targetEpisodeNumber = EpisodeNumbering.forEpisodes(
+            request.episodes,
+          ).numberAt(episode);
+    final selection = await VideoSourceSearchSheet.show(
+      context,
+      seedData: request.metadata,
+      currentEpisodeIndex: episode,
+      searchController: search,
+    );
+    if (!mounted || selection == null) {
+      search.dispose();
+      return;
+    }
+    await NavigationService.toPlayback(
+      context,
+      selection,
+      autoMatch: false,
+      searchController: search,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
     _bgmInfo = BgmInfo.fromData(widget.data);
-    final bgm = (widget.data['bgmDetailData'] as Map?)?.cast<String, dynamic>();
     _detail = AnimeDetailViewData.from(
       source: widget.data,
       bgmInfo: _bgmInfo,
-      bgm: bgm,
+      bgm: _seedBgm,
+      anibaka: _subjectId == null
+          ? null
+          : AniBakaApi.peekAnimeDetail(_subjectId!),
     );
-    _videoList =
-        widget.episodes ?? PlaybackEpisodeCatalog.episodesOf(widget.data);
     _fetchBgmData();
   }
 
-  Future<void> _fetchBgmData() async {
+  Future<BgmInfo> _resolveSubject() async {
+    if (_subjectId != null) return _bgmInfo;
     try {
-      if (_bgmInfo.subjectId == null) {
-        _bgmInfo =
-            await resolveBgmSubject(
-              title: widget.data['title'] as String? ?? '',
-            ) ??
-            _bgmInfo;
-        if (!mounted) return;
-      }
+      return await resolveBgmSubject(title: _request.title) ?? _bgmInfo;
+    } catch (error) {
+      Log.w('TvDetail', '解析 Bangumi 条目失败: $error');
+      return _bgmInfo;
+    }
+  }
 
-      _fetchCollectionStatus();
-      final subjectId = _subjectId;
-      if (subjectId == null) return;
-
-      final (bgm, anibaka, episodes) = await (
-        getBgmSubject(subjectId),
-        AniBakaApi.getAnimeDetail(subjectId).catchError((Object error) {
-          Log.w('TvDetail', '获取 AniBaka 详情失败: $error');
-          return null;
-        }),
-        _videoList.isEmpty
-            ? getBgmEpisodes(subjectId)
-            : Future.value(const <Map<String, dynamic>>[]),
-      ).wait;
-      if (!mounted) return;
-
-      final detail = AnimeDetailViewData.from(
+  Future<void> _fetchBgmData() async {
+    _bgmInfo = await _subject;
+    if (!mounted) return;
+    _fetchCollectionStatus();
+    final id = _subjectId;
+    if (id == null) return;
+    final seed = _seedBgm;
+    final (bgm, anibaka) = await (
+      seed != null
+          ? Future.value(seed)
+          : getBgmSubject(id).then<Map<String, dynamic>?>(
+              (data) => data,
+              onError: (Object error) {
+                Log.w('TvDetail', '获取 Bangumi 详情失败: $error');
+                return null;
+              },
+            ),
+      AniBakaApi.getAnimeDetail(id).catchError((Object error) {
+        Log.w('TvDetail', '获取 AniBaka 详情失败: $error');
+        return null;
+      }),
+    ).wait;
+    if (!mounted) return;
+    setState(
+      () => _detail = AnimeDetailViewData.from(
         source: widget.data,
         bgmInfo: _bgmInfo,
-        anibaka: anibaka,
         bgm: bgm,
-      );
-      if (episodes.isNotEmpty) {
-        _videoList = [
-          for (final episode in episodes)
-            PlaybackEpisode(
+        anibaka: anibaka,
+      ),
+    );
+  }
+
+  Future<PlaybackRequest> _episodeCatalog() async {
+    final request = _request.copyWith(episodeIndex: widget.episodeIndex);
+    if (request.episodes.isNotEmpty) return request;
+    final id = (await _subject).subjectId;
+    if (id == null) return request;
+    final episodes = await getBgmEpisodes(id);
+    return request.copyWith(
+      episodes: episodes
+          .map((episode) {
+            final sort = episode['sort'] as num;
+            final name = episode['name_cn'] as String;
+            return PlaybackEpisode(
               title:
-                  '${episode['sort'] as num}. ${(episode['name_cn'] as String).isEmpty ? episode['name'] as String : episode['name_cn'] as String}',
+                  '第${sort == sort.truncate() ? sort.truncate() : sort}集 ${name.isEmpty ? episode['name'] : name}',
               lines: const [],
-            ),
-        ];
-      }
-      await pageSettled(context);
-      if (mounted) setState(() => _detail = detail);
-    } catch (e) {
-      Log.w('TvDetail', '获取番剧数据失败: $e');
+            );
+          })
+          .toList(growable: false),
+    );
+  }
+
+  Future<void> _chooseEpisode() async {
+    late final catalog = _episodeCatalog();
+    final selected = await showDialog<PlaybackRequest>(
+      context: context,
+      useSafeArea: false,
+      builder: (context) => Material(
+        type: MaterialType.transparency,
+        child: FutureBuilder(
+          future: catalog,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return AlertDialog(
+                title: const Text('加载剧集失败'),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('关闭'),
+                  ),
+                ],
+              );
+            }
+            final request = snapshot.data;
+            if (request == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            return TvEpisodeSelector(
+              request: request,
+              bgmId: _subjectId ?? _detail.bgmId,
+              tmdbId: _detail.tmdbId,
+              tvdbId: _detail.tvdbId,
+              onEpisodeSelected: (index) => Navigator.pop(
+                context,
+                _playbackRequest(
+                  index: index,
+                  number: EpisodeNumbering.forEpisodes(
+                    request.episodes,
+                  ).numberAt(index),
+                ),
+              ),
+              onClose: () => Navigator.pop(context),
+            );
+          },
+        ),
+      ),
+    );
+    if (mounted && selected != null) {
+      await NavigationService.toPlayback(context, selected);
     }
   }
 
   Future<void> _fetchCollectionStatus() async {
-    setState(() => _isCollectionLoading = true);
-    AnimeCollection? collection;
     try {
-      collection = await collections.find(
+      final item = await collections.find(
         bgmId: _subjectId,
         postId: _validPostId,
       );
-    } catch (e) {
-      Log.w('TvDetail', '获取收藏状态失败: $e');
-    } finally {
       if (mounted) {
-        setState(() {
-          _collection = collection;
-          _isCollectionLoading = false;
-        });
+        setState(
+          () =>
+              _collection = AsyncSnapshot.withData(ConnectionState.done, item),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _collection = AsyncSnapshot.withError(
+            ConnectionState.done,
+            error,
+          ),
+        );
       }
     }
   }
 
-  Future<void> _updateCollectionStatus(CollectionStatus status) async {
-    try {
-      if (_collection != null && _collection!.status == status.value) {
-        if (collections.isBangumiMode) {
-          showSnackBar('Bangumi 官方 API 暂不支持取消收藏，请到 Bangumi 页面操作');
-          return;
-        }
-        await _deleteCollection();
-        return;
-      }
-      final previous = _collection;
-      final col = AnimeCollection(
-        postId: _validPostId ?? previous?.postId,
-        bgmId: _subjectId,
-        status: status.value,
-        nsfw: _detail.nsfw || (previous?.nsfw ?? false),
-        postTitle: _detail.title,
-        postCover: _detail.coverUrl,
-        bgmImage: _bgmInfo.imageUrl,
-        bgmTitle: _detail.title,
-      );
-      final result = await collections.addOrUpdate(col, statusOnly: true);
-      if (mounted) {
-        setState(() => _collection = result);
-        showSnackBar('已标记为「${status.label}」');
-      }
-    } catch (e) {
-      Log.w('TvDetail', '更新收藏失败: $e');
-      if (mounted) showSnackBar(e.toString(), isError: true);
+  Future<void> _toggleCollection() async {
+    final previous = _collection;
+    if (previous.connectionState == ConnectionState.waiting) return;
+    final current = previous.data;
+    if (!previous.hasError &&
+        current == null &&
+        _validPostId == null &&
+        _subjectId == null) {
+      showSnackBar('缺少条目标识，无法收藏', isError: true);
+      return;
     }
-  }
-
-  Future<void> _deleteCollection() async {
-    final collection = _collection;
-    if (collection == null) return;
+    setState(() => _collection = previous.inState(ConnectionState.waiting));
+    if (previous.hasError) return _fetchCollectionStatus();
+    var result = current;
     try {
-      final success = await collections.delete(collection);
-      if (success && mounted) {
-        setState(() => _collection = null);
+      if (current == null) {
+        result = await collections.addOrUpdate(
+          AnimeCollection(
+            postId: _validPostId,
+            bgmId: _subjectId,
+            status: CollectionStatus.doing.value,
+            nsfw: _detail.nsfw,
+            postTitle: _detail.title,
+            postCover: _detail.coverUrl,
+            bgmImage: _bgmInfo.imageUrl,
+            bgmTitle: _detail.bgmTitle,
+          ),
+          statusOnly: true,
+        );
+        if (!mounted) return;
+        showSnackBar('已标记为「在看」');
+      } else if (await collections.delete(current) && mounted) {
+        result = null;
         showSnackBar('已取消收藏');
       }
-    } catch (e) {
-      if (mounted) showSnackBar(e.toString(), isError: true);
+    } catch (error) {
+      if (mounted) showSnackBar(error.toString(), isError: true);
+    } finally {
+      if (mounted) {
+        setState(
+          () => _collection = AsyncSnapshot.withData(
+            ConnectionState.done,
+            result,
+          ),
+        );
+      }
     }
-  }
-
-  void _startWatching() {
-    NavigationService.toPlayback(context, _playbackRequest);
-  }
-
-  String _formatNumber(int number) {
-    if (number <= 0) return '0';
-    final str = number.toString();
-    final reg = RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))');
-    return str.replaceAllMapped(reg, (Match m) => '${m[1]},');
   }
 
   String _collectionStatusText() {
-    if (_isCollectionLoading) return '加载中...';
-    if (_collection == null) return '未收藏';
-    return CollectionStatus.fromValue(_collection!.status)?.label ?? '已在看';
+    if (_collection.connectionState == ConnectionState.waiting) return '加载中...';
+    if (_collection.hasError) return '收藏读取失败，重试';
+    if (!_collection.hasData) return '未收藏';
+    return CollectionStatus.fromValue(_collection.data!.status)?.label ?? '已收藏';
   }
 
   String _buildAirDateText() {
@@ -258,20 +352,14 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
 
     return Scaffold(
       backgroundColor: context.tvBgColor,
-      body: Focus(
-        canRequestFocus: false,
-        onKeyEvent: (node, event) {
-          if (event is KeyDownEvent &&
-              (event.logicalKey == LogicalKeyboardKey.escape ||
-                  event.logicalKey == LogicalKeyboardKey.goBack)) {
-            if (_showEpisodeSelector) {
-              setState(() => _showEpisodeSelector = false);
-              return KeyEventResult.handled;
-            }
-            Navigator.of(context).maybePop();
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
+      body: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): Navigator.of(
+            context,
+          ).maybePop,
+          const SingleActivator(LogicalKeyboardKey.goBack): Navigator.of(
+            context,
+          ).maybePop,
         },
         child: Stack(
           fit: StackFit.expand,
@@ -328,7 +416,7 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            _buildTitleOrLogo(title, _detail.logoUrl),
+                            TvAnimeTitle(title, _detail.logoUrl),
 
                             if (alias.isNotEmpty && alias != title)
                               Padding(
@@ -405,17 +493,9 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
                                     Padding(
                                       padding: const EdgeInsets.only(bottom: 8),
                                       child: TvFocusable(
-                                        onPressed: () {
-                                          if (_collection != null) {
-                                            _deleteCollection();
-                                          } else {
-                                            _updateCollectionStatus(
-                                              CollectionStatus.doing,
-                                            );
-                                          }
-                                        },
+                                        onPressed: _toggleCollection,
                                         borderRadius: BorderRadius.circular(6),
-                                        enableScale: false,
+                                        focusScale: 1,
                                         child: Padding(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 4,
@@ -439,27 +519,21 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
                                         _buildIconButton(
                                           icon: Icons.play_arrow_rounded,
                                           autofocus: true,
-                                          onPressed: _startWatching,
+                                          onPressed: () =>
+                                              NavigationService.toPlayback(
+                                                context,
+                                                _playbackRequest(),
+                                              ),
                                         ),
                                         const SizedBox(width: 16),
                                         _buildIconButton(
                                           icon: Icons.grid_view_rounded,
-                                          onPressed: () {
-                                            setState(() {
-                                              _showEpisodeSelector = true;
-                                            });
-                                          },
+                                          onPressed: _chooseEpisode,
                                         ),
                                         const SizedBox(width: 16),
                                         _buildIconButton(
                                           icon: Icons.open_in_new_rounded,
-                                          onPressed: () {
-                                            VideoSourceSearchSheet.show(
-                                              context,
-                                              seedData:
-                                                  _playbackRequest.metadata,
-                                            );
-                                          },
+                                          onPressed: _selectSource,
                                         ),
                                       ],
                                     ),
@@ -479,38 +553,6 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
                 ),
               ),
             ),
-
-            if (_showEpisodeSelector)
-              Positioned.fill(
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  color: Colors.black.withValues(alpha: 0.5),
-                  child: TvEpisodeSelector(
-                    videoList: _videoList,
-                    currentIndex: 0,
-                    currUrl: 1,
-                    bgmId: _subjectId ?? _detail.bgmId,
-                    tmdbId: _detail.tmdbId,
-                    tvdbId: _detail.tvdbId,
-                    onEpisodeSelected: (index) {
-                      setState(() {
-                        _showEpisodeSelector = false;
-                      });
-                      NavigationService.toPlayback(
-                        context,
-                        _playbackRequest,
-                        posIndex: index,
-                        autoMatch: true,
-                      );
-                    },
-                    onClose: () {
-                      setState(() {
-                        _showEpisodeSelector = false;
-                      });
-                    },
-                  ),
-                ),
-              ),
           ],
         ),
       ),
@@ -529,21 +571,11 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
         ),
         const SizedBox(height: 20),
         _buildSideIcon(
-          icon: _collection != null
+          icon: _collection.hasData
               ? Icons.star_rounded
               : Icons.star_outline_rounded,
-          color: _collection != null ? Colors.amber : null,
-          onPressed: () {
-            if (_collection != null) {
-              if (collections.isBangumiMode) {
-                showSnackBar('Bangumi 官方 API 暂不支持取消收藏，请到 Bangumi 页面操作');
-                return;
-              }
-              _deleteCollection();
-            } else {
-              _updateCollectionStatus(CollectionStatus.doing);
-            }
-          },
+          color: _collection.hasData ? Colors.amber : null,
+          onPressed: _toggleCollection,
         ),
       ],
     );
@@ -601,7 +633,7 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          _formatNumber(count),
+          MaterialLocalizations.of(context).formatDecimal(count),
           style: TextStyle(
             color: context.tvTextColor,
             fontSize: 18,
@@ -628,7 +660,7 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
         Flexible(
           child: Container(
             constraints: const BoxConstraints(maxWidth: 420),
-            child: _buildTagsWall(alignRight: true),
+            child: _buildTagsWall(),
           ),
         ),
         const SizedBox(width: 24),
@@ -637,12 +669,12 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
     );
   }
 
-  Widget _buildTagsWall({bool alignRight = false}) {
+  Widget _buildTagsWall() {
     final tags = _detail.tags;
     if (tags.isEmpty) return const SizedBox.shrink();
 
     return Wrap(
-      alignment: alignRight ? WrapAlignment.end : WrapAlignment.start,
+      alignment: WrapAlignment.end,
       spacing: 8,
       runSpacing: 8,
       children: tags.take(8).map((tag) {
@@ -665,78 +697,20 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
     );
   }
 
-  Widget _buildRatingHistogram() {
-    final counts = _detail.scoreDistribution;
-
-    int maxCount = counts.fold(0, (max, c) => c > max ? c : max);
-    if (maxCount == 0) maxCount = 1;
-
-    const double maxBarHeight = 58.0;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        SizedBox(
-          height: maxBarHeight,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: List.generate(10, (index) {
-              final count = counts[index];
-              final ratio = count / maxCount;
-              final barHeight = (ratio * maxBarHeight).clamp(6.0, maxBarHeight);
-              final isHigh = index >= 7;
-
-              return Container(
-                margin: const EdgeInsets.symmetric(horizontal: 3.5),
-                width: 13,
-                height: barHeight,
-                decoration: BoxDecoration(
-                  color: isHigh
-                      ? const Color(0xFF1DE9B6).withValues(alpha: 0.85)
-                      : context.tvTextColor.withValues(alpha: 0.25),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              );
-            }),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: List.generate(10, (index) {
-            return SizedBox(
-              width: 20,
-              child: Text(
-                '${index + 1}',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: context.tvTextSecondaryColor.withValues(alpha: 0.8),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            );
-          }),
-        ),
-      ],
-    );
-  }
-
   Widget _buildScorePanel() {
     final score = _detail.score ?? 0.0;
     final scoreCount = _detail.scoreCount;
     final rank = _detail.rank;
-
-    final starRating = (score / 2.0).clamp(0.0, 5.0);
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       mainAxisSize: MainAxisSize.min,
       children: [
         if (_detail.hasScoreDistribution) ...[
-          _buildRatingHistogram(),
+          ScoreDistributionChart(
+            counts: _detail.scoreDistribution,
+            barHeight: 58,
+          ),
           const SizedBox(width: 24),
         ],
         Column(
@@ -761,27 +735,10 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: List.generate(5, (i) {
-                        final starVal = i + 1;
-                        IconData icon;
-                        if (starRating >= starVal) {
-                          icon = Icons.star_rounded;
-                        } else if (starRating >= starVal - 0.5) {
-                          icon = Icons.star_half_rounded;
-                        } else {
-                          icon = Icons.star_outline_rounded;
-                        }
-                        return Icon(
-                          icon,
-                          color: const Color(0xFFFFC107),
-                          size: 18,
-                        );
-                      }),
-                    ),
+                    TvRatingStars(score),
                     const SizedBox(height: 4),
                     Text(
-                      '${rank != null && rank > 0 ? '#$rank · ' : ''}${_formatNumber(scoreCount)} 人评分',
+                      '${rank != null && rank > 0 ? '#$rank · ' : ''}${MaterialLocalizations.of(context).formatDecimal(scoreCount)} 人评分',
                       style: TextStyle(
                         color: context.tvTextSecondaryColor.withValues(
                           alpha: 0.8,
@@ -797,47 +754,6 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
           ],
         ),
       ],
-    );
-  }
-
-  Widget _buildTitleOrLogo(String title, String logoUrl) {
-    if (logoUrl.isNotEmpty) {
-      return Container(
-        height: 85,
-        alignment: Alignment.centerLeft,
-        child: CachedNetworkImage(
-          key: ValueKey(logoUrl),
-          imageUrl: logoUrl,
-          memCacheHeight: 170,
-          fit: BoxFit.contain,
-          alignment: Alignment.centerLeft,
-          errorWidget: (context, url, error) => Text(
-            title,
-            style: TextStyle(
-              color: context.tvTextColor,
-              fontSize: 40,
-              fontWeight: FontWeight.w900,
-              letterSpacing: -0.5,
-              height: 1.1,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-      );
-    }
-
-    return Text(
-      title,
-      style: TextStyle(
-        color: context.tvTextColor,
-        fontSize: 40,
-        fontWeight: FontWeight.w900,
-        letterSpacing: -0.5,
-        height: 1.1,
-      ),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
     );
   }
 }

@@ -1,19 +1,29 @@
-import 'package:baka/core/network_service.dart';
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive_io.dart';
-import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'runtime_package.dart';
 
 /// Runtime DLL directory. Older installations remain usable without their tools.
 class DlssRuntime {
   const DlssRuntime(this.directory);
   static const _settingsKey = 'dlss5_runtime_directory';
   final String directory;
+  static const _dlls = {
+    'nvngx_dlssnr.dll',
+    'nvngx_dlss.dll',
+    'nvngx.dll_dlssnr.dll',
+  };
+  static const _package = RuntimePackage(
+    'DLSS 运行库',
+    'https://github.com/DaniilSokolyuk/video2dlssnr/releases/download/v1.4.1/video2dlssnr_release.zip',
+    247433416,
+    'cf1e01b3715b5ee75708744a5d5e6a4f2a96b5504834dd854b4c06388f230ccf',
+  );
 
   static DlssRuntime load(SharedPreferences preferences) =>
       DlssRuntime(preferences.getString(_settingsKey) ?? '');
@@ -22,225 +32,77 @@ class DlssRuntime {
       preferences.setString(_settingsKey, directory);
   Future<bool> isAvailable() async {
     if (!Platform.isWindows || directory.isEmpty) return false;
-    for (final name in [
-      'nvngx_dlssnr.dll',
-      'nvngx_dlss.dll',
-      'nvngx.dll_dlssnr.dll',
-    ]) {
+    for (final name in _dlls) {
       if (!await File('$directory${Platform.pathSeparator}$name').exists()) {
         return false;
       }
     }
     return true;
   }
-}
 
-class _ToolPackage {
-  const _ToolPackage(this.name, this.url, this.bytes, this.digest);
-  final String name;
-  final String url;
-  final int bytes;
-  final String digest;
-}
-
-/// Installs fixed upstream releases without invoking installers or changing PATH.
-class DlssRuntimeInstaller extends ChangeNotifier {
-  static const _packages = [
-    _ToolPackage(
-      'DLSS 运行库',
-      'https://github.com/DaniilSokolyuk/video2dlssnr/releases/download/v1.4.1/video2dlssnr_release.zip',
-      247433416,
-      'cf1e01b3715b5ee75708744a5d5e6a4f2a96b5504834dd854b4c06388f230ccf',
-    ),
-  ];
-
-  bool running = false;
-  String status = '首次使用需下载并配置增强环境';
-  String? error;
-  double? progress;
-  bool _cancelled = false;
-  bool _disposed = false;
-  CancelToken? _cancelToken;
-
-  void _notify() {
-    if (!_disposed) notifyListeners();
-  }
-
-  void _checkCancelled() {
-    if (_cancelled) throw const _InstallCancelled();
-  }
-
-  void cancel() {
-    if (!running) return;
-    _cancelled = true;
-    _cancelToken?.cancel('用户取消');
-    status = '正在取消；当前解压结束后清理临时文件…';
-    _notify();
-  }
-
-  Future<DlssRuntime?> install(Directory directory) async {
-    if (running) return null;
-    running = true;
-    _cancelled = false;
-    error = null;
-    progress = null;
-    status = '正在准备下载…';
-    _notify();
+  static Future<DlssRuntime> install(
+    Directory directory,
+    CancelToken cancel,
+    void Function(String) onStatus,
+  ) async {
+    if (!Platform.isWindows) throw StateError('自动配置仅支持 Windows');
+    if (cancel.isCancelled) throw cancel.cancelError!;
+    await directory.create(recursive: true);
+    final root = await directory.resolveSymbolicLinks();
+    final dio = RuntimePackage.createClient();
     Directory? staging;
-    String? root;
-    final dio = NetworkService.createDio(
-      BaseOptions(
-        connectTimeout: const Duration(seconds: 20),
-        receiveTimeout: const Duration(seconds: 60),
-        headers: {
-          'User-Agent': 'AniBaka-DLSS-Setup',
-          'Accept': 'application/octet-stream',
-        },
-      ),
-    );
     try {
-      if (!Platform.isWindows) throw StateError('自动配置仅支持 Windows');
-      await directory.create(recursive: true);
-      root = await directory.resolveSymbolicLinks();
       staging = await Directory(root).createTemp('.install-');
-      _checkCancelled();
-      for (var index = 0; index < _packages.length; index++) {
-        final package = _packages[index];
-        final archiveFile = File(
-          '${staging.path}${Platform.pathSeparator}$index.zip',
-        );
-        final unpacked = Directory(
-          '${staging.path}${Platform.pathSeparator}package-$index',
-        );
-        _cancelToken = CancelToken();
-        var notifiedAt = 0;
-        await dio.download(
-          package.url,
-          archiveFile.path,
-          cancelToken: _cancelToken,
-          options: Options(followRedirects: true, maxRedirects: 5),
-          onReceiveProgress: (received, total) {
-            if (received > package.bytes) _cancelToken?.cancel('下载文件大小与固定版本不符');
-            final now = DateTime.now().millisecondsSinceEpoch;
-            if (!_cancelled && (now - notifiedAt >= 150 || received == total)) {
-              notifiedAt = now;
-              progress = (received / package.bytes).clamp(0, 1);
-              status =
-                  '下载 ${package.name}（${index + 1}/${_packages.length}）：'
-                  '${(received / 1048576).toStringAsFixed(1)} / '
-                  '${(package.bytes / 1048576).toStringAsFixed(1)} MB';
-              _notify();
-            }
-          },
-        );
-        _checkCancelled();
-        status = '正在校验 ${package.name}…';
-        progress = null;
-        _notify();
-        if (await archiveFile.length() != package.bytes) {
-          throw StateError('${package.name} 下载不完整，请重试');
-        }
-        final digest = await sha256
-            .bind(
-              archiveFile.openRead().map((bytes) {
-                _checkCancelled();
-                return bytes;
-              }),
-            )
-            .first;
-        _checkCancelled();
-        if (digest.toString() != package.digest) {
-          throw StateError('${package.name} SHA-256 校验失败，请重新下载');
-        }
-        status = '正在解压 ${package.name}…';
-        _notify();
-        // Only strings cross the isolate boundary. Large archives are read
-        // lazily from disk, and decompression never blocks the UI isolate.
-        await compute(extractDlssRuntimeArchive, (
-          archiveFile.path,
-          unpacked.path,
-        ));
-        _checkCancelled();
-        await archiveFile.delete();
+      final archive = File('${staging.path}/runtime.zip');
+      await _package.download(
+        dio,
+        archive,
+        cancel,
+        (percent) => onStatus('下载 DLSS 运行库：$percent%'),
+      );
+      onStatus('正在解压 DLSS 运行库…');
+      await compute(extractDlssRuntimeArchive, (
+        archive.path,
+        '${staging.path}/package-0',
+      ));
+      if (cancel.isCancelled) throw cancel.cancelError!;
+      await archive.delete();
+      const relative = 'package-0/out';
+      if (!await DlssRuntime('${staging.path}/$relative').isAvailable()) {
+        throw StateError('增强包缺少 DLSS 神经渲染、超分辨率或转接运行库');
       }
-      status = '正在配置运行库路径…';
-      _notify();
-      // v1.4.1 is pinned by SHA-256; its DLLs are in package-0/out.
-      final runtime = Directory('${staging.path}/package-0/out');
-      if (!await DlssRuntime(runtime.path).isAvailable()) {
-        throw StateError('增强包缺少 DLSS 神经渲染、超分辨率或转接运行库，请检查下载来源');
-      }
-      final runtimeRelative = runtime.path.substring(staging.path.length + 1);
-      await File(
-        '${staging.path}${Platform.pathSeparator}installation.json',
-      ).writeAsString(
-        const JsonEncoder.withIndent('  ').convert({
+      await File('${staging.path}/installation.json').writeAsString(
+        jsonEncode({
           'installedAt': DateTime.now().toUtc().toIso8601String(),
           'packages': [
-            for (final package in _packages)
-              {
-                'url': package.url,
-                'sha256': package.digest,
-                'bytes': package.bytes,
-              },
+            {
+              'url': _package.url,
+              'sha256': _package.sha256sum,
+              'bytes': _package.bytes,
+            },
           ],
-          'runtime': runtimeRelative,
+          'runtime': relative,
         }),
       );
-      _checkCancelled();
-      final suffix = staging.uri.pathSegments.where((s) => s.isNotEmpty).last;
-      final destination =
-          '$root${Platform.pathSeparator}video2dlssnr-1.4.1-${suffix.substring(9)}';
-      // A fresh directory keeps an existing installation usable during setup.
-      staging = await staging.rename(destination);
-      _checkCancelled();
-      final result = DlssRuntime(
-        '${staging.path}${Platform.pathSeparator}$runtimeRelative',
+      if (cancel.isCancelled) throw cancel.cancelError!;
+      final suffix = staging.path.substring(
+        staging.parent.path.length + 1 + '.install-'.length,
       );
-      staging = null; // Ownership passes to the saved configuration.
-      progress = 1;
-      status = '下载和解压完成';
-      return result;
-    } catch (exception) {
-      if (_cancelled) {
-        status = '已取消配置';
-      } else {
-        error = exception is DioException
-            ? '下载失败，请检查网络后重试：${exception.message ?? exception.type.name}'
-            : exception.toString();
-        status = '配置失败';
-      }
-      return null;
+      staging = await staging.rename('$root/video2dlssnr-1.4.1-$suffix');
+      if (cancel.isCancelled) throw cancel.cancelError!;
+      final runtime = DlssRuntime('${staging.path}/$relative');
+      staging = null;
+      return runtime;
     } finally {
       dio.close(force: true);
-      if (staging != null && root != null) {
-        try {
-          // Resolve before recursive cleanup; only this installer-created
-          // direct child of the tools directory may be removed.
-          final path = await staging.resolveSymbolicLinks();
-          if (Directory(path).parent.path.toLowerCase() == root.toLowerCase()) {
-            await Directory(path).delete(recursive: true);
-          }
-        } on FileSystemException {
-          status += '；部分临时文件未能清理';
+      if (staging != null) {
+        final path = await staging.resolveSymbolicLinks();
+        if (Directory(path).parent.path.toLowerCase() == root.toLowerCase()) {
+          await Directory(path).delete(recursive: true);
         }
       }
-      _cancelToken = null;
-      running = false;
-      _notify();
     }
   }
-
-  @override
-  void dispose() {
-    _disposed = true;
-    cancel();
-    super.dispose();
-  }
-}
-
-class _InstallCancelled implements Exception {
-  const _InstallCancelled();
 }
 
 @visibleForTesting
@@ -283,11 +145,7 @@ void extractDlssRuntimeArchive((String, String) paths) {
       }
       final name = parts.last.toLowerCase();
       if (entry.isDirectory ||
-          (!const {
-                'nvngx_dlss.dll',
-                'nvngx_dlssnr.dll',
-                'nvngx.dll_dlssnr.dll',
-              }.contains(name) &&
+          (!DlssRuntime._dlls.contains(name) &&
               !name.startsWith('license') &&
               !name.startsWith('notice') &&
               !name.startsWith('readme'))) {

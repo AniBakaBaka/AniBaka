@@ -6,6 +6,12 @@ import 'package:baka/models/skip_segment.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
 import 'package:baka/services/playback/media_session.dart';
 import 'package:baka/widgets/baka_player/controller.dart';
+import 'package:baka/widgets/baka_player/view.dart';
+import 'package:baka/widgets/baka_player/widgets/bottom_control.dart';
+import 'package:baka/widgets/baka_player/widgets/player_info_hud.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -35,12 +41,24 @@ class _DanmakuSyncCounter implements DanmakuListener {
   void onDanmakuResume() {}
 }
 
+class _StatsPlayback extends PlaybackController {
+  int reads = 0;
+
+  @override
+  Future<PlaybackTechnicalInfo> loadTechnicalInfo() async {
+    reads++;
+    return const PlaybackTechnicalInfo();
+  }
+}
+
 class _SelectionPlayback extends PlaybackController {
+  int pauses = 0;
   Completer<void>? pauseGate;
   final seeks = <Duration>[];
 
   @override
   Future<void> pause({bool remote = false}) async {
+    pauses++;
     await pauseGate?.future;
     await super.pause(remote: remote);
   }
@@ -54,6 +72,24 @@ class _SelectionPlayback extends PlaybackController {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('切到后台只暂停一次，短暂失焦和关闭开关时继续播放', () async {
+    final controller = _SelectionPlayback();
+    addTearDown(controller.dispose);
+    controller.core.value = controller.core.value.copyWith(playing: true);
+    controller.handleAppLifecycleState(AppLifecycleState.inactive);
+    expect(controller.pauses, 0);
+    controller.handleAppLifecycleState(AppLifecycleState.hidden);
+    controller.handleAppLifecycleState(AppLifecycleState.paused);
+    expect(controller.pauses, 1);
+    controller.handleAppLifecycleState(AppLifecycleState.resumed);
+    await controller.updatePreferences(
+      controller.preferences.value.copyWith(pauseInBackground: false),
+      persist: false,
+    );
+    controller.handleAppLifecycleState(AppLifecycleState.paused);
+    expect(controller.pauses, 1);
+  });
 
   test(
     'OP/ED seek broadcasts and undo restores the exact prior position',
@@ -75,7 +111,7 @@ void main() {
         automatic: true,
       );
       final nextSeek = controller.seekEvents.first;
-      controller.previewSkipSegment(segment);
+      controller.skipSegment(segment);
       expect(await nextSeek, const Duration(milliseconds: 100000));
       controller.timeline.value = controller.timeline.value.copyWith(
         position: const Duration(seconds: 102),
@@ -84,7 +120,7 @@ void main() {
       controller.cancelSkipOpEd();
       expect(await undo, const Duration(milliseconds: 12456));
       await controller.configureWatchParty(connected: true, canControl: false);
-      controller.previewSkipSegment(segment);
+      controller.skipSegment(segment);
       expect(
         controller.timeline.value.position,
         const Duration(milliseconds: 12456),
@@ -163,8 +199,9 @@ void main() {
           origin: 'local',
           automatic: true,
         );
-        await controller.skipService.saveLocal(controller.skipContext!, ending);
-        await controller.refreshSkipSegments(force: true);
+        await controller.skipService.saveLocal(controller.skipContext!, [
+          ending,
+        ]);
         controller.beginSkipSelection('ed');
         await pumpEventQueue();
         expect(
@@ -213,6 +250,202 @@ void main() {
     tearDown(() {
       Instances.isTV = false;
     });
+
+    testWidgets(
+      'fullscreen danmaku entry stays next to the trailing controls',
+      (tester) async {
+        final controller = PlaybackController();
+        const send = ValueKey('send');
+        const effects = ValueKey('effects');
+        for (final width in [800.0, 360.0]) {
+          final wide = width == 800;
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Center(
+                  child: SizedBox(
+                    width: width,
+                    child: BottomControl(
+                      controller: controller,
+                      triggerFullScreen: () {},
+                      isFullScreen: true,
+                      isWideLayout: wide,
+                      updatesEnabled: false,
+                      episodeTitle: const SizedBox(width: 150, height: 24),
+                      danmakuBar: const SizedBox(
+                        key: send,
+                        width: 112,
+                        height: 34,
+                      ),
+                      extraButtons: const SizedBox(
+                        key: effects,
+                        width: 96,
+                        height: 34,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          final entry = tester.getRect(find.byKey(send));
+          final buttons = tester.getRect(find.byKey(effects));
+          final controls = tester.getRect(find.byType(BottomControl));
+          expect(entry.center.dy, buttons.center.dy);
+          expect(buttons.left - entry.right, 8);
+          expect(controls.right - buttons.right, wide ? 48 : 18);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await controller.dispose();
+      },
+    );
+
+    testWidgets('open statistics stay idle while the playhead is paused', (
+      tester,
+    ) async {
+      final controller = _StatsPlayback();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PlayerInfoHud(controller: controller, onClose: () {}),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 5));
+      expect(controller.reads, 1);
+      controller.timeline.value = controller.timeline.value.copyWith(
+        buffered: const Duration(seconds: 10),
+      );
+      await tester.pump();
+      expect(controller.reads, 1);
+      controller.timeline.value = controller.timeline.value.copyWith(
+        position: const Duration(seconds: 1),
+      );
+      await tester.pump();
+      expect(controller.reads, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await controller.dispose();
+    });
+
+    testWidgets('double tap seeks on release inside a narrow player', (
+      tester,
+    ) async {
+      const brightness = MethodChannel(
+        'github.com/aaassseee/screen_brightness',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        brightness,
+        (call) async =>
+            call.method == 'getApplicationScreenBrightness' ? 0.5 : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(brightness, null));
+      final controller = PlaybackController();
+      controller.preferences.value = controller.preferences.value.copyWith(
+        doubleTapAction: 'seek',
+      );
+      controller.timeline.value = const PlaybackTimelineState(
+        position: Duration(seconds: 30),
+        duration: Duration(minutes: 2),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 360,
+                height: 240,
+                child: BakaPlayer(controller: controller),
+              ),
+            ),
+          ),
+        ),
+      );
+      final right =
+          tester.getCenter(find.byType(BakaPlayer)) + const Offset(125, 0);
+      await tester.tapAt(right);
+      await tester.pump(kDoubleTapMinTime);
+      final tap = await tester.startGesture(right);
+      expect(controller.timeline.value.position.inSeconds, 30);
+      await tap.up();
+      expect(controller.timeline.value.position.inSeconds, 40);
+      expect(controller.core.value.playing, isFalse);
+      await tester.pump(kDoubleTapMinTime);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await controller.dispose();
+    });
+
+    testWidgets(
+      'drag preview never publishes watch progress and can be cancelled',
+      (tester) async {
+        final controller = PlaybackController();
+        controller.timeline.value = const PlaybackTimelineState(
+          duration: Duration(minutes: 2),
+        );
+        var notifications = 0;
+        controller.timeline.addListener(() => notifications++);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: BottomControl(
+                  controller: controller,
+                  triggerFullScreen: () {},
+                  isWideLayout: false,
+                  updatesEnabled: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        final bar = tester.getRect(find.byType(Slider));
+        final drag = await tester.startGesture(bar.center);
+        await drag.moveBy(Offset(bar.width / 4, 0));
+        expect(
+          controller.seekPreview.value,
+          greaterThan(const Duration(minutes: 1)),
+        );
+        await drag.cancel();
+        expect(controller.seekPreview.value, isNull);
+        expect(controller.timeline.value.position, Duration.zero);
+        expect(notifications, 0);
+        final nextDrag = await tester.startGesture(bar.center);
+        await nextDrag.moveBy(Offset(bar.width / 4, 0));
+        final target = controller.seekPreview.value!;
+        await nextDrag.up();
+        expect(controller.timeline.value.position, target);
+        expect(controller.seekPreview.value, isNull);
+        expect(notifications, 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await controller.dispose();
+      },
+    );
+
+    testWidgets(
+      'joining as a viewer stops reverse seeks and clears the active drag',
+      (tester) async {
+        final controller = PlaybackController();
+        controller.timeline.value = const PlaybackTimelineState(
+          position: Duration(minutes: 1),
+          duration: Duration(minutes: 2),
+        );
+        controller.previewSeek(const Duration(seconds: 20));
+        controller.setDoubleSpeed(true);
+        controller.updateDoubleSpeedOffset(-256);
+        await tester.pump(const Duration(milliseconds: 150));
+        final position = controller.timeline.value.position;
+        expect(position, lessThan(const Duration(minutes: 1)));
+        await controller.configureWatchParty(
+          connected: true,
+          canControl: false,
+        );
+        expect(controller.overlay.value.doubleSpeed, isFalse);
+        expect(controller.seekPreview.value, isNull);
+        await tester.pump(const Duration(seconds: 1));
+        expect(controller.timeline.value.position, position);
+        await controller.dispose();
+      },
+    );
 
     test('controls visibility and lock state transitions', () {
       final controller = PlaybackController();
@@ -349,7 +582,7 @@ void main() {
             title: '作品',
             episode: '第 2 集',
             imageUrl: 'https://example.test/cover.jpg',
-            episodeIndex: 1,
+            episodeNumber: 2,
             totalEpisodes: 12,
           ),
         );

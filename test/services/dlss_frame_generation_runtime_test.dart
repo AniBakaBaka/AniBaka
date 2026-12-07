@@ -72,12 +72,13 @@ void main() {
       expect((await ensure(root)).uri, first.uri);
       expect((await ensure(root)).uri, first.uri);
       final dll = File('${first.path}/nvngx_dlssg.dll');
+      final modified = await dll.lastModified();
       final handle = await dll.open(mode: FileMode.append);
       await handle.setPosition(0);
       await handle.writeByte(0);
       await handle.close();
       expect(await dll.length(), 7460976);
-      await dll.setLastModified(DateTime.utc(2020));
+      await dll.setLastModified(modified);
       await expectLater(ensure(root), throwsStateError);
       final second = await install('second');
       expect((await ensure(root)).uri, second.uri);

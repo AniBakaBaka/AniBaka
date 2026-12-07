@@ -17,35 +17,7 @@ String formatBytesPerSecond(double bytesPerSecond) {
   return '${(bytesPerSecond / _mb).toStringAsFixed(1)} MB/s';
 }
 
-const _kEnDays = ['Mon', 'Tue', 'Wed', 'Thur', 'Fri', 'Sat', 'Sun'];
-const _kEnMonths = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'June',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-];
-const _kZhDays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-
 extension DateTimeFormatting on DateTime {
-  /// "Thur, 13 Nov 2023"
-  String toEnDate() =>
-      '${_kEnDays[weekday - 1]}, $day ${_kEnMonths[month - 1]} $year';
-
-  /// "周三, 14:30"
-  String toZhWeekTime() {
-    final h = hour.toString().padLeft(2, '0');
-    final m = minute.toString().padLeft(2, '0');
-    return '${_kZhDays[weekday - 1]}, $h:$m';
-  }
-
   /// "3分钟前" / "2天前" / "2023-11-13"（超过一年显示日期）
   String toRelativeTime() {
     final diff = DateTime.now().difference(this);

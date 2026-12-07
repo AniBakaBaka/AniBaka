@@ -18,7 +18,9 @@ void main() {
       'changed preferences survive reload without rewriting legacy keys',
       () async {
         const previous = PlaybackPreferences();
+        expect(PlaybackSettingsService.loadAll().pauseInBackground, isTrue);
         final next = previous.copyWith(
+          pauseInBackground: false,
           autoFullscreen: true,
           longPressSpeed: 2.5,
           videoEnhancementMode: VideoEnhancementMode.medium,
@@ -28,6 +30,7 @@ void main() {
         await PlaybackSettingsService.saveChanges(previous, next);
 
         final restored = PlaybackSettingsService.loadAll();
+        expect(restored.pauseInBackground, isFalse);
         expect(restored.autoFullscreen, isTrue);
         expect(restored.longPressSpeed, 2.5);
         expect(restored.videoEnhancementMode, VideoEnhancementMode.medium);
@@ -89,20 +92,20 @@ void main() {
       );
       expect(PlaybackSettingsService.normalizeVideoRenderer(null), 'gpu');
 
-      // Android 上无法使用 gpu-next/quality，一律回落到 gpu。
+      expect(PlaybackSettingsService.loadAll().videoRenderer, 'gpu-next');
       expect(
         PlaybackSettingsService.normalizeVideoRenderer(
           'gpu-next',
           android: true,
         ),
-        'gpu',
+        'gpu-next',
       );
       expect(
         PlaybackSettingsService.normalizeVideoRenderer(
           'quality',
           android: true,
         ),
-        'gpu',
+        'gpu-next',
       );
       expect(
         PlaybackSettingsService.normalizeVideoRenderer(
@@ -148,6 +151,30 @@ void main() {
   });
 
   group('renderer configuration', () {
+    test(
+      'Android attaches gpu-next with GPU fallback and selectable decoding',
+      () {
+        final config = videoControllerConfiguration('gpu-next', android: true);
+        expect(config.vo, 'gpu-next,gpu');
+        expect(config.hwdec, isNull);
+        expect(videoControllerConfiguration('gpu', android: true).vo, isNull);
+        final direct = videoControllerConfiguration(
+          'mediacodec_embed',
+          android: true,
+        );
+        expect(direct.vo, 'mediacodec_embed');
+        expect(direct.hwdec, 'mediacodec');
+        expect(
+          videoControllerConfiguration('gpu-next', android: false).vo,
+          isNull,
+        );
+        expect(
+          buildPlayerProperties(videoRenderer: 'gpu-next', android: true),
+          isNot(contains('vo')),
+        );
+      },
+    );
+
     test('mediacodec_embed pins hwdec but never sets vo on initial load', () {
       final properties = buildPlayerProperties(
         videoRenderer: 'mediacodec_embed',
@@ -191,7 +218,6 @@ void main() {
       for (final renderer in <String>['gpu', 'gpu-next', 'mediacodec_embed']) {
         final properties = buildRendererSwitchProperties(
           renderer: renderer,
-          hwdecMode: 'no',
           android: true,
         );
         expect(properties, isEmpty, reason: renderer);
@@ -201,7 +227,6 @@ void main() {
     test('renderer switches outside Android only apply scaling properties', () {
       final properties = buildRendererSwitchProperties(
         renderer: 'gpu',
-        hwdecMode: 'auto-safe',
         android: false,
       );
 
@@ -211,7 +236,6 @@ void main() {
 
       final highQuality = buildRendererSwitchProperties(
         renderer: 'gpu-next',
-        hwdecMode: 'auto',
         android: false,
       );
       expect(highQuality['scale'], 'ewa_lanczossharp');

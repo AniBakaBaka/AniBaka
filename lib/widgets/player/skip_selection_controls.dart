@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:baka/models/skip_selection.dart';
 import 'package:baka/models/playback_state.dart';
 import 'package:baka/utils/format_utils.dart';
@@ -295,7 +293,6 @@ class SkipSelectionControls extends StatelessWidget {
                       values.start.round(),
                       values.end.round(),
                     ),
-              onChangeStart: (_) => unawaited(controller.pause()),
             ),
           ),
           // A single readout stays legible even when two endpoints are close together.

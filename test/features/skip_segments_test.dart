@@ -1,4 +1,4 @@
-import '../support/app_dependencies.dart';
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:baka/core/api_transport.dart';
@@ -8,11 +8,15 @@ import 'package:baka/models/skip_segment.dart';
 import 'package:baka/services/playback/skip_segments.dart';
 import 'package:baka/widgets/baka_player/controller.dart';
 import 'package:baka/widgets/player/skip_selection_controls.dart';
+import 'package:baka/widgets/player/skip_segment_track.dart';
+import 'package:baka/widgets/player/skip_segments_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../support/app_dependencies.dart';
 
 const current = SkipContext(
   sourceKey: 'episode-two',
@@ -47,6 +51,15 @@ const ending = SkipSegment(
   automatic: true,
 );
 
+final seriesOpening = SkipSegment.fromJson({
+  ...opening.toJson(),
+  'scope': 'series',
+});
+final seriesEnding = SkipSegment.fromJson({
+  ...ending.toJson(),
+  'scope': 'series',
+});
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late SkipSegmentsService service;
@@ -63,7 +76,7 @@ void main() {
   test(
     'local reads follow edits and clearing from outside the current player',
     () async {
-      await service.saveLocal(current, opening);
+      await service.saveLocal(current, [opening]);
       final data = local(current);
       expect(data.editableSegments, same(data.segments));
       final other = SkipSegmentsService();
@@ -79,14 +92,14 @@ void main() {
   test(
     'OP and ED can be applied independently across episodes and durations',
     () async {
-      await service.saveLocal(current, opening, allEpisodes: true);
-      await service.saveLocal(current, ending);
+      await service.saveLocal(current, [seriesOpening]);
+      await service.saveLocal(current, [ending]);
       expect(local(current).segments.map((s) => s.type), ['op', 'ed']);
       final data = local(next, duration: 1500000);
       expect(data.segments.single.type, 'op');
       expect(data.segments.single.allEpisodes, isTrue);
       expect(data.segments.single.fits(1500000), isTrue);
-      await service.saveLocal(current, ending, allEpisodes: true);
+      await service.saveLocal(current, [seriesEnding]);
       expect(local(next).segments.map((s) => s.type), ['op', 'ed']);
     },
   );
@@ -94,14 +107,14 @@ void main() {
   test(
     'episode correction overrides template; applying again replaces only current correction',
     () async {
-      await service.saveLocal(current, opening, allEpisodes: true);
+      await service.saveLocal(current, [seriesOpening]);
       final correction = SkipSegment.fromJson({
         ...opening.toJson(),
         'start_ms': 12000,
       });
-      await service.saveLocal(next, correction);
-      await service.saveLocal(current, correction);
-      await service.saveLocal(current, opening, allEpisodes: true);
+      await service.saveLocal(next, [correction]);
+      await service.saveLocal(current, [correction]);
+      await service.saveLocal(current, [seriesOpening]);
       expect(local(current).segments.single.startMs, 10000);
       expect(local(next).segments.single.startMs, 12000);
       expect(local(next).segments.single.allEpisodes, isFalse);
@@ -111,7 +124,7 @@ void main() {
   test(
     'templates never cross series, line or timeline and never exceed video bounds',
     () async {
-      await service.saveLocal(current, opening, allEpisodes: true);
+      await service.saveLocal(current, [seriesOpening]);
       for (final context in const [
         SkipContext(
           sourceKey: 'another-series',
@@ -134,7 +147,7 @@ void main() {
   test(
     'episode disable is respected without disabling the template for other episodes',
     () async {
-      await service.saveLocal(current, opening, allEpisodes: true);
+      await service.saveLocal(current, [seriesOpening]);
       await service.disable(next, 'op', true);
       expect(local(next).segments, isEmpty);
       expect(local(next).editableSegments.single.type, 'op');
@@ -178,7 +191,7 @@ void main() {
           200,
         );
       });
-      await service.submit(current, opening, allEpisodes: true);
+      await service.submit(current, seriesOpening);
       await service.submit(current, ending);
       expect(bodies.first['scope'], 'series');
       expect(bodies.first['source_key'], current.seriesKey);
@@ -195,7 +208,7 @@ void main() {
         (_) async => http.Response('{"code":200,"data":{"id":1}}', 200),
       );
       await expectLater(
-        service.submit(current, opening, allEpisodes: true),
+        service.submit(current, seriesOpening),
         throwsFormatException,
       );
     },
@@ -207,7 +220,7 @@ void main() {
       requests.add(request);
       return http.Response('{"code":200,"data":{"segments":[]}}', 200);
     });
-    await service.load(next, 1500000);
+    await service.query(next, 1500000);
     await service.feedback(next, opening, true);
     expect(requests.first.url.queryParameters['series_key'], next.seriesKey);
     expect(
@@ -215,6 +228,124 @@ void main() {
       next.seriesKey,
     );
   });
+
+  test(
+    'a pending query merges with newer local edits without another request',
+    () async {
+      final response = Completer<http.Response>();
+      var requests = 0;
+      transport((_) {
+        requests++;
+        return response.future;
+      });
+      final controller = PlaybackController();
+      addTearDown(controller.dispose);
+      controller.setSkipContext(current);
+      controller.timeline.value = const PlaybackTimelineState(
+        duration: Duration(minutes: 24),
+      );
+      final query = controller.refreshSkipSegments();
+      controller.beginSkipSelection('op');
+      controller.updateSkipSelection(12000, 90000);
+      controller.beginSkipSelection('ed');
+      controller.updateSkipSelection(1300000, 1400000);
+      expect(await controller.finishSkipSelection(allEpisodes: true), isTrue);
+      expect(controller.skipData.value.editableFor('op')!.startMs, 12000);
+      expect(local(next).segments.single.type, 'ed');
+      await controller.skipService.disable(current, 'op', true);
+      response.complete(
+        http.Response(
+          jsonEncode({
+            'code': 200,
+            'data': {
+              'segments': [
+                {...opening.toJson(), 'id': 'remote', 'origin': 'community'},
+              ],
+            },
+          }),
+          200,
+        ),
+      );
+      await query;
+      expect(requests, 1);
+      expect(controller.skipData.value.segments.single.type, 'ed');
+      expect(controller.skipData.value.editableFor('op')!.startMs, 12000);
+    },
+  );
+
+  testWidgets('cancelling episode verification cannot pop the player panel', (
+    tester,
+  ) async {
+    final response = Completer<http.Response>();
+    transport((_) => response.future);
+    final controller = PlaybackController()..setSkipContext(current);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => SkipSegmentsPanel.show(context, controller),
+            child: const Text('设置'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('绑定 / 更正'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('绑定'));
+    await tester.pump();
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    response.complete(http.Response('{"subject_id":1}', 200));
+    await tester.pumpAndSettle();
+    expect(find.text('绑定 / 更正'), findsOneWidget);
+    expect(controller.skipContext, same(current));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await controller.dispose();
+  });
+
+  testWidgets(
+    'loading track markers preserves the slider and mirrors RTL bounds',
+    (tester) async {
+      final data = ValueNotifier(const SkipData());
+      addTearDown(data.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: SkipSegmentTrack(
+              data: data,
+              duration: const Duration(minutes: 24),
+              position: Duration.zero,
+              barHeight: 4,
+              child: Material(child: Slider(value: 0, onChanged: (_) {})),
+            ),
+          ),
+        ),
+      );
+      final slider = tester.state(find.byType(Slider));
+      data.value = const SkipData(segments: [opening]);
+      await tester.pump();
+      expect(tester.state(find.byType(Slider)), same(slider));
+      final paint = tester.widget<CustomPaint>(
+        find
+            .ancestor(
+              of: find.byType(Slider),
+              matching: find.byWidgetPredicate(
+                (w) => w is CustomPaint && w.foregroundPainter != null,
+              ),
+            )
+            .first,
+      );
+      final bounds = paint
+          .foregroundPainter!
+          .semanticsBuilder!(const Size(1440, 24))
+          .single
+          .rect;
+      expect(bounds, const Rect.fromLTRB(1340, 0, 1430, 24));
+    },
+  );
 
   testWidgets('in-video save menu applies the selected type to all episodes', (
     tester,

@@ -1,10 +1,10 @@
-import 'dart:async';
+import 'package:baka/widgets/common/value_selector.dart';
 
 import 'package:baka/models/playback_state.dart';
 import '../controller.dart';
 import 'package:flutter/material.dart';
 
-class PlayerInfoHud extends StatefulWidget {
+class PlayerInfoHud extends StatelessWidget {
   const PlayerInfoHud({
     required this.controller,
     required this.onClose,
@@ -15,64 +15,22 @@ class PlayerInfoHud extends StatefulWidget {
   final VoidCallback onClose;
 
   @override
-  State<PlayerInfoHud> createState() => _PlayerInfoHudState();
-}
-
-class _PlayerInfoHudState extends State<PlayerInfoHud> {
-  ({
-    String resolution,
-    String codec,
-    String bitrate,
-    String renderer,
-    String drops,
-    String enhancement,
-    String audio,
-  })?
-  _rows;
-  bool _fetching = false;
-  Timer? _refreshTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchInfo();
-    _refreshTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
-      _fetchInfo();
-    });
-  }
-
-  @override
-  void dispose() {
-    _refreshTimer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _fetchInfo() async {
-    if (_fetching) return;
-    _fetching = true;
-    final controller = widget.controller;
-    try {
-      final info = await controller.loadTechnicalInfo();
-      if (!mounted || !identical(controller, widget.controller)) return;
-      final rows = (
-        resolution: _formatResolution(info),
-        codec: _formatVideoCodec(info),
-        bitrate: _formatBitrate(info.videoBitrate),
-        renderer: _formatRenderer(info),
-        drops: _formatFrameDrops(info),
-        enhancement: _formatEnhancement(info),
-        audio: _formatAudio(info),
+  Widget build(BuildContext context) =>
+      ValueSelector<PlaybackTimelineState, (int, Duration)>(
+        valueListenable: controller.timeline,
+        select: (timeline) => (timeline.position.inSeconds, timeline.duration),
+        builder: (context, _) => ValueListenableBuilder<VideoEnhancementState>(
+          valueListenable: controller.enhancement,
+          builder: (context, _, _) => FutureBuilder<PlaybackTechnicalInfo>(
+            key: ObjectKey(controller),
+            future: controller.loadTechnicalInfo(),
+            builder: (context, snapshot) => _buildPanel(snapshot),
+          ),
+        ),
       );
-      if (_rows != rows) setState(() => _rows = rows);
-    } catch (_) {
-    } finally {
-      _fetching = false;
-    }
-  }
 
-  @override
-  Widget build(BuildContext context) {
-    final rows = _rows;
+  Widget _buildPanel(AsyncSnapshot<PlaybackTechnicalInfo> snapshot) {
+    final info = snapshot.data;
 
     return RepaintBoundary(
       child: GestureDetector(
@@ -106,7 +64,7 @@ class _PlayerInfoHudState extends State<PlayerInfoHud> {
                   ),
                   InkWell(
                     borderRadius: BorderRadius.circular(4),
-                    onTap: widget.onClose,
+                    onTap: onClose,
                     child: Padding(
                       padding: const EdgeInsets.all(2),
                       child: Icon(
@@ -120,7 +78,9 @@ class _PlayerInfoHudState extends State<PlayerInfoHud> {
               ),
               const SizedBox(height: 8),
 
-              if (rows == null)
+              if (snapshot.hasError)
+                const Text('读取播放数据失败', style: TextStyle(color: Colors.white70))
+              else if (info == null)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 16),
                   child: Center(
@@ -135,13 +95,13 @@ class _PlayerInfoHudState extends State<PlayerInfoHud> {
                   ),
                 )
               else ...[
-                _buildItem('分辨率', rows.resolution),
-                _buildItem('视频编码', rows.codec),
-                _buildItem('视频码率', rows.bitrate),
-                _buildItem('渲染输出', rows.renderer),
-                _buildItem('渲染掉帧', rows.drops),
-                _buildItem('画质增强', rows.enhancement),
-                _buildItem('音频规格', rows.audio),
+                _buildItem('分辨率', _formatResolution(info)),
+                _buildItem('视频编码', _formatVideoCodec(info)),
+                _buildItem('视频码率', _formatBitrate(info.videoBitrate)),
+                _buildItem('渲染输出', _formatRenderer(info)),
+                _buildItem('渲染掉帧', _formatFrameDrops(info)),
+                _buildItem('画质增强', _formatEnhancement(info)),
+                _buildItem('音频规格', _formatAudio(info)),
               ],
             ],
           ),

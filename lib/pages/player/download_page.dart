@@ -230,16 +230,6 @@ class _TaskCard extends StatelessWidget {
     }
   }
 
-  (String, IconData) _statusInfo(DownloadStatus status) {
-    return switch (status) {
-      DownloadStatus.waiting => ('等待中', Icons.pause_rounded),
-      DownloadStatus.downloading => ('下载中', Icons.pause_rounded),
-      DownloadStatus.paused => ('已暂停', Icons.play_arrow_rounded),
-      DownloadStatus.completed => ('已完成', Icons.play_arrow_rounded),
-      DownloadStatus.failed => ('下载失败', Icons.refresh_rounded),
-    };
-  }
-
   Color _statusColor(ThemeData theme, DownloadStatus status) {
     return switch (status) {
       DownloadStatus.downloading => theme.colorScheme.primary,
@@ -262,7 +252,14 @@ class _TaskCard extends StatelessWidget {
       child: ValueListenableBuilder<DownloadStatus>(
         valueListenable: task.statusNotifier,
         builder: (context, status, _) {
-          final (statusText, actionIcon) = _statusInfo(status);
+          final statusText = status.label;
+          final actionIcon = switch (status) {
+            DownloadStatus.waiting ||
+            DownloadStatus.downloading => Icons.pause_rounded,
+            DownloadStatus.paused ||
+            DownloadStatus.completed => Icons.play_arrow_rounded,
+            DownloadStatus.failed => Icons.refresh_rounded,
+          };
           final statusColor = _statusColor(theme, status);
 
           return Container(

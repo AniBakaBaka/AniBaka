@@ -110,7 +110,7 @@ class PlayerPrompts extends StatelessWidget {
                           onClose: controller.userActionCancelSkip,
                           actions: [
                             if (waiting)
-                              _NoticeAction('跳过', controller.userActionSkip),
+                              _NoticeAction('跳过', controller.skipSegment),
                             if (canUndo)
                               _NoticeAction('撤销', controller.cancelSkipOpEd),
                             if (next)
@@ -180,17 +180,6 @@ class _PlayerNotice extends StatelessWidget {
         fontWeight: FontWeight.w500,
       );
 
-  double _textWidth(BuildContext context, String label) {
-    final painter = TextPainter(
-      text: TextSpan(text: label, style: _textStyle(context)),
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-    )..layout();
-    final width = painter.width;
-    painter.dispose();
-    return width;
-  }
-
   @override
   Widget build(BuildContext context) => ConstrainedBox(
     constraints: BoxConstraints(
@@ -217,61 +206,57 @@ class _PlayerNotice extends StatelessWidget {
               2,
               isWideLayout ? 4 : 2,
             ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final actionWidth = actions.fold<double>(0, (width, action) {
-                  final content =
-                      _textWidth(context, action.label) +
-                      12 +
-                      (action.leading == null ? 0 : 30);
-                  return width +
-                      (content < _buttonSize ? _buttonSize : content);
-                });
-                final wrap =
-                    _textWidth(context, text) + 24 + _buttonSize + actionWidth >
-                    constraints.maxWidth;
-                final buttons = [
-                  for (final action in actions) _button(context, action),
-                ];
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(icon, color: Colors.white, size: 18),
-                        const SizedBox(width: 6),
-                        Flexible(child: Text(text, style: _textStyle(context))),
-                        if (!wrap) ...buttons,
-                        IconButton(
-                          constraints: BoxConstraints.tightFor(
-                            width: _buttonSize,
-                            height: _buttonSize,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Flexible(
+                  child: OverflowBar(
+                    alignment: MainAxisAlignment.start,
+                    overflowAlignment: OverflowBarAlignment.end,
+                    spacing: 4,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(icon, color: Colors.white, size: 18),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(text, style: _textStyle(context)),
                           ),
-                          onPressed: onClose,
-                          icon: const Icon(
-                            Icons.close_rounded,
-                            semanticLabel: '关闭提示',
-                            size: 16,
-                            color: Color(0xFFD4DCE5),
-                          ),
-                          style: IconButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            padding: EdgeInsets.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            visualDensity: VisualDensity.standard,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (wrap)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Wrap(spacing: 4, children: buttons),
+                        ],
                       ),
-                  ],
-                );
-              },
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 4,
+                        children: [
+                          for (final action in actions)
+                            _button(context, action),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  constraints: BoxConstraints.tightFor(
+                    width: _buttonSize,
+                    height: _buttonSize,
+                  ),
+                  onPressed: onClose,
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    semanticLabel: '关闭提示',
+                    size: 16,
+                    color: Color(0xFFD4DCE5),
+                  ),
+                  style: IconButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.standard,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -314,11 +299,11 @@ class _EndingCountdown extends StatelessWidget {
       ValueSelector<PlaybackTimelineState, (int, int)>(
         valueListenable: controller.timeline,
         select: (state) => (
-          (state.duration - state.position).inMilliseconds.clamp(0, 1 << 53),
+          ((state.duration - state.position).inMilliseconds + 999) ~/ 1000,
           state.duration.inMilliseconds,
         ),
         builder: (context, time) {
-          final seconds = (time.$1 / 1000).ceil();
+          final seconds = time.$1 < 0 ? 0 : time.$1;
           final ending = controller.skipData.value.segments
               .where((segment) => segment.type == 'ed' && segment.fits(time.$2))
               .firstOrNull;
@@ -334,7 +319,7 @@ class _EndingCountdown extends StatelessWidget {
                     Positioned.fill(
                       child: CircularProgressIndicator(
                         value: total > 0
-                            ? (time.$1 / total).clamp(0.0, 1.0)
+                            ? (seconds * 1000 / total).clamp(0.0, 1.0)
                             : 0,
                         strokeWidth: 2,
                         backgroundColor: Colors.white.withValues(alpha: 0.16),

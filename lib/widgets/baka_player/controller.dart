@@ -7,6 +7,7 @@ import 'package:baka/models/skip_selection.dart';
 import 'package:baka/services/playback/skip_segments.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -22,10 +23,6 @@ import 'package:baka/utils/format_utils.dart';
 const String mediacodecEmbedRenderer = 'mediacodec_embed';
 
 class PlaybackController {
-  PlaybackController() {
-    timeline.addListener(_validateSkipSelection);
-  }
-
   static const videoFitTypes = <({BoxFit fit, String description})>[
     (fit: BoxFit.contain, description: '画面'),
     (fit: BoxFit.cover, description: '覆盖'),
@@ -52,19 +49,23 @@ class PlaybackController {
   int? _pendingSelectionSeek;
   bool _selectionSeeking = false;
   int _selectionGeneration = 0;
-  final skipService = SkipSegmentsService();
+  late final skipService = SkipSegmentsService(
+    onSegmentsChanged: _refreshLocalSkipSegments,
+  );
   final _skipSession = SkipSession();
   SkipSegment? _activeSkipSegment;
   Duration? _skipReturnPosition;
   int _skipGeneration = 0;
-  int _skipDuration = 0;
+  PublicSkipSegments? _publicSkip;
   SkipContext? get skipContext => skipData.value.context;
   bool get canControlPlayback => !_roomConnected || _roomCanControl;
+  bool get _usesSystemVolume => Platform.isAndroid || Platform.isIOS;
 
   final core = ValueNotifier<PlaybackCoreState>(const PlaybackCoreState());
   final timeline = ValueNotifier<PlaybackTimelineState>(
     const PlaybackTimelineState(),
   );
+  final seekPreview = ValueNotifier<Duration?>(null);
   final overlay = ValueNotifier<PlayerOverlayState>(const PlayerOverlayState());
   final preferences = ValueNotifier<PlaybackPreferences>(
     const PlaybackPreferences(),
@@ -96,9 +97,11 @@ class PlaybackController {
   bool _reverseSeekInFlight = false;
   int _lastTimelineBucket = -1;
   bool _disposed = false;
+  bool _inBackground = false;
+  bool get _shouldPauseInBackground =>
+      _inBackground && preferences.value.pauseInBackground;
   bool _roomConnected = false;
   bool _roomCanControl = true;
-  bool _eofReached = false;
 
   String? get currentMediaUri =>
       _player?.state.playlist.medias.firstOrNull?.uri;
@@ -127,7 +130,6 @@ class PlaybackController {
     overlay.value = overlay.value.copyWith(
       showDanmaku: !preferences.value.defaultDanmakuOff,
     );
-
     await _createPlayer(preferences.value.videoRenderer);
   }
 
@@ -140,8 +142,8 @@ class PlaybackController {
       ),
     );
     _player = player;
-    if (Platform.isWindows) animeJaNai.attach(NativeAnimeJaNaiPlayer(player));
     if (Platform.isWindows) {
+      animeJaNai.attach(NativeAnimeJaNaiPlayer(player));
       // Keep Flutter, Anime4K and DLSS on one D3D11/ANGLE presentation path.
       // Native CUDA/GL interop can lose frames when layered with the D3D12 bridge.
       final native = player.platform as NativePlayer;
@@ -155,15 +157,17 @@ class PlaybackController {
     }
     if (_disposed || !identical(_player, player)) return;
 
-    final embedded = Platform.isAndroid && renderer == mediacodecEmbedRenderer;
     videoController.value = VideoController(
       player,
-      configuration: VideoControllerConfiguration(
-        vo: embedded ? mediacodecEmbedRenderer : null,
-        hwdec: embedded ? 'mediacodec' : null,
-      ),
+      configuration: videoControllerConfiguration(renderer),
     );
     _subscriptions.addAll([
+      if (_usesSystemVolume)
+        FlutterVolumeController.addListener((volume) {
+          if (!_disposed && overlay.value.volume != volume) {
+            overlay.value = overlay.value.copyWith(volume: volume);
+          }
+        }),
       player.stream.playing.listen(_onPlayingChanged),
       player.stream.position.listen(_onPositionChanged),
       player.stream.duration.listen(_onDurationChanged),
@@ -182,14 +186,21 @@ class PlaybackController {
           }
         }),
       player.stream.completed.listen((completed) {
-        _eofReached = completed;
-        if (!_disposed && completed && Platform.isWindows) {
-          animeJaNai.beginMedia();
-        }
-        if (!_disposed && completed) _completed.add(null);
+        if (_disposed || !completed) return;
+        if (Platform.isWindows) animeJaNai.beginMedia();
+        _completed.add(null);
       }),
       player.stream.tracks.listen(_onTracksChanged),
     ]);
+  }
+
+  Future<void> _changePlayer(Future<void> Function() change) {
+    final result = _playerChanges.then((_) => change());
+    _playerChanges = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
   }
 
   Future<void> open(
@@ -202,65 +213,38 @@ class PlaybackController {
     if (Platform.isWindows) animeJaNai.beginMedia();
     return _changePlayer(() async {
       if (_disposed || generation != _mediaGeneration) return;
-      await _open(
-        uri,
-        generation: generation,
-        autoplay: autoplay,
-        httpHeaders: httpHeaders,
-        start: start,
-      );
-    });
-  }
-
-  Future<void> _changePlayer(Future<void> Function() change) {
-    final result = _playerChanges.then((_) => change());
-    _playerChanges = result.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
-    return result;
-  }
-
-  Future<void> _open(
-    String uri, {
-    required int generation,
-    required bool autoplay,
-    Map<String, String>? httpHeaders,
-    Duration? start,
-  }) async {
-    if (_disposed) return;
-    try {
-      _resetPlaybackState();
-      await initialize();
-      final player = _player;
-      if (_disposed || generation != _mediaGeneration || player == null) return;
-      if (currentMediaUri != null) await player.stop();
-      await _configurePlayer(uri, preferences.value.defaultPlaybackSpeed);
-      if (_disposed || generation != _mediaGeneration) return;
-      await player.open(
-        Media(uri, httpHeaders: httpHeaders, start: start),
-        play: autoplay,
-      );
-      if (_disposed || generation != _mediaGeneration) return;
-      if (Platform.isWindows) {
-        animeJaNai.opened();
-      } else {
-        await _reapplyHwdec();
-      }
-      if (!_disposed) core.value = core.value.copyWith(loading: false);
-    } catch (error) {
-      if (_disposed || generation != _mediaGeneration) return;
-      final safeError = sanitizePlaybackError(error);
-      if (!_disposed) {
-        core.value = core.value.copyWith(
-          loading: false,
-          buffering: false,
-          failed: true,
-          errorMessage: safeError,
+      try {
+        _resetPlaybackState();
+        await initialize();
+        final player = _player;
+        if (_disposed || generation != _mediaGeneration || player == null) {
+          return;
+        }
+        if (currentMediaUri != null) await player.stop();
+        await _configurePlayer(uri, preferences.value.defaultPlaybackSpeed);
+        if (_disposed || generation != _mediaGeneration) return;
+        await player.open(
+          Media(uri, httpHeaders: httpHeaders, start: start),
+          play: autoplay && !_shouldPauseInBackground,
         );
+        if (_disposed || generation != _mediaGeneration) return;
+        if (Platform.isWindows) {
+          animeJaNai.opened();
+        } else {
+          await _reapplyHwdec();
+        }
+        if (!_disposed &&
+            generation == _mediaGeneration &&
+            core.value.loading) {
+          core.value = core.value.copyWith(loading: false);
+        }
+      } catch (error) {
+        if (_disposed || generation != _mediaGeneration) return;
+        final safeError = sanitizePlaybackError(error);
+        _setPlaybackFailed(safeError);
+        throw Exception(safeError);
       }
-      throw Exception(safeError);
-    }
+    });
   }
 
   Future<void> _setNativeProperty(String name, String value) async {
@@ -312,46 +296,19 @@ class PlaybackController {
 
   void _onPlayingChanged(bool playing) {
     if (_disposed) return;
-    if (Platform.isWindows) animeJaNai.playingChanged(playing);
-    final current = core.value;
-    final loading = playing ? false : current.loading;
-    final buffering = playing ? false : current.buffering;
-    final failed = playing ? false : current.failed;
-    final errorMessage = playing ? '' : current.errorMessage;
-    if (current.playing == playing &&
-        current.loading == loading &&
-        current.buffering == buffering &&
-        current.failed == failed &&
-        current.errorMessage == errorMessage) {
+    if (playing && _shouldPauseInBackground) {
+      unawaited(pause(remote: true));
       return;
     }
-    core.value = current.copyWith(
-      playing: playing,
-      loading: loading,
-      buffering: buffering,
-      failed: failed,
-      errorMessage: errorMessage,
-    );
+    if (Platform.isWindows) animeJaNai.playingChanged(playing);
+    final current = core.value;
+    if (current.playing == playing) return;
+    core.value = current.copyWith(playing: playing);
     _syncDanmakuActivity();
   }
 
   void _onPositionChanged(Duration position) {
     if (_disposed) return;
-    if (position > Duration.zero) {
-      final coreState = core.value;
-      if (coreState.loading ||
-          coreState.buffering ||
-          coreState.failed ||
-          coreState.errorMessage.isNotEmpty) {
-        core.value = coreState.copyWith(
-          loading: false,
-          buffering: false,
-          failed: false,
-          errorMessage: '',
-        );
-        _syncDanmakuActivity();
-      }
-    }
     final milliseconds = position.inMilliseconds;
     final bucket = milliseconds ~/ _timelineIntervalMs;
     if (_lastTimelineBucket == bucket &&
@@ -361,22 +318,22 @@ class PlaybackController {
     _lastTimelineBucket = bucket;
 
     _danmakuController?.syncTime(position);
-    final current = timeline.value;
-    timeline.value = current.copyWith(
-      position: position,
-      previewPosition: current.seeking ? current.previewPosition : position,
-    );
+    timeline.value = timeline.value.copyWith(position: position);
     _updateSkipState(position);
   }
 
   void _onDurationChanged(Duration duration) {
-    if (_disposed ||
-        duration == Duration.zero ||
-        duration == timeline.value.duration) {
-      return;
+    final previous = timeline.value.duration;
+    if (_disposed || duration == previous) return;
+    if (skipSelection.value != null &&
+        skipSelection.value!.durationMs != duration.inMilliseconds) {
+      cancelSkipSelection(restorePlayback: false);
     }
     timeline.value = timeline.value.copyWith(duration: duration);
-    unawaited(refreshSkipSegments());
+    if (duration.inMilliseconds != previous.inMilliseconds) {
+      _publicSkip = null;
+      unawaited(refreshSkipSegments());
+    }
   }
 
   void _onBufferedChanged(Duration buffered) {
@@ -415,20 +372,33 @@ class PlaybackController {
     core.value = core.value.copyWith(
       loading: false,
       buffering: false,
-      failed: true,
       errorMessage: error,
     );
     unawaited(_player?.pause());
     _syncDanmakuActivity();
   }
 
+  void handleAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) return;
+    final background = state != AppLifecycleState.resumed;
+    if (_inBackground == background) return;
+    _inBackground = background;
+    if (_shouldPauseInBackground && core.value.playing) {
+      unawaited(pause(remote: true));
+    }
+  }
+
   Future<void> play({bool remote = false}) async {
-    if (_disposed || (!_roomCanControl && _roomConnected && !remote)) return;
+    if (_disposed ||
+        _shouldPauseInBackground ||
+        (!remote && !canControlPlayback)) {
+      return;
+    }
     await _player?.play();
   }
 
   Future<void> pause({bool remote = false}) async {
-    if (_disposed || (!_roomCanControl && _roomConnected && !remote)) return;
+    if (_disposed || (!remote && !canControlPlayback)) return;
     if (Platform.isWindows) animeJaNai.userPaused();
     await _player?.pause();
     _danmakuController?.pause();
@@ -439,18 +409,13 @@ class PlaybackController {
     if (Platform.isWindows) animeJaNai.beginMedia();
     return _changePlayer(() async {
       if (_disposed || generation != _mediaGeneration) return;
+      _resetPlaybackState(loading: false);
       await _player?.stop();
-      _danmakuController?.pause();
     });
   }
 
   void togglePlayback() {
-    if (_roomConnected && !_roomCanControl) return;
-    if (core.value.playing) {
-      unawaited(pause());
-    } else {
-      unawaited(play());
-    }
+    unawaited(core.value.playing ? pause() : play());
   }
 
   Future<void> seek(Duration target, {bool remote = false}) =>
@@ -461,40 +426,32 @@ class PlaybackController {
     bool remote = false,
     bool fromSkip = false,
   }) async {
-    if (_disposed || (!_roomCanControl && _roomConnected && !remote)) return;
+    if (_disposed || (!remote && !canControlPlayback)) return;
+    final generation = _mediaGeneration;
     // Calibration seeks move the video for inspection, not watch progress.
     // Capture this before awaiting the native seek: editing can end meanwhile.
     final previewingSelection = skipSelection.value != null;
     if (!fromSkip) {
       _skipSession.seek(target.inMilliseconds);
-      _skipReturnPosition = null;
-      _skipCancelHideTimer?.cancel();
-      _setSkipState(SkipState.idle);
+      _clearSkipPrompt();
     }
-    if (overlay.value.skipState == SkipState.waiting) {
-      _setSkipState(SkipState.idle);
-    }
-    final resumeAfterSeek = _eofReached;
+    final resumeAfterSeek = _player?.state.completed == true;
     final position = await _performSeek(target);
+    if (_disposed || generation != _mediaGeneration) return;
     if (resumeAfterSeek && !previewingSelection) {
-      _eofReached = false;
-      await play();
+      await play(remote: remote);
     }
-    if (!previewingSelection && !_seekEvents.isClosed) {
+    if (!previewingSelection && !_disposed && generation == _mediaGeneration) {
       _seekEvents.add(position);
     }
   }
 
   Future<Duration> _performSeek(Duration target) async {
     final clamped = target.clamp(Duration.zero, timeline.value.duration);
-    final current = timeline.value;
-    timeline.value = current.copyWith(
-      position: clamped,
-      previewPosition: current.seeking ? current.previewPosition : clamped,
-    );
+    timeline.value = timeline.value.copyWith(position: clamped);
     _lastTimelineBucket = clamped.inMilliseconds ~/ _timelineIntervalMs;
-    await _player?.seek(clamped);
     _danmakuController?.syncTime(clamped);
+    await _player?.seek(clamped);
     return clamped;
   }
 
@@ -553,15 +510,25 @@ class PlaybackController {
     required bool connected,
     required bool canControl,
   }) async {
+    if (_disposed || (!connected && !_roomConnected)) return;
+    if (connected && !_roomConnected && !overlay.value.doubleSpeed) {
+      _lastPlaybackRate = core.value.playbackRate;
+    }
+    final rate = connected ? 1.0 : _lastPlaybackRate;
     _roomConnected = connected;
     _roomCanControl = canControl;
+    if (connected && overlay.value.doubleSpeed) {
+      _stopReversePlayback();
+      overlay.value = overlay.value.copyWith(doubleSpeed: false);
+    }
     _updateSkipSuggestion();
     if (!canControlPlayback) {
+      seekPreview.value = null;
       cancelSkipSelection(restorePlayback: false);
       userActionCancelSkip();
     }
-    if (connected && core.value.playbackRate != 1.0) {
-      await setRate(1.0, roomCorrection: true);
+    if (core.value.playbackRate != rate) {
+      await setRate(rate, roomCorrection: true);
     }
   }
 
@@ -607,7 +574,9 @@ class PlaybackController {
                     overlay.value.longPressRate.abs())
                 .round(),
       );
-      await _performSeek(timeline.value.position - rewind);
+      final target = timeline.value.position - rewind;
+      if (target <= Duration.zero) _stopReversePlayback();
+      await _performSeek(target);
     } finally {
       _reverseSeekInFlight = false;
     }
@@ -619,7 +588,14 @@ class PlaybackController {
   }
 
   Future<void> _restorePlaybackAfterLongPress() async {
+    final generation = _mediaGeneration;
     await setRate(_lastPlaybackRate);
+    if (_disposed ||
+        generation != _mediaGeneration ||
+        overlay.value.doubleSpeed ||
+        _roomConnected) {
+      return;
+    }
     if (_playingBeforeLongPress) {
       if (!core.value.playing) await play();
     } else if (core.value.playing) {
@@ -627,23 +603,19 @@ class PlaybackController {
     }
   }
 
-  void beginSeekPreview() {
-    if (timeline.value.seeking) return;
-    timeline.value = timeline.value.copyWith(
-      seeking: true,
-      previewPosition: timeline.value.position,
-    );
+  void previewSeek(Duration? position) {
+    if (_disposed || !canControlPlayback || overlay.value.controlsLocked) {
+      return;
+    }
+    if (position == null && seekPreview.value != null) setControlsVisible(true);
+    seekPreview.value = position?.clamp(Duration.zero, timeline.value.duration);
   }
 
-  void updateSeekPreview(Duration value) {
-    if (timeline.value.previewPosition == value) return;
-    timeline.value = timeline.value.copyWith(previewPosition: value);
-  }
-
-  void endSeekPreview() {
-    if (!timeline.value.seeking) return;
-    timeline.value = timeline.value.copyWith(seeking: false);
-    setControlsVisible(true);
+  void commitSeekPreview() {
+    final target = seekPreview.value;
+    if (target == null) return;
+    previewSeek(null);
+    unawaited(seek(target));
   }
 
   void setControlsVisible(bool visible) {
@@ -656,7 +628,7 @@ class PlaybackController {
     _hideControlsTimer?.cancel();
     if (visible && skipSelection.value == null) {
       _hideControlsTimer = Timer(const Duration(seconds: 3), () {
-        if (_disposed || timeline.value.seeking) return;
+        if (_disposed || seekPreview.value != null) return;
         overlay.value = overlay.value.copyWith(controlsVisible: false);
       });
     }
@@ -667,6 +639,10 @@ class PlaybackController {
   void setControlsLocked(bool locked) {
     if (_disposed || overlay.value.controlsLocked == locked) return;
     if (locked && skipSelection.value != null) return;
+    if (locked) {
+      setDoubleSpeed(false);
+      seekPreview.value = null;
+    }
     overlay.value = overlay.value.copyWith(
       controlsLocked: locked,
       controlsVisible: locked ? false : true,
@@ -678,13 +654,19 @@ class PlaybackController {
     }
   }
 
-  void setVolume(double value) {
+  Future<void> setVolume(double value) async {
     final next = value.clamp(0.0, 1.0);
-    if (overlay.value.volume == next) return;
+    if (_disposed || overlay.value.volume == next) return;
     overlay.value = overlay.value.copyWith(volume: next);
-    // 音量指示器与播放器音量（mpv 0–100）保持同步。
-    final player = _player;
-    if (player != null) unawaited(player.setVolume(next * 100));
+    if (_usesSystemVolume) {
+      await Future.wait([
+        if (FlutterVolumeController.showSystemUI)
+          FlutterVolumeController.updateShowSystemUI(false),
+        FlutterVolumeController.setVolume(next),
+      ]);
+    } else {
+      await _player?.setVolume(next * 100);
+    }
   }
 
   void setBrightness(double value) {
@@ -705,19 +687,19 @@ class PlaybackController {
   }
 
   void setSkipContext(SkipContext? context) {
+    if (_disposed) return;
     cancelSkipSelection(restorePlayback: false);
     _skipGeneration++;
-    _skipDuration = 0;
+    _publicSkip = null;
     _skipSession.reset();
-    _activeSkipSegment = null;
-    _skipReturnPosition = null;
-    _skipCancelHideTimer?.cancel();
-    _setSkipState(SkipState.idle);
+    _clearSkipPrompt();
     skipData.value = SkipData(
       context: context == null ? null : skipService.restoreBinding(context),
     );
     _updateSkipSuggestion();
-    if (context != null) unawaited(refreshSkipSegments());
+    if (context != null && timeline.value.duration > Duration.zero) {
+      unawaited(refreshSkipSegments());
+    }
   }
 
   void _updateSkipSuggestion() {
@@ -745,36 +727,46 @@ class PlaybackController {
     }
   }
 
-  Future<void> refreshSkipSegments({bool force = false}) async {
+  Future<void> refreshSkipSegments() async {
+    final generation = ++_skipGeneration;
     final context = skipContext;
     final duration = timeline.value.duration.inMilliseconds;
-    if (_disposed || context == null || duration <= 0) return;
-    if (!force && _skipDuration == duration) return;
-    _skipDuration = duration;
-    final generation = ++_skipGeneration;
-    // Apply personal edits immediately, even while the server is unavailable.
-    if (context.bound) {
-      final local = skipService.mergeLocal(
-        context,
-        duration,
-        skipData.value.editableSegments.where((s) => s.origin != 'local'),
-        message: skipData.value.message,
-      );
-      skipData.value = local;
-      _skipSession.install(
-        local.segments,
-        timeline.value.position.inMilliseconds,
-      );
-    }
-    // Markers and manual ending actions also need data with auto-skip off.
-    final data = await skipService.load(context, duration);
+    if (_disposed || context == null) return;
+    _refreshLocalSkipSegments();
+    if (!context.bound || duration <= 0) return;
+    final result = await skipService.query(context, duration);
     if (_disposed || generation != _skipGeneration) return;
-    skipData.value = data;
+    _publicSkip = result;
+    _refreshLocalSkipSegments();
+  }
+
+  void _refreshLocalSkipSegments() {
+    final context = skipContext;
+    if (_disposed || context == null) return;
+    final duration = timeline.value.duration.inMilliseconds;
+    final data = duration <= 0
+        ? SkipData(context: context)
+        : skipService.mergeLocal(
+            context,
+            duration,
+            _publicSkip?.segments ?? const [],
+            message:
+                _publicSkip?.message ??
+                (context.bound ? '正在查询公共区间' : '绑定 Bangumi 剧集后可查询和共享'),
+          );
     _skipSession.install(data.segments, timeline.value.position.inMilliseconds);
+    skipData.value = data;
+    if (overlay.value.skipState == SkipState.waiting) {
+      _updateSkipState(timeline.value.position);
+    }
   }
 
   void _updateSkipState(Duration position) {
     if (skipSelection.value != null) return;
+    if (overlay.value.skipState == SkipState.showingCancel ||
+        overlay.value.skipState == SkipState.ending) {
+      return;
+    }
     final context = skipContext;
     if (context == null || context.isFirstEpisode) {
       if (overlay.value.skipState == SkipState.waiting) {
@@ -784,31 +776,26 @@ class PlaybackController {
     }
     final result = _skipSession.observe(
       position.inMilliseconds,
-      duration: timeline.value.duration.inMilliseconds,
-      episodeNumber: context.episodeNumber,
       canAuto:
           preferences.value.enableSkipOpEd &&
           core.value.playing &&
           !core.value.loading &&
           !core.value.buffering &&
-          !timeline.value.seeking &&
+          seekPreview.value == null &&
           !overlay.value.showSkipSuggestion &&
           canControlPlayback,
     );
-    if (overlay.value.skipState == SkipState.showingCancel ||
-        overlay.value.skipState == SkipState.ending) {
-      return;
-    }
     if (result == null ||
         overlay.value.showSkipSuggestion ||
         !canControlPlayback) {
+      _activeSkipSegment = null;
       _setSkipState(SkipState.idle);
       return;
     }
-    _activeSkipSegment = result.segment;
     if (result.automatic) {
-      _skipCurrentSegment(automatic: true);
+      _skipToEnd(result.segment, automatic: true);
     } else {
+      _activeSkipSegment = result.segment;
       _setSkipState(SkipState.waiting, label: result.segment.label);
     }
   }
@@ -827,7 +814,8 @@ class PlaybackController {
     );
   }
 
-  void userActionSkip() => _skipCurrentSegment(automatic: false);
+  void skipSegment([SkipSegment? segment]) =>
+      _skipToEnd(segment ?? _activeSkipSegment, automatic: false);
 
   bool beginSkipSelection(String type) {
     final context = skipContext;
@@ -843,10 +831,8 @@ class PlaybackController {
     final previous = skipSelection.value;
     var range = type == 'op' ? previous?.ranges.op : previous?.ranges.ed;
     if (range == null) {
-      final segment = skipData.value.editableSegments
-          .where((s) => s.type == type && s.canPreview(duration))
-          .firstOrNull;
-      if (segment != null) {
+      final segment = skipData.value.editableFor(type);
+      if (segment != null && segment.canPreview(duration)) {
         range = (startMs: segment.startMs, endMs: segment.endMs);
       } else {
         // A new ending starts near the tail, independent of the current playhead.
@@ -866,8 +852,7 @@ class PlaybackController {
     if (previous == null) {
       _selectionGeneration++;
       _playingBeforeSkipSelection = core.value.playing;
-      _skipCancelHideTimer?.cancel();
-      _setSkipState(SkipState.idle);
+      _clearSkipPrompt();
       overlay.value = overlay.value.copyWith(
         controlsLocked: false,
         showDanmakuInput: false,
@@ -885,19 +870,10 @@ class PlaybackController {
       changed: previous?.changed ?? (op: false, ed: false),
     );
     if (previous?.type != type) {
-      _pendingSelectionSeek = range.startMs;
-      if (!_selectionSeeking) unawaited(_seekSelectionBoundary());
+      unawaited(_seekSelectionBoundary(range.startMs, pauseFirst: true));
     }
     setControlsVisible(true);
     return true;
-  }
-
-  void _validateSkipSelection() {
-    final selection = skipSelection.value;
-    if (selection != null &&
-        selection.durationMs != timeline.value.duration.inMilliseconds) {
-      cancelSkipSelection(restorePlayback: false);
-    }
   }
 
   void updateSkipSelection(int startMs, int endMs) {
@@ -926,33 +902,32 @@ class PlaybackController {
         ed: selection.changed.ed || selection.type == 'ed',
       ),
     );
-    _pendingSelectionSeek = old.startMs != start ? start : end;
-    if (!_selectionSeeking) unawaited(_seekSelectionBoundary());
+    unawaited(_seekSelectionBoundary(old.startMs != start ? start : end));
   }
 
-  Future<void> _seekSelectionBoundary() async {
+  Future<void> _seekSelectionBoundary(
+    int target, {
+    bool pauseFirst = false,
+  }) async {
+    _pendingSelectionSeek = target;
+    if (_selectionSeeking) return;
     _selectionSeeking = true;
-    final context = skipSelection.value?.context;
-    final generation = _selectionGeneration;
     try {
-      // Keep the latest drag position while the native player is seeking.
-      await pause();
-      while (!_disposed &&
-          generation == _selectionGeneration &&
-          identical(skipContext, context) &&
-          skipSelection.value != null &&
-          _pendingSelectionSeek != null) {
+      while (!_disposed && _pendingSelectionSeek != null) {
+        final generation = _selectionGeneration;
+        if (pauseFirst || core.value.playing) await pause();
+        if (_disposed || generation != _selectionGeneration) {
+          pauseFirst = true;
+          continue;
+        }
+        pauseFirst = false;
         final target = _pendingSelectionSeek!;
         _pendingSelectionSeek = null;
         await seek(Duration(milliseconds: target));
+        pauseFirst = generation != _selectionGeneration;
       }
     } finally {
       _selectionSeeking = false;
-      if (!_disposed &&
-          skipSelection.value != null &&
-          _pendingSelectionSeek != null) {
-        unawaited(_seekSelectionBoundary());
-      }
     }
   }
 
@@ -967,25 +942,11 @@ class PlaybackController {
     final saving = selection.copyWith(saving: true);
     skipSelection.value = saving;
     try {
-      for (final type in const ['op', 'ed']) {
-        if (type != selection.type &&
-            !(type == 'op' ? selection.changed.op : selection.changed.ed)) {
-          continue;
-        }
-        if (_disposed ||
-            !identical(skipSelection.value, saving) ||
-            !identical(skipContext, selection.context)) {
-          return false;
-        }
-        await skipService.saveLocal(
-          selection.context,
-          selection.segment(type),
-          allEpisodes: allEpisodes && type == selection.type,
-        );
-      }
+      await skipService.saveLocal(
+        selection.context,
+        selection.edits(allEpisodes: allEpisodes),
+      );
       if (_disposed || !identical(skipSelection.value, saving)) return false;
-      // Refresh installs local markers synchronously before the network lookup.
-      unawaited(refreshSkipSegments(force: true));
       cancelSkipSelection();
       return true;
     } catch (_) {
@@ -1006,18 +967,9 @@ class PlaybackController {
     _playingBeforeSkipSelection = false;
   }
 
-  void previewSkipSegment(SkipSegment segment) {
-    if (!canControlPlayback ||
-        !segment.canPreview(timeline.value.duration.inMilliseconds)) {
-      return;
-    }
-    _activeSkipSegment = segment;
-    _skipCurrentSegment(automatic: false);
-  }
-
-  void _skipCurrentSegment({required bool automatic}) {
-    final segment = _activeSkipSegment;
-    if (segment == null ||
+  void _skipToEnd(SkipSegment? segment, {required bool automatic}) {
+    if (_disposed ||
+        segment == null ||
         skipContext?.isFirstEpisode == true ||
         !canControlPlayback ||
         !(automatic
@@ -1025,6 +977,7 @@ class PlaybackController {
             : segment.canPreview(timeline.value.duration.inMilliseconds))) {
       return;
     }
+    _activeSkipSegment = segment;
     _skipSession.suppress(segment);
     _skipReturnPosition = timeline.value.position;
     _setSkipState(
@@ -1050,6 +1003,11 @@ class PlaybackController {
   void userActionCancelSkip() {
     final segment = _activeSkipSegment;
     if (segment != null) _skipSession.dismiss(segment);
+    _clearSkipPrompt();
+  }
+
+  void _clearSkipPrompt() {
+    _activeSkipSegment = null;
     _skipCancelHideTimer?.cancel();
     _skipReturnPosition = null;
     _setSkipState(SkipState.idle);
@@ -1096,25 +1054,12 @@ class PlaybackController {
     }
     preferences.value = next;
     _updateSkipSuggestion();
-    if (next.enableSkipOpEd != previous.enableSkipOpEd) {
-      if (next.enableSkipOpEd) {
-        unawaited(refreshSkipSegments(force: true));
-      } else {
-        userActionCancelSkip();
-      }
+    if (previous.enableSkipOpEd && !next.enableSkipOpEd) {
+      _clearSkipPrompt();
     }
 
     if (previous.videoEnhancementMode != next.videoEnhancementMode) {
       await _syncVideoEnhancement();
-    }
-    if (previous.subtitleConfig != next.subtitleConfig) {
-      await _syncSubtitleConfig();
-    }
-    if (previous.showSubtitle != next.showSubtitle) {
-      await _setNativeProperty(
-        'sub-visibility',
-        next.showSubtitle ? 'yes' : 'no',
-      );
     }
     if (previous.hwdecMode != next.hwdecMode) {
       await _setNativeProperty(
@@ -1128,10 +1073,7 @@ class PlaybackController {
         await _rebuildForRenderer(next.videoRenderer);
       } else {
         await _syncProperties(
-          buildRendererSwitchProperties(
-            renderer: next.videoRenderer,
-            hwdecMode: next.hwdecMode,
-          ),
+          buildRendererSwitchProperties(renderer: next.videoRenderer),
         );
       }
     }
@@ -1246,11 +1188,6 @@ class PlaybackController {
       ),
     );
     await _syncVideoEnhancement();
-    await _syncSubtitleConfig();
-    await _setNativeProperty(
-      'sub-visibility',
-      preferences.value.showSubtitle ? 'yes' : 'no',
-    );
     if (Platform.isWindows) {
       await animeJaNai.configure();
       await _reapplyHwdec();
@@ -1267,62 +1204,58 @@ class PlaybackController {
   Future<void> _rebuildForRenderer(String renderer) {
     final generation = _mediaGeneration;
     return _changePlayer(() async {
+      final player = _player;
+      if (_disposed ||
+          player == null ||
+          renderer != preferences.value.videoRenderer) {
+        return;
+      }
+      final wasPlaying = player.state.playing;
+      final position = player.state.position;
+      final media = player.state.playlist.medias.firstOrNull;
+      final subtitleTrack = player.state.track.subtitle;
+      final audioTrack = player.state.track.audio;
+      final rate = core.value.playbackRate;
+      final context = skipContext;
+
+      for (final sub in _subscriptions) {
+        await sub.cancel();
+      }
+      _subscriptions.clear();
+
+      videoController.value = null;
+      await player.dispose();
+      _player = null;
+      if (_disposed) return;
+      await _createPlayer(renderer);
       if (_disposed || generation != _mediaGeneration) return;
-      await _rebuildPlayer(renderer, generation);
+      final newPlayer = _player!;
+      _resetPlaybackState(loading: media != null);
+      await _configurePlayer(media?.uri, rate);
+      if (_disposed || generation != _mediaGeneration) return;
+
+      if (media != null) {
+        await newPlayer.open(
+          Media(media.uri, httpHeaders: media.httpHeaders, start: position),
+          play: wasPlaying && !_shouldPauseInBackground,
+        );
+        if (_disposed || generation != _mediaGeneration) return;
+        await _reapplyHwdec();
+        if (audioTrack.id != 'auto') {
+          try {
+            await newPlayer.setAudioTrack(audioTrack);
+          } catch (_) {}
+        }
+        setSkipContext(context);
+        if (subtitleTrack.id != 'auto') {
+          try {
+            await newPlayer.setSubtitleTrack(subtitleTrack);
+          } catch (_) {}
+        }
+        if (_disposed || generation != _mediaGeneration) return;
+        core.value = core.value.copyWith(loading: false);
+      }
     });
-  }
-
-  Future<void> _rebuildPlayer(String renderer, int generation) async {
-    final player = _player;
-    if (player == null) return;
-    final wasPlaying = player.state.playing;
-    final position = player.state.position;
-    final media = player.state.playlist.medias.firstOrNull;
-    final subtitleTrack = player.state.track.subtitle;
-    final audioTrack = player.state.track.audio;
-    final volume = player.state.volume;
-    final rate = core.value.playbackRate;
-    final context = skipContext;
-
-    for (final sub in _subscriptions) {
-      await sub.cancel();
-    }
-    _subscriptions.clear();
-
-    videoController.value = null;
-    if (Platform.isWindows) animeJaNai.detach();
-    await player.dispose();
-    _player = null;
-    if (_disposed) return;
-    await _createPlayer(renderer);
-    if (generation != _mediaGeneration) return;
-    final newPlayer = _player!;
-    _resetPlaybackState();
-    await _configurePlayer(media?.uri, rate);
-    if (_disposed || generation != _mediaGeneration) return;
-    await newPlayer.setVolume(volume);
-
-    if (media != null) {
-      await newPlayer.open(
-        Media(media.uri, httpHeaders: media.httpHeaders, start: position),
-        play: wasPlaying,
-      );
-      if (_disposed || generation != _mediaGeneration) return;
-      if (!Platform.isWindows) await _reapplyHwdec();
-      await newPlayer.setRate(rate);
-      if (audioTrack.id != 'auto') {
-        try {
-          await newPlayer.setAudioTrack(audioTrack);
-        } catch (_) {}
-      }
-      setSkipContext(context);
-      if (subtitleTrack.id != 'auto') {
-        try {
-          await newPlayer.setSubtitleTrack(subtitleTrack);
-        } catch (_) {}
-      }
-      if (Platform.isWindows) animeJaNai.opened();
-    }
   }
 
   Future<void> _syncVideoEnhancement() async {
@@ -1357,30 +1290,24 @@ class PlaybackController {
     );
   }
 
-  Future<void> _syncSubtitleConfig() => _syncProperties(
-    buildSubtitleProperties(preferences.value.subtitleConfig),
-  );
-
-  void _resetPlaybackState() {
+  void _resetPlaybackState({bool loading = true}) {
     setSkipContext(null);
     _stopReversePlayback();
-    _skipCancelHideTimer?.cancel();
     enhancement.value = VideoEnhancementState(
       requestedMode: preferences.value.videoEnhancementMode,
     );
-    core.value = core.value.copyWith(
-      loading: true,
-      buffering: true,
-      failed: false,
-      errorMessage: '',
+    core.value = PlaybackCoreState(
+      loading: loading,
+      playbackRate: core.value.playbackRate,
     );
+    _danmakuController?.pause();
     timeline.value = const PlaybackTimelineState();
+    seekPreview.value = null;
     overlay.value = overlay.value.copyWith(
       doubleSpeed: false,
       skipState: SkipState.idle,
     );
     _lastTimelineBucket = -1;
-    _eofReached = false;
   }
 
   Future<void> dispose() => _disposeFuture ??= _dispose();
@@ -1388,10 +1315,13 @@ class PlaybackController {
   Future<void> _dispose() async {
     if (_disposed) return;
     _disposed = true;
-    if (Platform.isWindows) animeJaNai.dispose();
     _hideControlsTimer?.cancel();
     _skipCancelHideTimer?.cancel();
     _reversePlaybackTimer?.cancel();
+    await _playerChanges;
+    // initialize() may also have been called directly by the playback page.
+    await _initializeFuture?.then<void>((_) {}, onError: (Object _) {});
+    if (Platform.isWindows) await animeJaNai.dispose();
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }
@@ -1402,16 +1332,15 @@ class PlaybackController {
     final player = _player;
     _player = null;
     videoController.value = null;
-    if (player != null) {
-      try {
-        await player.pause();
-      } catch (_) {}
-      await player.dispose();
+    await player?.dispose();
+    if (_usesSystemVolume && !FlutterVolumeController.showSystemUI) {
+      await FlutterVolumeController.updateShowSystemUI(true);
     }
     await _completed.close();
     await _seekEvents.close();
     core.dispose();
     timeline.dispose();
+    seekPreview.dispose();
     overlay.dispose();
     skipData.dispose();
     skipSelection.dispose();
@@ -1487,6 +1416,26 @@ String effectiveHwdec(String hwdecMode, String videoRenderer, {bool? android}) {
   return hwdecMode == 'auto' ? 'auto-safe' : hwdecMode;
 }
 
+VideoControllerConfiguration videoControllerConfiguration(
+  String renderer, {
+  bool? android,
+}) {
+  if (android ?? Platform.isAndroid) {
+    if (renderer == 'gpu-next') {
+      // media_kit attaches vo after the Android Surface is ready. Let mpv try
+      // its original GPU output if libplacebo cannot initialize on this device.
+      return const VideoControllerConfiguration(vo: 'gpu-next,gpu');
+    }
+    if (renderer == mediacodecEmbedRenderer) {
+      return const VideoControllerConfiguration(
+        vo: mediacodecEmbedRenderer,
+        hwdec: 'mediacodec',
+      );
+    }
+  }
+  return const VideoControllerConfiguration();
+}
+
 bool isFatalPlaybackError(String error) {
   final message = error.toLowerCase();
   return message.contains('could not open codec') ||
@@ -1539,7 +1488,6 @@ Map<String, String> buildVideoRendererProperties(
 // rebuild the player; neither path should overwrite AnimeJaNai's decoder.
 Map<String, String> buildRendererSwitchProperties({
   required String renderer,
-  required String hwdecMode,
   bool? android,
 }) => (android ?? Platform.isAndroid)
     ? const {}
@@ -1580,38 +1528,6 @@ String sanitizePlaybackError(Object error) {
     '/Users/***',
   );
   return message;
-}
-
-Map<String, String> buildSubtitleProperties(SubtitleConfig config) {
-  final subPos = config.position.round().clamp(0, 150);
-  final subFontSize = config.fontSize.round().clamp(10, 100);
-
-  return {
-    'sub-pos': '$subPos',
-    'sub-font-size': '$subFontSize',
-    'sub-color': colorToMpv(
-      config.fontColor.withValues(alpha: config.opacity * config.fontColor.a),
-    ),
-    'sub-border-size': config.borderWidth.toStringAsFixed(1),
-    'sub-border-color': colorToMpv(config.borderColor),
-    'sub-back-color': colorToMpv(config.backgroundColor),
-    'sub-bold': config.bold ? 'yes' : 'no',
-    'sub-visibility': 'no',
-    if (config.fontFamily.isNotEmpty) 'sub-font': config.fontFamily,
-    'sub-ass-override': 'force',
-  };
-}
-
-String colorToMpv(Color color) {
-  String byte(double value) {
-    return (value * 255.0)
-        .round()
-        .clamp(0, 255)
-        .toRadixString(16)
-        .padLeft(2, '0');
-  }
-
-  return '#${byte(color.a)}${byte(color.r)}${byte(color.g)}${byte(color.b)}';
 }
 
 const _technicalPropertyNames = <String>[

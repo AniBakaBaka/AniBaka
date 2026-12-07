@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
@@ -109,35 +108,6 @@ Rect? _rectIn(NavigatorState navigator, RenderBox box) {
           (Offset.zero & overlay.size).overlaps(rect)
       ? rect
       : null;
-}
-
-/// Completes once the transition of [context]'s page is at rest.
-Future<void> pageSettled(BuildContext context) {
-  final route = context.getInheritedWidgetOfExactType<_PageMotion>()?.route;
-  // A pushed route's first frame is built offstage at its end state.
-  if (route == null || (!route.offstage && !route.animation!.isAnimating)) {
-    return Future.value();
-  }
-  final animation = route.animation!;
-  final settled = Completer<void>();
-  void onStatus(AnimationStatus status) {
-    if (status.isAnimating) return;
-    animation.removeStatusListener(onStatus);
-    settled.complete();
-  }
-
-  animation.addStatusListener(onStatus);
-  return settled.future;
-}
-
-/// Exposes the page's route without creating a dependency on it.
-class _PageMotion extends InheritedWidget {
-  const _PageMotion({required this.route, required super.child});
-
-  final PageRoute<dynamic> route;
-
-  @override
-  bool updateShouldNotify(_PageMotion oldWidget) => false;
 }
 
 /// Where an Android predictive back gesture released the route: its
@@ -323,10 +293,7 @@ class _ContainerTransitionState extends State<_ContainerTransition>
       controller: _snapshot,
       mode: SnapshotMode.permissive,
       autoresize: true,
-      child: HeroMode(
-        enabled: false,
-        child: _PageMotion(route: _route, child: widget.child),
-      ),
+      child: HeroMode(enabled: false, child: widget.child),
     );
 
     return LayoutBuilder(

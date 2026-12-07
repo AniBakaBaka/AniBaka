@@ -6,7 +6,12 @@ import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/skip_segment.dart';
 
+typedef PublicSkipSegments = ({List<SkipSegment> segments, String message});
+
 class SkipSegmentsService {
+  SkipSegmentsService({this.onSegmentsChanged});
+  final void Function()? onSegmentsChanged;
+
   static const _storageKey = 'player_skip_segments_v1';
   static const _suggestionsKey = 'player_skip_suggestions_v1';
 
@@ -79,26 +84,27 @@ class SkipSegmentsService {
 
   Future<void> saveLocal(
     SkipContext context,
-    SkipSegment segment, {
-    bool allEpisodes = false,
-  }) async {
-    final key = allEpisodes ? context.seriesLocalKey : context.localKey;
-    if (key == null) throw const FormatException('当前视频没有番剧信息');
+    Iterable<SkipSegment> segments,
+  ) async {
     final data = _read();
-    final local = data[key] as Map<String, dynamic>? ?? {};
-    local[segment.type] = segment.toJson(
-      scope: allEpisodes ? 'series' : 'episode',
-    );
-    local.remove('disabled_${segment.type}');
-    data.remove(key);
-    data[key] = local;
-    if (allEpisodes) {
-      // Replace this episode's correction; other explicit corrections stay intact.
-      final current = data[context.localKey] as Map<String, dynamic>?;
-      current?.remove(segment.type);
-      current?.remove('disabled_${segment.type}');
+    for (final segment in segments) {
+      final key = segment.allEpisodes
+          ? context.seriesLocalKey
+          : context.localKey;
+      if (key == null) throw const FormatException('当前视频没有番剧信息');
+      final local = data.remove(key) as Map<String, dynamic>? ?? {};
+      local[segment.type] = segment.toJson();
+      local.remove('disabled_${segment.type}');
+      data[key] = local;
+      if (segment.allEpisodes) {
+        final current = data[context.localKey] as Map<String, dynamic>?;
+        current?.remove(segment.type);
+        current?.remove('disabled_${segment.type}');
+        if (current?.isEmpty == true) data.remove(context.localKey);
+      }
     }
     await _write(data);
+    onSegmentsChanged?.call();
   }
 
   Future<void> disable(SkipContext context, String type, bool disabled) async {
@@ -109,8 +115,13 @@ class SkipSegmentsService {
     } else {
       local.remove('disabled_$type');
     }
-    data[context.localKey] = local;
+    if (local.isEmpty) {
+      data.remove(context.localKey);
+    } else {
+      data[context.localKey] = local;
+    }
     await _write(data);
+    onSegmentsChanged?.call();
   }
 
   SkipData mergeLocal(
@@ -161,44 +172,38 @@ class SkipSegmentsService {
     );
   }
 
-  Future<SkipData> load(SkipContext context, int duration) async {
-    var remote = <SkipSegment>[];
-    var message = context.bound ? '暂无匹配区间，可手动标注' : '绑定 Bangumi 剧集后可查询和共享';
-    if (context.bound) {
-      try {
-        final uri = Uri.parse('${ApiConfig.host}/api/v1/skip-segments').replace(
-          queryParameters: context
-              .toJson(duration)
-              .map((key, value) => MapEntry(key, '$value')),
-        );
-        final json = await apiTransport.getData<Map<String, dynamic>>(
-          uri.toString(),
-          timeout: const Duration(seconds: 8),
-          notifyOnError: false,
-        );
-        remote = [
-          for (final value in json['segments'] as List)
-            SkipSegment.fromJson(value as Map<String, dynamic>),
-        ];
-        if (json['upstream_unavailable'] == true) {
-          message = '公共数据暂不可用，仍可使用已保存的标注';
-        } else if (remote.isNotEmpty) {
-          message = '已查询当前剧集；未确认或时长不符的区间仅支持手动试用';
-        } else if (context.timelineKey != 'original') {
-          message = '去广告后时间轴已变化，仅使用当前片源的标注';
-        }
-      } catch (_) {
-        message = '服务器暂不支持或查询失败，仍可在本机标注';
+  Future<PublicSkipSegments> query(SkipContext context, int duration) async {
+    var message = '暂无匹配的公共区间，可手动标注';
+    try {
+      final uri = Uri.parse('${ApiConfig.host}/api/v1/skip-segments').replace(
+        queryParameters: context
+            .toJson(duration)
+            .map((key, value) => MapEntry(key, '$value')),
+      );
+      final json = await apiTransport.getData<Map<String, dynamic>>(
+        uri.toString(),
+        timeout: const Duration(seconds: 8),
+        notifyOnError: false,
+      );
+      final remote = [
+        for (final value in json['segments'] as List)
+          SkipSegment.fromJson(value as Map<String, dynamic>),
+      ];
+      if (json['upstream_unavailable'] == true) {
+        message = '公共数据暂不可用，仍可使用已保存的标注';
+      } else if (remote.isNotEmpty) {
+        message = '已查询当前剧集；未确认或时长不符的区间仅支持手动试用';
+      } else if (context.timelineKey != 'original') {
+        message = '去广告后时间轴已变化，仅使用当前片源的标注';
       }
+      return (segments: remote, message: message);
+    } catch (_) {
+      return (segments: const <SkipSegment>[], message: '服务器暂不支持或查询失败，仍可在本机标注');
     }
-    return mergeLocal(context, duration, remote, message: message);
   }
 
-  Future<void> submit(
-    SkipContext context,
-    SkipSegment segment, {
-    bool allEpisodes = false,
-  }) async {
+  Future<void> submit(SkipContext context, SkipSegment segment) async {
+    final allEpisodes = segment.allEpisodes;
     if (!context.bound) throw const FormatException('请先绑定 Bangumi 剧集');
     if (allEpisodes && context.seriesKey == null) {
       throw const FormatException('当前视频没有番剧信息');

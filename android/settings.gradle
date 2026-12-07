@@ -24,3 +24,8 @@ plugins {
 }
 
 include ":app"
+
+// Keep the Flutter plugin's Java bridge and package our gpu-next capable libmpv.
+def mediaKitAndroid = project(':media_kit_libs_android_video')
+gradle.ext.mediaKitAndroidMain = new File(mediaKitAndroid.projectDir, 'src/main')
+mediaKitAndroid.projectDir = file('media_kit_libs_android_video')

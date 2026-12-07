@@ -85,6 +85,13 @@ class PlaybackRequest {
   final Map<String, String>? httpHeaders;
   Object? get contentId => metadata['seriesId'] ?? metadata['id'];
   String get title => metadata['title'] as String? ?? '';
+  String? lineNameAt(int line) {
+    final names = sourceNames;
+    return names != null && line > 0 && line <= names.length
+        ? trimmed(names[line - 1])
+        : null;
+  }
+
   String get downloadTaskPrefix =>
       source.isEmpty ? '${metadata['id']}_' : '${source}_${metadata['id']}_';
 

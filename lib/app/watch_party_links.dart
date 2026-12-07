@@ -28,6 +28,8 @@ class WatchPartyLinks {
   static final _inviteCodePattern = RegExp(r'^[A-Za-z0-9_-]{6,128}$');
   final _ready = Completer<void>();
   bool _closed = false;
+  int _revision = 0;
+  String? _joiningCode;
 
   void markReady() {
     if (!_ready.isCompleted) _ready.complete();
@@ -35,12 +37,12 @@ class WatchPartyLinks {
 
   Future<void> close() async {
     _closed = true;
+    _revision++;
     markReady();
     await _linkSubscription.cancel();
   }
 
   late final StreamSubscription<Uri> _linkSubscription;
-  bool _handlingLink = false;
 
   /// 从字符串解析邀请码（支持 URL、URI 或纯邀请码）
   static String? inviteCodeFromValue(String value) {
@@ -53,13 +55,14 @@ class WatchPartyLinks {
   /// 通过邀请码加入房间并自动引导播放器与弹窗
   Future<void> joinInviteLink(String code) async {
     final normalized = code.trim();
-    if (_closed || normalized.isEmpty || _handlingLink) return;
-    _handlingLink = true;
+    if (_closed || normalized.isEmpty || normalized == _joiningCode) return;
+    final revision = ++_revision;
+    _joiningCode = normalized;
     try {
       await _ready.future;
-      if (_closed) return;
+      if (revision != _revision) return;
       await party.joinInvite(normalized);
-      if (_closed) return;
+      if (revision != _revision) return;
       final context = Instances.navigatorKey.currentContext;
       if (context == null || !context.mounted) return;
       final media = party.state.value.snapshot?.media;
@@ -81,7 +84,7 @@ class WatchPartyLinks {
       }
       WatchPartySheet.show(context, party);
     } catch (error, stackTrace) {
-      if (_closed) return;
+      if (revision != _revision) return;
       Log.w('WatchParty', 'Unable to join watch party', error, stackTrace);
       final context = Instances.navigatorKey.currentContext;
       if (context != null && context.mounted) {
@@ -92,28 +95,23 @@ class WatchPartyLinks {
         );
       }
     } finally {
-      _handlingLink = false;
+      if (revision == _revision) _joiningCode = null;
     }
   }
 
   static String? _inviteCodeFromUri(Uri uri) {
-    if (uri.scheme == 'anibaka' &&
-        uri.host.toLowerCase() == 'watch' &&
-        uri.pathSegments.isNotEmpty) {
-      return _validInviteCode(uri.pathSegments.first);
-    }
-    if ((uri.scheme == 'https' || uri.scheme == 'http') &&
-        (uri.host.toLowerCase() == 'www.anibaka.com' ||
-            uri.host.toLowerCase() == 'anibaka.com') &&
-        uri.pathSegments.length >= 2 &&
-        uri.pathSegments.first == 'watch') {
-      return _validInviteCode(uri.pathSegments[1]);
-    }
-    return null;
+    final code = switch ((uri.scheme, uri.host, uri.pathSegments)) {
+      ('anibaka', 'watch', [final code, ...]) => code,
+      (
+        'https' || 'http',
+        'www.anibaka.com' || 'anibaka.com',
+        ['watch', final code, ...],
+      ) =>
+        code,
+      _ => null,
+    };
+    return code != null && _inviteCodePattern.hasMatch(code) ? code : null;
   }
-
-  static String? _validInviteCode(String value) =>
-      _inviteCodePattern.hasMatch(value) ? value : null;
 
   static void registerWindowsScheme() {
     RegistryKey? root;

@@ -33,7 +33,7 @@ class WindowsPlayerLayout extends StatefulWidget {
   final VoidCallback onPickEpisode;
   final ValueChanged<bool> onFullScreenChanged;
   final void Function(int) onUrlChanged;
-  final void Function(String, String?, String) onCommentLinkTap;
+  final CommentSeekCallback onCommentSeek;
   final VoidCallback onDownloadPressed;
   final VoidCallback onFollowPressed;
   final bool isSearching;
@@ -56,7 +56,7 @@ class WindowsPlayerLayout extends StatefulWidget {
     required this.onPickEpisode,
     required this.onFullScreenChanged,
     required this.onUrlChanged,
-    required this.onCommentLinkTap,
+    required this.onCommentSeek,
     required this.onDownloadPressed,
     required this.onFollowPressed,
     required this.onAiRepair,
@@ -115,29 +115,25 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
 
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(
+      body: Column(
         children: [
-          Row(
-            children: [
-              Expanded(child: _buildPlayerArea(context)),
-              Visibility(
-                visible: shouldShowSidebar,
-                maintainState: true,
-                child: _buildSidebar(),
-              ),
-            ],
-          ),
           if (showTitleBar)
-            const Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: 32,
-              child: WindowsTitleBar(
-                backgroundColor: Colors.transparent,
-                foregroundColor: Colors.white70,
-              ),
+            const WindowsTitleBar(
+              backgroundColor: Colors.black,
+              foregroundColor: Colors.white70,
             ),
+          Expanded(
+            child: Row(
+              children: [
+                Expanded(child: _buildPlayerArea(context)),
+                Visibility(
+                  visible: shouldShowSidebar,
+                  maintainState: true,
+                  child: _buildSidebar(),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -440,7 +436,7 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 38, 14, 8),
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
               child: TabBar(
                 labelColor: Colors.white,
                 unselectedLabelColor: Colors.white60,
@@ -509,11 +505,10 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-        child: CIslandCommentWidget(
+        child: EpisodeComments(
           postId: pid,
-          bgmSubjectId: content.bgmInfo.subjectId,
-          episodeIndex: content.currPlayIndex,
-          onCommentLinkTap: widget.onCommentLinkTap,
+          episode: content.currentEpisodeInfo,
+          onSeek: widget.onCommentSeek,
         ),
       ),
     );

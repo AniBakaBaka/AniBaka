@@ -44,6 +44,14 @@ class PlayerSettingsPage extends StatelessWidget {
                 ),
                 const PanelDivider(),
                 PanelSwitchTile(
+                  title: '切到后台时暂停播放',
+                  value: p.pauseInBackground,
+                  onChanged: (v) => controller.updatePreferences(
+                    p.copyWith(pauseInBackground: v),
+                  ),
+                ),
+                const PanelDivider(),
+                PanelSwitchTile(
                   title: '自动全屏',
                   value: p.autoFullscreen,
                   onChanged: (v) => controller.updatePreferences(

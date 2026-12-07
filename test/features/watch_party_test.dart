@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:baka/app/watch_party_links.dart';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/models/bgm.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/models/watch_party.dart';
 import 'package:baka/services/collection/collection_repository.dart';
@@ -13,6 +14,8 @@ import 'package:baka/services/playback/playback_content.dart';
 import 'package:baka/services/playback/watch_party.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/widgets/baka_player/controller.dart';
+import 'package:baka/widgets/watch_party/watch_party_sheet.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -353,6 +356,49 @@ void main() {
     });
   });
 
+  testWidgets('compact room keeps the invite action and chat draft', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(740, 340);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final session = AccountSession(
+      await SharedPreferences.getInstance(),
+      refreshTokens: (_) async => null,
+    );
+    final service = WatchPartyService(session: session);
+    addTearDown(service.dispose);
+    service.state.value = WatchPartyViewState(
+      status: WatchPartyConnectionStatus.connected,
+      invite: _invite,
+      snapshot: WatchPartySnapshot.fromJson(_snapshot()['payload']),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => WatchPartySheet.show(context, service),
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    final input = find.byKey(const ValueKey('party-message-input'));
+    await tester.enterText(input, '草稿');
+    await tester.tap(find.byTooltip('邀请好友'));
+    await tester.pumpAndSettle();
+    expect(find.text('邀请好友，同步观看'), findsOneWidget);
+    await tester.tap(find.byTooltip('返回聊天'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, '草稿');
+    expect(tester.takeException(), isNull);
+  });
+
   group('invite links', () {
     late Party party;
     late WatchPartyLinks links;
@@ -375,6 +421,14 @@ void main() {
       links.markReady();
       await party.joining.future;
       expect(party.joined, ['invite-1']);
+    });
+    test('cold start opens only the last requested room', () async {
+      for (final code in ['invite-1', 'invite-2', 'invite-3', 'invite-3']) {
+        stream.add(Uri.parse('anibaka://watch/$code'));
+      }
+      links.markReady();
+      await party.joining.future;
+      expect(party.joined, ['invite-3']);
     });
     test('closing cancels queued and future links', () async {
       stream.add(Uri.parse('anibaka://watch/invite-1'));
@@ -407,11 +461,9 @@ void main() {
           final socket = await WebSocketTransformer.upgrade(request);
           final index = sockets.length;
           sockets.add(socket);
+          socket.add(jsonEncode(_snapshot()));
           socket.listen((raw) {
             final message = jsonDecode(raw as String);
-            if (message['type'] == 'ping') {
-              socket.add(jsonEncode(_snapshot()));
-            }
             if (message['type'] == 'ready.set') ready[index].complete();
           });
         });
@@ -484,9 +536,87 @@ void main() {
       },
     );
 
+    test(
+      'room revisions deduplicate events and recover a missing chat revision',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final message = {
+          'id': 'm',
+          'memberId': 'member-1',
+          'username': 'Tester',
+          'message': 'hello',
+        };
+        final recovery = _snapshot(revision: 6, canControl: false);
+        recovery['payload']['chat'] = [message];
+        late WebSocket peer;
+        var pings = 0;
+        server.listen((request) async {
+          peer = await WebSocketTransformer.upgrade(request);
+          peer.add(jsonEncode(_snapshot()..['type'] = 'member.updated'));
+          peer.listen((raw) {
+            if (jsonDecode(raw as String)['type'] == 'ping') {
+              pings++;
+              peer.add(jsonEncode(recovery));
+            }
+          });
+        });
+        final service = WatchPartyService(
+          session: AccountSession(
+            Instances.sp,
+            refreshTokens: (_) async => null,
+          ),
+          getInviteRequest: (_) async => _invite,
+          joinRoomRequest: (_, _) async =>
+              'ws://${server.address.address}:${server.port}',
+        );
+        addTearDown(service.dispose);
+        await service.joinInvite('invite-1');
+        final updates = <WatchPartySnapshot>[];
+        final recovered = Completer<void>();
+        void onState() {
+          final snapshot = service.state.value.snapshot!;
+          updates.add(snapshot);
+          if (snapshot.revision == 6 && !recovered.isCompleted) {
+            recovered.complete();
+          }
+        }
+
+        service.state.addListener(onState);
+        final chat = {
+          'type': 'chat.message',
+          'revision': 2,
+          'payload': message,
+        };
+        final playback = _snapshot(revision: 3)..['type'] = 'playback.updated';
+        playback['payload']['chat'] = [message];
+        for (final event in [
+          _snapshot(),
+          chat,
+          chat,
+          playback,
+          _snapshot(),
+          {...chat, 'revision': 6},
+          {...chat, 'revision': 6},
+        ]) {
+          peer.add(jsonEncode(event));
+        }
+        await recovered.future.timeout(const Duration(seconds: 5));
+        service.state.removeListener(onState);
+        expect(updates.map((snapshot) => snapshot.revision), [2, 3, 6]);
+        expect(updates[1].chat, same(updates.first.chat));
+        expect(updates[1].members, same(updates.first.members));
+        expect(updates.last.chat.single.id, 'm');
+        expect(updates.last.canControl, isFalse);
+        expect(pings, 1);
+      },
+    );
+
     for (final (type, reason) in [
       ('room.snapshot', '无法解析一起看房间状态'),
       ('room.closed', '房间已结束'),
+      ('error', '加入凭证已过期'),
+      ('socket close', 'ticket expired'),
     ]) {
       test(
         '$type before the first snapshot reports the reason for failing to join',
@@ -495,19 +625,21 @@ void main() {
           addTearDown(() => server.close(force: true));
           server.listen((request) async {
             final socket = await WebSocketTransformer.upgrade(request);
-            socket.listen((raw) {
-              final message = jsonDecode(raw as String) as Map<String, dynamic>;
-              if (message['type'] == 'ping') {
-                socket.add(
-                  jsonEncode({
-                    'v': 1,
-                    'type': type,
-                    'revision': 1,
-                    'payload': {'roomId': 'incomplete'},
-                  }),
-                );
-              }
-            });
+            socket.listen((_) {});
+            if (type == 'socket close') {
+              await socket.close(WebSocketStatus.policyViolation, reason);
+              return;
+            }
+            socket.add(
+              jsonEncode({
+                'v': 1,
+                'type': type,
+                'revision': 1,
+                'payload': type == 'error'
+                    ? {'message': reason}
+                    : {'roomId': 'incomplete'},
+              }),
+            );
           });
 
           final service = WatchPartyService(
@@ -521,6 +653,10 @@ void main() {
           );
           addTearDown(service.leave);
 
+          final statuses = <WatchPartyConnectionStatus>[];
+          service.state.addListener(
+            () => statuses.add(service.state.value.status),
+          );
           await expectLater(
             service.joinInvite('invite-1', nickname: 'Tester'),
             throwsA(
@@ -534,6 +670,10 @@ void main() {
 
           expect(service.state.value.status, WatchPartyConnectionStatus.failed);
           expect(service.state.value.error, reason);
+          expect(
+            statuses,
+            isNot(contains(WatchPartyConnectionStatus.connected)),
+          );
         },
       );
     }
@@ -571,6 +711,7 @@ void main() {
       double position = 10,
       bool paused = true,
       bool doSeek = false,
+      int? subjectId,
     }) {
       service.state.value = WatchPartyViewState(
         status: WatchPartyConnectionStatus.connected,
@@ -585,11 +726,26 @@ void main() {
             'paused': paused,
             'doSeek': doSeek,
           },
-          'media': {'title': 'Show', 'episodeIndex': 0, 'duration': 3600},
+          'media': {
+            'title': 'Show',
+            'episodeIndex': 0,
+            'duration': 3600,
+            'bgmSubjectId': subjectId,
+          },
         }),
       );
       service.attachPlayer(player, content, onEpisodeRequested: (_) async {});
     }
+
+    testWidgets('room playback leaves a different Bangumi title alone', (
+      tester,
+    ) async {
+      content.bgmInfo = const BgmInfo(subjectId: 1);
+      attach(subjectId: 2, paused: false);
+      await tester.pump();
+      expect(player.seeks, 0);
+      expect(player.core.value.playing, isFalse);
+    });
 
     for (final seconds in [0.25, 0.3, 10.0]) {
       testWidgets('paused drift $seconds seeks at most once', (tester) async {
@@ -624,6 +780,7 @@ void main() {
           player.timeline.value = player.timeline.value.copyWith(
             position: Duration(seconds: localPosition),
           );
+          await player.setRate(1.5);
           attach(position: 2, paused: false);
           await tester.pump();
           expect(player.seeks, 0);
@@ -631,44 +788,54 @@ void main() {
             player.core.value.playbackRate,
             localPosition == 0 ? 1.05 : 0.95,
           );
+          await service.leave();
+          expect(player.core.value.playbackRate, 1.5);
         },
       );
     }
     for (final leave in [false, true]) {
-      test(
+      testWidgets(
         '${leave ? 'leave' : 'detach'} during seek cancels remaining playback changes',
-        () async {
+        (tester) async {
           player.seekGate = Completer<void>();
           attach(paused: false);
-          await player.seeking.future;
+          expect(player.seeking.isCompleted, isTrue);
           if (leave) {
             await service.leave();
           } else {
             service.detachPlayer(player);
           }
           player.seekGate!.complete();
-          await Future<void>.delayed(Duration.zero);
+          await tester.pump();
           expect(player.core.value.playing, isFalse);
           expect(player.core.value.playbackRate, 1.0);
         },
       );
     }
     test(
-      'failed seek does not discard a pending replacement player snapshot',
+      'replacement player syncs while the old seek is still blocked',
       () async {
         final oldPlayer = player;
+        addTearDown(oldPlayer.dispose);
         oldPlayer.seekGate = Completer<void>();
         oldPlayer.failSeek = true;
         attach(paused: false);
         await oldPlayer.seeking.future;
         player = _Player();
+        final synced = Completer<void>();
+        player.timeline.addListener(() {
+          if (player.timeline.value.position.inSeconds == 20 &&
+              !synced.isCompleted) {
+            synced.complete();
+          }
+        });
         attach(position: 20);
+        await synced.future.timeout(const Duration(seconds: 5));
         oldPlayer.seekGate!.complete();
-        await Future<void>.delayed(Duration.zero);
+        await oldPlayer.dispose();
         expect(player.timeline.value.position.inSeconds, 20);
         expect(player.seeks, 1);
         expect(oldPlayer.core.value.playing, isFalse);
-        await oldPlayer.dispose();
       },
     );
   });
@@ -689,11 +856,8 @@ void main() {
         server.listen((request) async {
           final socket = await WebSocketTransformer.upgrade(request);
           connected.complete(socket);
-          socket.listen((raw) {
-            if (jsonDecode(raw as String)['type'] == 'ping') {
-              socket.add(jsonEncode(_snapshot(position: 10)));
-            }
-          });
+          socket.listen((_) {});
+          socket.add(jsonEncode(_snapshot(position: 10)));
         });
         final service = WatchPartyService(
           session: AccountSession(

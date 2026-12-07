@@ -1,6 +1,15 @@
 import 'package:flutter/foundation.dart';
 
-enum DownloadStatus { waiting, downloading, paused, completed, failed }
+enum DownloadStatus {
+  waiting('等待中'),
+  downloading('下载中'),
+  paused('已暂停'),
+  completed('已完成'),
+  failed('下载失败');
+
+  const DownloadStatus(this.label);
+  final String label;
+}
 
 enum DownloadTaskKind { file, hls }
 
@@ -35,7 +44,7 @@ class DownloadTask {
     this.thumbnail,
     this.bgmId,
     this.episodeIndex,
-    int? episodeNumber,
+    this.episodeNumber,
     DownloadTaskKind? kind,
     this.danmakuPath,
     DownloadStatus status = DownloadStatus.waiting,
@@ -45,7 +54,6 @@ class DownloadTask {
     this.completedAt,
   }) : statusNotifier = ValueNotifier(status),
        progress = ValueNotifier(progress),
-       episodeNumber = episodeNumber ?? episodeIndex,
        kind = kind ?? inferKind(url),
        createdAt = createdAt ?? DateTime.now();
 
@@ -87,7 +95,9 @@ class DownloadTask {
     thumbnail: json['thumbnail'],
     bgmId: json['bgmId'],
     episodeIndex: json['episodeIndex'],
-    episodeNumber: json['episodeNumber'],
+    episodeNumber: json.containsKey('episodeNumber')
+        ? json['episodeNumber']
+        : json['episodeIndex'],
     kind: _kinds[json['kind']],
     danmakuPath: json['danmakuPath'],
     status: DownloadStatus.values[json['status'] ?? 0],

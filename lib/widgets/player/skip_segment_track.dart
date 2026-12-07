@@ -36,17 +36,18 @@ class SkipSegmentTrack extends StatelessWidget {
     valueListenable: data,
     child: child,
     builder: (context, value, child) {
-      if (value.segments.isEmpty) return child!;
       return CustomPaint(
-        foregroundPainter: _SkipSegmentPainter(
-          segments: value.segments,
-          duration: duration.inMilliseconds,
-          position: position.inMilliseconds,
-          barHeight: barHeight,
-          thumbRadius: thumbRadius,
-          trackInset: trackInset,
-          textDirection: Directionality.of(context),
-        ),
+        foregroundPainter: value.segments.isEmpty
+            ? null
+            : _SkipSegmentPainter(
+                segments: value.segments,
+                duration: duration.inMilliseconds,
+                position: position.inMilliseconds,
+                barHeight: barHeight,
+                thumbRadius: thumbRadius,
+                trackInset: trackInset,
+                textDirection: Directionality.of(context),
+              ),
         child: child,
       );
     },
@@ -69,51 +70,69 @@ class _SkipSegmentPainter extends CustomPainter {
   final double barHeight, thumbRadius, trackInset;
   final TextDirection textDirection;
 
+  Rect _bounds(Size size, SkipSegment segment) {
+    final scale = (size.width - 2 * trackInset) / duration;
+    final start = textDirection == TextDirection.ltr
+        ? segment.startMs
+        : duration - segment.endMs;
+    return Rect.fromLTWH(
+      trackInset + scale * start,
+      0,
+      scale * (segment.endMs - segment.startMs),
+      size.height,
+    );
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     if (duration <= 0 || size.width <= trackInset * 2) return;
-    final width = size.width - trackInset * 2;
     final y = size.height / 2;
-    double x(int ms) => trackInset + width * (ms / duration).clamp(0.0, 1.0);
-    canvas.save();
-    // Leave the seek thumb visible over marked regions, including while dragging.
-    if (thumbRadius > 0) {
-      canvas.clipPath(
-        Path()
-          ..fillType = PathFillType.evenOdd
-          ..addRect(Offset.zero & size)
-          ..addOval(
-            Rect.fromCircle(
-              center: Offset(x(position), y),
-              radius: thumbRadius + 1,
-            ),
-          ),
-      );
-    }
+    final fraction = (position / duration).clamp(0.0, 1.0);
+    final thumbX =
+        trackInset +
+        (size.width - 2 * trackInset) *
+            (textDirection == TextDirection.ltr ? fraction : 1 - fraction);
+    final radius = thumbRadius + 1;
     final paint = Paint();
     for (final segment in segments) {
       if (!segment.fits(duration)) continue;
+      final bounds = _bounds(size, segment);
       final rect = Rect.fromLTRB(
-        x(segment.startMs),
+        bounds.left,
         y - barHeight / 2,
-        x(segment.endMs),
+        bounds.right,
         y + barHeight / 2,
       );
+      final overlapsThumb =
+          thumbRadius > 0 &&
+          thumbX + radius > rect.left &&
+          thumbX - radius < rect.right;
+      if (overlapsThumb) {
+        canvas.save();
+        canvas.clipPath(
+          Path()
+            ..fillType = PathFillType.evenOdd
+            ..addRect(Offset.zero & size)
+            ..addOval(
+              Rect.fromCircle(center: Offset(thumbX, y), radius: radius),
+            ),
+        );
+      }
       canvas.drawRRect(
         RRect.fromRectAndRadius(rect, Radius.circular(barHeight / 2)),
         paint..color = SkipSegmentColors.forType(segment.type),
       );
+      if (overlapsThumb) canvas.restore();
     }
-    canvas.restore();
   }
 
   @override
   SemanticsBuilderCallback get semanticsBuilder =>
       (size) => [
         for (final segment in segments)
-          if (segment.fits(duration))
+          if (size.width > 2 * trackInset && segment.fits(duration))
             CustomPainterSemantics(
-              rect: Offset.zero & size,
+              rect: _bounds(size, segment),
               properties: SemanticsProperties(
                 textDirection: textDirection,
                 label:
@@ -128,12 +147,14 @@ class _SkipSegmentPainter extends CustomPainter {
   bool shouldRebuildSemantics(_SkipSegmentPainter oldDelegate) =>
       oldDelegate.segments != segments ||
       oldDelegate.duration != duration ||
+      oldDelegate.trackInset != trackInset ||
       oldDelegate.textDirection != textDirection;
 
   @override
   bool shouldRepaint(_SkipSegmentPainter oldDelegate) =>
       oldDelegate.segments != segments ||
       oldDelegate.duration != duration ||
+      oldDelegate.textDirection != textDirection ||
       (thumbRadius > 0 && oldDelegate.position != position) ||
       oldDelegate.barHeight != barHeight ||
       oldDelegate.thumbRadius != thumbRadius ||

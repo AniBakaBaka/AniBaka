@@ -23,6 +23,162 @@ import '../support/app_dependencies.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('sending preserves a failed or edited draft and coalesces taps', (
+    tester,
+  ) async {
+    final sends = <Completer<bool>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CommentInputWidget(
+            onSendComment: (_) {
+              sends.add(Completer<bool>());
+              return sends.last.future;
+            },
+          ),
+        ),
+      ),
+    );
+    final field = find.byType(TextField);
+    final send = find.byTooltip('发送');
+    String draft() => tester.widget<TextField>(field).controller!.text;
+    await tester.enterText(field, 'first');
+    await tester.pump();
+    await tester.tap(send);
+    await tester.tap(send);
+    expect(sends, hasLength(1));
+    sends.last.complete(false);
+    await tester.pump();
+    expect(draft(), 'first');
+    await tester.tap(send);
+    await tester.enterText(field, 'next draft');
+    sends.last.complete(true);
+    await tester.pump();
+    expect(draft(), 'next draft');
+    await tester.tap(send);
+    sends.last.complete(true);
+    await tester.pump();
+    expect(draft(), isEmpty);
+  });
+
+  testWidgets(
+    'the reply sheet stays open for a failed send and closes after retry',
+    (tester) async {
+      var attempts = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => CommentInputWidget.show(context, (text) async {
+                  expect(text, 'reply');
+                  return ++attempts == 2;
+                }),
+                child: const Text('回复'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('回复'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), ' reply ');
+      await tester.pump();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(find.text(' reply '), findsOneWidget);
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect(attempts, 2);
+    },
+  );
+
+  testWidgets('comment timestamps include the start of a part', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    Instances.sp = await SharedPreferences.getInstance();
+    configurePlaybackServices();
+    final seeks = <(int?, Duration)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(
+            slivers: [
+              CommentList(
+                comments: const [
+                  {
+                    'id': 1,
+                    'content': '00:00 and P2 01:02',
+                    'time': '2026-01-01',
+                  },
+                ],
+                onReply: (_, _, _) async => true,
+                onSeek: (part, position) => seeks.add((part, position)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tapOnText(find.textRange.ofSubstring('00:00'));
+    await tester.tapOnText(find.textRange.ofSubstring('P2 01:02'));
+    expect(seeks, [(null, Duration.zero), (2, const Duration(seconds: 62))]);
+  });
+
+  testWidgets(
+    'switching episode comments keeps the post and ignores old replies',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      Instances.sp = await SharedPreferences.getInstance();
+      configurePlaybackServices();
+      final pending = Completer<http.Response>();
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        paths.add(path);
+        return switch (path) {
+          '/comments' => http.Response('{"code":0,"data":[]}', 200),
+          '/p1/episodes/901/comments' => pending.future,
+          '/p1/episodes/903/comments' => http.Response(
+            '[{"content":"Third","createdAt":1,"replies":[]}]',
+            200,
+          ),
+          _ => throw StateError(path),
+        };
+      });
+      apiTransport = ApiTransport(
+        session: apiTransport.session,
+        client: client,
+        version: 'test',
+        credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
+      );
+      addTearDown(client.close);
+      Widget episode(int id) => MaterialApp(
+        home: Scaffold(
+          body: EpisodeComments(
+            postId: 1,
+            episode: (bgmEpisodeId: id, title: 'EP$id'),
+          ),
+        ),
+      );
+      await tester.pumpWidget(episode(901));
+      await tester.pump();
+      await tester.pumpWidget(episode(903));
+      await tester.pumpAndSettle();
+      pending.complete(
+        http.Response('[{"content":"First","createdAt":1,"replies":[]}]', 200),
+      );
+      await tester.pump();
+      expect(find.text('Third'), findsOneWidget);
+      expect(find.text('First'), findsNothing);
+      expect(paths, [
+        '/comments',
+        '/p1/episodes/901/comments',
+        '/p1/episodes/903/comments',
+      ]);
+    },
+  );
+
   testWidgets('QQ avatar thumbnails follow the physical display size', (
     tester,
   ) async {
@@ -45,7 +201,7 @@ void main() {
                     'time': '2026-01-01',
                   },
                 ],
-                onReply: (_, _, _) async {},
+                onReply: (_, _, _) async => true,
               ),
             ],
           ),
@@ -88,7 +244,9 @@ void main() {
       Widget view(List<Map> data) => MaterialApp(
         home: Scaffold(
           body: CustomScrollView(
-            slivers: [CommentList(comments: data, onReply: (_, _, _) async {})],
+            slivers: [
+              CommentList(comments: data, onReply: (_, _, _) async => true),
+            ],
           ),
         ),
       );

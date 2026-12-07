@@ -18,7 +18,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # In iOS, build-name is used as CFBundleShortVersionString while build-number used as CFBundleVersion.
 # Read more about iOS versioning at
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
-version: 5.2.5+261113
+version: 5.3.0+261208
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
@@ -37,7 +37,7 @@ dependencies:
   app_links: ^7.2.2
   # 2.x uses material_ui ColorScheme; the app still uses Flutter Material.
   dynamic_color: ^1.9.0
-  flutter_svg: ^2.3.0
+  flutter_svg: ^2.5.1
   hive: ^2.2.3
   hive_flutter: ^1.1.0
   flutter_markdown_plus: ^1.0.12
@@ -77,18 +77,17 @@ dependencies:
   html: ^0.15.7
   xpath_selector_html_parser: ^3.0.1
   flutter_displaymode: ^0.7.0
-  audio_video_progress_bar: ^2.0.3
   get: ^4.7.3
   media_kit: ^1.2.6 # Primary package.
   # Organization fork: Windows renderer and runtime, enabled by CMake options.
   media_kit_video:
     git:
       url: https://github.com/AniBakaBaka/media-kit.git
-      ref: 9a7ecb383359d014ac681f68d6435e60b82f2e01
+      ref: 156de3b718dc51f34c3cf76d95fe1c72a1e8c73d
       path: media_kit_video
   media_kit_libs_video: ^1.0.7
   flutter_volume_controller: ^2.0.2
-  dlna_dart: ^0.1.1
+  dlna_dart: ^0.1.4
   saver_gallery: ^4.1.2
   # 12.4.0 calls an iOS 26 SDK selector that Xcode 16 cannot compile.
   device_info_plus: 12.3.0
@@ -102,13 +101,13 @@ dependencies:
   win32_registry: ^2.1.0
 
   http_parser: ^4.1.2
-  flutter_cache_manager: ^3.4.5
+  flutter_cache_manager: ^3.6.0
   file: ^7.0.1
   xml: ^6.6.1
   share_plus: ^12.0.2
   archive: ^4.3.0
   qr_flutter: ^4.1.0
-  mobile_scanner: ^7.4.2
+  mobile_scanner: ^7.5.0
 
 dev_dependencies:
   flutter_test:
@@ -127,17 +126,17 @@ dependency_overrides:
   media_kit_libs_ios_video:
     git:
       url: https://github.com/AniBakaBaka/media-kit.git
-      ref: 9a7ecb383359d014ac681f68d6435e60b82f2e01
+      ref: 156de3b718dc51f34c3cf76d95fe1c72a1e8c73d
       path: libs/ios/media_kit_libs_ios_video
   media_kit_libs_macos_video:
     git:
       url: https://github.com/AniBakaBaka/media-kit.git
-      ref: 9a7ecb383359d014ac681f68d6435e60b82f2e01
+      ref: 156de3b718dc51f34c3cf76d95fe1c72a1e8c73d
       path: libs/macos/media_kit_libs_macos_video
   media_kit_libs_windows_video:
     git:
       url: https://github.com/AniBakaBaka/media-kit.git
-      ref: 9a7ecb383359d014ac681f68d6435e60b82f2e01
+      ref: 156de3b718dc51f34c3cf76d95fe1c72a1e8c73d
       path: libs/windows/media_kit_libs_windows_video
 
 # For information on the generic Dart part of this file, see the

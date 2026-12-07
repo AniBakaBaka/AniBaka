@@ -8,6 +8,7 @@ import 'package:hive/hive.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/app_user.dart';
+import 'package:baka/models/collection.dart';
 import 'package:baka/models/token_response.dart';
 import 'package:baka/models/download_task.dart';
 import 'package:baka/models/playback_episode.dart';
@@ -25,6 +26,9 @@ import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/widgets/episode/episode_list_dialog.dart';
+import 'package:baka/widgets/episode/episode_widgets.dart';
+import 'package:baka/widgets/platform/windows/windows_episode_list.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dlna_dart/dlna.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -158,6 +162,21 @@ void main() {
       expect(matchSkipEpisode('2.5', episodes), isNull);
     },
   );
+
+  testWidgets('选集保留半集和副标题中的数字与汉字', (tester) async {
+    for (final title in ['第9集 回到2049', '9.5', '倒数第3回']) {
+      await tester.pumpWidget(
+        MaterialApp(home: EpisodeItem(number: 9, rawTitle: title)),
+      );
+      expect(find.text(title), findsOneWidget);
+      expect(find.text('09'), findsOneWidget);
+    }
+    await tester.pumpWidget(
+      const MaterialApp(home: EpisodeItem(number: 9, rawTitle: '第09话')),
+    );
+    expect(find.text('第09话'), findsNothing);
+    expect(find.text('09'), findsOneWidget);
+  });
 
   group('content', () {
     setUp(() async {
@@ -458,6 +477,7 @@ void main() {
           'source': 'bgm',
           'bgmId': 42,
           'title': 'Pending episode',
+          'episodeNumber': 1,
         }),
         sources: sourceRepository,
         collections: collections,
@@ -465,7 +485,7 @@ void main() {
       );
       addTearDown(content.dispose);
       final assertion = expectLater(
-        content.fetchDanmakuData(0),
+        content.fetchDanmakuData(),
         throwsA(isA<http.RequestAbortedException>()),
       );
       await client.started.future;
@@ -556,6 +576,145 @@ void main() {
       await content.dispose();
     });
 
+    testWidgets('侧栏保留空剧照结果，切换稀疏线路时使用原始编号', (tester) async {
+      final requested = _recordRequestPaths(
+        (_) => _jsonResponse(const {'code': 200, 'data': null}),
+      );
+      final content = PlaybackContent(
+        sources: sourceRepository,
+        collections: collections,
+        history: historyRepository,
+        request: PlaybackRequest(
+          source: 'internal',
+          metadata: const {'id': 17, 'bgmId': 14299},
+          sourceNames: const ['首选', '空', '  '],
+          episodes: const [
+            PlaybackEpisode(title: 'EP7', lines: ['a', '', 'b']),
+          ],
+        ),
+      );
+      final follow = ValueNotifier<CollectionStatus?>(null);
+      final danmaku = DanmakuController();
+      addTearDown(content.dispose);
+      addTearDown(follow.dispose);
+      addTearDown(danmaku.dispose);
+      final selected = <int>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WindowsEpisodeList(
+              content: content,
+              onEpisodeSelected: (_) {},
+              onUrlChanged: selected.add,
+              followNotifier: follow,
+              danmakuController: danmaku,
+              onDetailTap: () {},
+              onDownloadPressed: () {},
+              onFollowPressed: () {},
+              onSourceTap: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      content.history.revision.value++;
+      await tester.pumpAndSettle();
+      expect(requested, ['/api/v1/anime/episode/stills']);
+      expect(find.text('空'), findsNothing);
+      await tester.tap(find.text('首选'));
+      await tester.tap(find.text('线路 3'));
+      expect(selected, [3]);
+    });
+
+    testWidgets('手机倒序选集与展开面板按真实集号共用剧照，点击仍选择片源下标', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final requested = <String>[];
+      _recordRequestPaths((request) {
+        final episode = request.url.queryParameters['ep']!;
+        requested.add(episode);
+        return _jsonResponse({
+          'code': 200,
+          'data': episode == '7'
+              ? {'still_thumb': 'https://example.test/seven.jpg'}
+              : null,
+        });
+      });
+      final content = PlaybackContent(
+        sources: sourceRepository,
+        collections: collections,
+        history: historyRepository,
+        request: PlaybackRequest(
+          source: 'internal',
+          metadata: const {'bgmId': 891237},
+          episodes: const [
+            PlaybackEpisode(title: 'EP9', lines: ['nine']),
+            PlaybackEpisode(title: 'EP7', lines: ['seven']),
+            PlaybackEpisode(title: 'SP', lines: ['extra']),
+          ],
+        ),
+      );
+      addTearDown(content.dispose);
+      int? selected, marked;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => CustomScrollView(
+                slivers: [
+                  buildEpisodeList(
+                    content: content,
+                    wide: false,
+                    ascending: false,
+                    onEpisodeChanged: (i) => selected = i,
+                    onMark: (i) => marked = i,
+                  ),
+                  SliverToBoxAdapter(
+                    child: TextButton(
+                      onPressed: () async {
+                        selected = await showEpisodeListDialog(
+                          context: context,
+                          content: content,
+                        );
+                      },
+                      child: const Text('展开选集'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(requested, unorderedEquals(['7', '9']));
+      final seven = find.widgetWithText(EpisodeStillCard, 'EP7');
+      final image = find.descendant(
+        of: seven,
+        matching: find.byType(CachedNetworkImage),
+      );
+      expect(
+        tester.widget<CachedNetworkImage>(image.first).imageUrl,
+        'https://example.test/seven.jpg',
+      );
+      await tester.longPress(seven);
+      await tester.tap(seven);
+      expect(marked, 1);
+      expect(selected, 1);
+      await tester.tap(find.text('展开选集'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('EP9'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(selected, 0);
+      // A missing still can become available later; only hits are cached.
+      expect(requested, unorderedEquals(['7', '9', '9']));
+    });
+
     testWidgets('缓存面板关闭、播放页换源退出后仍按提交时的线路入队', (tester) async {
       final queue = _DownloadQueue();
       downloads = queue;
@@ -581,6 +740,7 @@ void main() {
           episodes: const [
             PlaybackEpisode(title: 'EP9', lines: ['a', 'b']),
             PlaybackEpisode(title: 'EP7', lines: ['c', 'd']),
+            PlaybackEpisode(title: 'EP8', lines: ['e', 'f']),
           ],
         ),
       );
@@ -603,6 +763,9 @@ void main() {
       await tester.tap(find.text('打开缓存'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('全选'));
+      await tester.pump();
+      expect(find.text('开始缓存 (3)'), findsOneWidget);
+      await tester.tap(find.text('EP8'));
       await tester.pump();
       await tester.tap(find.text('开始缓存 (2)'));
       await tester.pumpAndSettle();
@@ -673,6 +836,45 @@ void main() {
       expect(service.videoList.single.lines, ['line-a']);
     });
 
+    test('可播放目录直接打开，倒序目录与弹幕请求使用同一个集号', () async {
+      DanmakuController.clearCache();
+      final paths = _recordRequestPaths((request) {
+        expect(request.url.queryParameters['gv'], '42');
+        expect(request.url.queryParameters['p'], '9');
+        return _jsonResponse({'data': []});
+      });
+      final content = PlaybackContent(
+        sources: sourceRepository,
+        collections: collections,
+        history: historyRepository,
+        request: PlaybackRequest(
+          source: 'internal',
+          metadata: const {'id': 17, 'bgmId': 42},
+          episodes: const [
+            PlaybackEpisode(title: 'EP9', lines: ['line-a']),
+            PlaybackEpisode(title: 'EP7', lines: ['line-b']),
+            PlaybackEpisode(title: 'EP1.5', lines: ['special']),
+          ],
+        ),
+      );
+      addTearDown(content.dispose);
+      expect(await content.prepareInitialPlayback(), isTrue);
+      expect(paths, isEmpty);
+      content.bgmEpisodes = [
+        {'id': 107, 'sort': 7, 'name': 'Seven'},
+        {'id': 109, 'sort': 9, 'name_cn': '第九话'},
+      ];
+      expect(content.currentEpisodeInfo, (bgmEpisodeId: 109, title: '第九话'));
+      expect(content.currentMediaInfo.episodeNumber, 9);
+      await content.fetchDanmakuData();
+      expect(paths, ['/danmu/list']);
+      content.applySelection(content.normalizeSelection(2));
+      expect(content.currentEpisodeInfo, (bgmEpisodeId: null, title: 'EP1.5'));
+      expect(content.currentMediaInfo.episodeNumber, isNull);
+      expect(await content.fetchDanmakuData(), isEmpty);
+      expect(paths, ['/danmu/list']);
+    });
+
     test(
       'local serialized catalog keeps every episode after loading',
       () async {
@@ -719,20 +921,20 @@ void main() {
           request: PlaybackRequest.fromMap(data),
         );
         addTearDown(content.dispose);
-        expect((await content.fetchDanmakuData(0)).single.text, 'explicit');
+        expect((await content.fetchDanmakuData()).single.text, 'explicit');
         content.adoptPlaybackRequest(
           PlaybackRequest.fromMap({
             ...data,
             'localFilePath': 'https://example.test/episode.mp4',
           }),
         );
-        expect((await content.fetchDanmakuData(0)).single.text, 'explicit');
+        expect((await content.fetchDanmakuData()).single.text, 'explicit');
         await explicit.delete();
-        expect(await content.fetchDanmakuData(0), isEmpty);
+        expect(await content.fetchDanmakuData(), isEmpty);
         content.adoptPlaybackRequest(PlaybackRequest.fromMap(data));
-        expect((await content.fetchDanmakuData(0)).single.text, 'sidecar');
+        expect((await content.fetchDanmakuData()).single.text, 'sidecar');
         await sidecar.delete();
-        expect(await content.fetchDanmakuData(0), isEmpty);
+        expect(await content.fetchDanmakuData(), isEmpty);
       },
     );
     test(

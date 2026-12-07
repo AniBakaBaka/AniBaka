@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:baka/widgets/settings/video_enhancement_settings.dart';
@@ -18,7 +19,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:fullscreen_window/fullscreen_window.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
@@ -26,7 +26,6 @@ import 'package:baka/widgets/danmaku/view.dart';
 import 'package:baka/widgets/common/value_selector.dart';
 import 'package:baka/widgets/player/skip_selection_controls.dart';
 import 'controller.dart';
-import 'package:baka/utils/format_utils.dart';
 import 'package:ios_orientation/ios_orientation.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'widgets/bottom_control.dart';
@@ -39,7 +38,6 @@ import 'widgets/player_indicators.dart';
 import 'widgets/player_info_hud.dart';
 import 'widgets/player_prompts.dart';
 
-const _longPressDelay = Duration(milliseconds: 400);
 const _seekStep = Duration(seconds: 10);
 const _indicatorDuration = Duration(milliseconds: 800);
 const _volumeStep = 0.05;
@@ -58,7 +56,6 @@ class BakaPlayer extends StatefulWidget {
     this.hasNextEpisode = false,
     this.onNextEpisode,
     this.onFullScreenChanged,
-    this.focusNode,
     this.showPlaybackError = true,
     this.showPrompts = true,
     this.onAiRepair,
@@ -74,7 +71,6 @@ class BakaPlayer extends StatefulWidget {
   final bool hasNextEpisode;
   final VoidCallback? onNextEpisode;
   final ValueChanged<bool>? onFullScreenChanged;
-  final FocusNode? focusNode;
   final bool showPlaybackError;
   final bool showPrompts;
   final VoidCallback? onAiRepair;
@@ -104,19 +100,17 @@ class _BakaPlayerState extends State<BakaPlayer> {
     }
   }
 
-  late final FocusNode _playerFocusNode;
-  late final bool _ownsPlayerFocusNode;
-
-  final ValueNotifier<int> _indicatorRevision = ValueNotifier(0);
-  _VerticalControl _visibleVerticalIndicator = _VerticalControl.none;
-  Timer? _indicatorTimer;
+  final _feedback = ValueNotifier((
+    control: _VerticalControl.none,
+    seekSeconds: 0,
+  ));
+  Timer? _feedbackTimer;
   Timer? _doubleSpeedTimer;
-  Timer? _seekTimer;
   bool _fullscreenRouteActive = false;
-  int _pendingSeekSeconds = 0;
+  double _doubleTapX = 0;
   double _horizontalSeekScale = 0;
-  double _pendingVerticalDelta = 0;
-  double _verticalExtent = 1;
+  double _verticalLevel = 0;
+  double _verticalScale = 0;
   _VerticalControl _verticalControl = _VerticalControl.none;
   bool _verticalFrameScheduled = false;
   bool _autoFullscreenTriggered = false;
@@ -127,7 +121,8 @@ class _BakaPlayerState extends State<BakaPlayer> {
 
   // 设备类型判断 - 在 dispose 时需要用到但无法访问 context
   bool _isTablet = false;
-  bool get _canAdjustScreenBrightness => !Platform.isWindows;
+  bool get _canAdjustScreenBrightness =>
+      Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
 
   /// 触发全屏 - UI 状态切换由 view 负责
   Future<void> _triggerFullScreen() async {
@@ -166,9 +161,6 @@ class _BakaPlayerState extends State<BakaPlayer> {
         if (mounted) {
           setState(() => _fullscreenRouteActive = false);
           widget.onFullScreenChanged?.call(false);
-          WidgetsBinding.instance.addPostFrameCallback(
-            (_) => _requestKeyboardFocus(),
-          );
         }
       }
     } else {
@@ -179,13 +171,10 @@ class _BakaPlayerState extends State<BakaPlayer> {
   @override
   void initState() {
     super.initState();
-    _ownsPlayerFocusNode = widget.focusNode == null;
-    _playerFocusNode = widget.focusNode ?? FocusNode();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _playerFocusNode.requestFocus();
-    });
     if (widget.full) _applyFullScreenMode();
-    _initializeControls();
+    if (_canAdjustScreenBrightness && (!widget.full || Instances.isTV)) {
+      unawaited(_readBrightness());
+    }
     _revealCursor();
     widget.controller.core.addListener(_maybeAutoEnterFullscreen);
     _maybeAutoEnterFullscreen();
@@ -197,7 +186,8 @@ class _BakaPlayerState extends State<BakaPlayer> {
     if (_cursorHidden) setState(() => _cursorHidden = false);
     final now = DateTime.now();
     final last = _lastCursorWake;
-    if (last != null && now.difference(last) < const Duration(milliseconds: 200)) {
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 200)) {
       return;
     }
     _lastCursorWake = now;
@@ -241,12 +231,6 @@ class _BakaPlayerState extends State<BakaPlayer> {
     _isTablet = shortestSide >= 600;
   }
 
-  void _requestKeyboardFocus() {
-    if (mounted && !_playerFocusNode.hasFocus) {
-      _playerFocusNode.requestFocus();
-    }
-  }
-
   /// 应用全屏模式
   void _applyFullScreenMode() {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
@@ -257,35 +241,13 @@ class _BakaPlayerState extends State<BakaPlayer> {
     }
   }
 
-  void _initializeControls() {
-    if (widget.full) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
-      // 桌面端音量由播放器自己管理，不读写系统音量。
-      if (!Instances.isDesktopPlatform) {
-        try {
-          FlutterVolumeController.updateShowSystemUI(true);
-          final volume = await FlutterVolumeController.getVolume();
-          if (!mounted) return;
-          widget.controller.setVolume(volume ?? 0.0);
-          if (!Platform.isAndroid) {
-            FlutterVolumeController.addListener((double value) {
-              if (mounted &&
-                  _visibleVerticalIndicator != _VerticalControl.volume) {
-                widget.controller.setVolume(value);
-              }
-            });
-          }
-        } catch (_) {}
-      }
-
-      if (_canAdjustScreenBrightness) {
-        try {
-          final brightness = await ScreenBrightness().application;
-          if (mounted) widget.controller.setBrightness(brightness);
-        } catch (_) {}
-      }
-    });
+  Future<void> _readBrightness() async {
+    try {
+      final brightness = await ScreenBrightness().application;
+      if (mounted) widget.controller.setBrightness(brightness);
+    } on PlatformException catch (error) {
+      debugPrint('读取屏幕亮度失败: ${error.message}');
+    }
   }
 
   Future<void> _setVerticalLevel(_VerticalControl control, double value) async {
@@ -296,49 +258,28 @@ class _BakaPlayerState extends State<BakaPlayer> {
     final current = control == _VerticalControl.volume
         ? widget.controller.overlay.value.volume
         : widget.controller.overlay.value.brightness;
-    if (_visibleVerticalIndicator != control) {
-      _visibleVerticalIndicator = control;
-      _indicatorRevision.value++;
-    }
-    _indicatorTimer?.cancel();
-    _indicatorTimer = Timer(_indicatorDuration, () {
-      if (!mounted) return;
-      _visibleVerticalIndicator = _VerticalControl.none;
-      _indicatorRevision.value++;
-    });
+    _showFeedback(control: control);
     if (current == normalized) return;
 
-    if (control == _VerticalControl.volume) {
-      widget.controller.setVolume(normalized);
-    } else {
-      widget.controller.setBrightness(normalized);
-    }
-
-    if (control == _VerticalControl.volume) {
-      if (Instances.isDesktopPlatform) return;
-      try {
-        FlutterVolumeController.updateShowSystemUI(false);
-        await FlutterVolumeController.setVolume(normalized);
-      } catch (_) {}
-      return;
-    }
     try {
-      await ScreenBrightness().setApplicationScreenBrightness(normalized);
-    } catch (_) {}
+      if (control == _VerticalControl.volume) {
+        await widget.controller.setVolume(normalized);
+      } else {
+        widget.controller.setBrightness(normalized);
+        await ScreenBrightness().setApplicationScreenBrightness(normalized);
+      }
+    } on PlatformException catch (error) {
+      debugPrint('调整播放设备失败: ${error.message}');
+    }
   }
 
   @override
   void dispose() {
     widget.controller.core.removeListener(_maybeAutoEnterFullscreen);
-    if (_ownsPlayerFocusNode) _playerFocusNode.dispose();
-    if (!widget.full && !Platform.isAndroid) {
-      FlutterVolumeController.removeListener();
-    }
-    _indicatorTimer?.cancel();
+    _feedbackTimer?.cancel();
     _doubleSpeedTimer?.cancel();
-    _seekTimer?.cancel();
     _cursorHideTimer?.cancel();
-    _indicatorRevision.dispose();
+    _feedback.dispose();
 
     if (widget.full) {
       if (Platform.isWindows) {
@@ -394,24 +335,26 @@ class _BakaPlayerState extends State<BakaPlayer> {
         final player = Stack(
           fit: StackFit.passthrough,
           children: <Widget>[
-            RepaintBoundary(key: _videoCaptureKey, child: _buildVideoPlayer()),
+            RepaintBoundary(
+              key: _videoCaptureKey,
+              child: _buildVideoPlayer(constraints.biggest),
+            ),
             PlayerLoadingIndicator(controller: widget.controller),
             PlayerToastIndicators(controller: widget.controller),
             Positioned.fill(
-              child: ListenableBuilder(
-                listenable: _indicatorRevision,
-                builder: (context, _) => Stack(
+              child: ValueListenableBuilder(
+                valueListenable: _feedback,
+                builder: (context, feedback, _) => Stack(
                   fit: StackFit.expand,
                   children: [
                     PlayerVolumeBrightnessIndicators(
                       controller: widget.controller,
                       volumeVisible:
-                          _visibleVerticalIndicator == _VerticalControl.volume,
+                          feedback.control == _VerticalControl.volume,
                       brightnessVisible:
-                          _visibleVerticalIndicator ==
-                          _VerticalControl.brightness,
+                          feedback.control == _VerticalControl.brightness,
                     ),
-                    PlayerSeekIndicator(seconds: _pendingSeekSeconds),
+                    PlayerSeekIndicator(seconds: feedback.seekSeconds),
                   ],
                 ),
               ),
@@ -433,14 +376,13 @@ class _BakaPlayerState extends State<BakaPlayer> {
         );
         // 滚轮监听挂在整棵树的顶层。
         return MouseRegion(
-          cursor: _cursorHidden
-              ? SystemMouseCursors.none
-              : MouseCursor.defer,
+          cursor: _cursorHidden ? SystemMouseCursors.none : MouseCursor.defer,
           onHover: (_) => _revealCursor(),
           child: Listener(
             behavior: HitTestBehavior.translucent,
             onPointerSignal: _handlePointerSignal,
             onPointerDown: (_) => _revealCursor(),
+            onPointerCancel: (_) => widget.controller.previewSeek(null),
             child: player,
           ),
         );
@@ -512,7 +454,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
     );
   }
 
-  Widget _buildVideoPlayer() {
+  Widget _buildVideoPlayer(Size size) {
     return ValueListenableBuilder<VideoController?>(
       valueListenable: widget.controller.videoController,
       builder: (context, videoController, _) {
@@ -525,58 +467,86 @@ class _BakaPlayerState extends State<BakaPlayer> {
             ),
           );
         }
-        return ValueSelector<
-          PlaybackPreferences,
-          (SubtitleConfig, bool, BoxFit)
-        >(
-          valueListenable: widget.controller.preferences,
-          select: (state) =>
-              (state.subtitleConfig, state.showSubtitle, state.videoFit),
-          builder: (context, preferences) {
-            final cfg = preferences.$1;
-            final height = MediaQuery.sizeOf(context).height * 0.5;
-            return ValueSelector<VideoEnhancementState, FilterQuality>(
-              valueListenable: widget.controller.enhancement,
-              select: (state) => Platform.isAndroid && state.enabled
-                  ? FilterQuality.medium
-                  : FilterQuality.low,
-              builder: (context, filterQuality) => Video(
-                controller: videoController,
-                controls: NoVideoControls,
-                pauseUponEnteringBackgroundMode: false,
-                resumeUponEnteringForegroundMode: true,
-                filterQuality: filterQuality,
-                subtitleViewConfiguration: SubtitleViewConfiguration(
-                  visible: preferences.$2,
-                  style: TextStyle(
-                    height: 1.5,
-                    fontSize: cfg.fontSize,
-                    fontFamily: cfg.fontFamily.isEmpty ? null : cfg.fontFamily,
-                    letterSpacing: 0.5,
-                    color: cfg.fontColor.withValues(alpha: cfg.opacity),
-                    fontWeight: cfg.bold ? FontWeight.w700 : FontWeight.w500,
-                    backgroundColor: cfg.backgroundColor,
-                    shadows: [
+        return Stack(
+          key: ObjectKey(videoController),
+          fit: StackFit.expand,
+          children: [
+            ValueSelector<PlaybackPreferences, BoxFit>(
+              valueListenable: widget.controller.preferences,
+              select: (state) => state.videoFit,
+              builder: (context, fit) =>
+                  ValueSelector<VideoEnhancementState, FilterQuality>(
+                    valueListenable: widget.controller.enhancement,
+                    select: (state) => Platform.isAndroid && state.enabled
+                        ? FilterQuality.medium
+                        : FilterQuality.low,
+                    builder: (context, quality) => Video(
+                      controller: videoController,
+                      fit: fit,
+                      controls: NoVideoControls,
+                      pauseUponEnteringBackgroundMode: false,
+                      resumeUponEnteringForegroundMode: false,
+                      filterQuality: quality,
+                      subtitleViewConfiguration:
+                          const SubtitleViewConfiguration(visible: false),
+                    ),
+                  ),
+            ),
+            ValueSelector<PlaybackPreferences, SubtitleConfig?>(
+              valueListenable: widget.controller.preferences,
+              select: (state) =>
+                  state.showSubtitle ? state.subtitleConfig : null,
+              builder: (context, cfg) {
+                if (cfg == null) return const SizedBox.shrink();
+                final player = videoController.player;
+                final scaler = TextScaler.linear(
+                  math.sqrt(
+                    (size.width * size.height / (1920 * 1080)).clamp(0, 1),
+                  ),
+                );
+                final style = TextStyle(
+                  height: 1.5,
+                  fontSize: cfg.fontSize,
+                  fontFamily: cfg.fontFamily.isEmpty ? null : cfg.fontFamily,
+                  letterSpacing: 0.5,
+                  color: cfg.fontColor.withValues(
+                    alpha: cfg.fontColor.a * cfg.opacity,
+                  ),
+                  fontWeight: cfg.bold ? FontWeight.w700 : FontWeight.w500,
+                  backgroundColor: cfg.backgroundColor,
+                  shadows: [
+                    if (cfg.borderWidth > 0)
                       Shadow(
                         blurRadius: cfg.borderWidth * 2,
                         color: cfg.borderColor,
                         offset: const Offset(0, 1),
                       ),
-                    ],
+                  ],
+                );
+                return Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 12,
                   ),
-                  padding: EdgeInsets.fromLTRB(
-                    24,
-                    cfg.position < 50 ? cfg.position / 100 * height : 0,
-                    24,
-                    cfg.position >= 50
-                        ? (100 - cfg.position) / 100 * height + 24
-                        : 24,
+                  child: Align(
+                    alignment: Alignment(0, cfg.position / 50 - 1),
+                    child: StreamBuilder<List<String>>(
+                      stream: player.stream.subtitle,
+                      initialData: player.state.subtitle,
+                      builder: (context, snapshot) => Text(
+                        snapshot.requireData
+                            .where((line) => line.trim().isNotEmpty)
+                            .join('\n'),
+                        textAlign: TextAlign.center,
+                        textScaler: scaler,
+                        style: style,
+                      ),
+                    ),
                   ),
-                ),
-                fit: preferences.$3,
-              ),
-            );
-          },
+                );
+              },
+            ),
+          ],
         );
       },
     );
@@ -616,31 +586,38 @@ class _BakaPlayerState extends State<BakaPlayer> {
         builder: (context, locked) => AbsorbPointer(
           absorbing: locked,
           child: Focus(
-            focusNode: _playerFocusNode,
-            autofocus: true,
-            onKeyEvent: (node, event) => _handleKeyEvent(event),
+            onFocusChange: (focused) {
+              if (!focused) _releaseSpeedKey();
+            },
+            autofocus: !Instances.isTV,
+            onKeyEvent: (node, event) {
+              if (Instances.isTV && controller.skipSelection.value == null) {
+                return KeyEventResult.ignored;
+              }
+              if (locked && event.logicalKey != LogicalKeyboardKey.escape) {
+                _releaseSpeedKey();
+                return KeyEventResult.ignored;
+              }
+              return _handleKeyEvent(event);
+            },
             child: GestureDetector(
               onTap: controller.toggleControls,
-              onDoubleTapDown: (details) {
-                _handleDoubleTap(
-                  details.localPosition.dx,
-                  MediaQuery.sizeOf(context).width,
-                );
-              },
+              onDoubleTapDown: (details) =>
+                  _doubleTapX = details.localPosition.dx,
+              onDoubleTap: () =>
+                  _handleDoubleTap(_doubleTapX, context.size!.width),
               onLongPressStart: (_) => controller.setDoubleSpeed(true),
               onLongPressMoveUpdate: (details) => controller
                   .updateDoubleSpeedOffset(details.offsetFromOrigin.dx),
               onLongPressEnd: (_) => controller.setDoubleSpeed(false),
               onLongPressCancel: () => controller.setDoubleSpeed(false),
-              onHorizontalDragStart: _handleHorizontalDragStart,
+              onHorizontalDragStart: (_) =>
+                  _handleHorizontalDragStart(context.size!.width),
               onHorizontalDragUpdate: _handleHorizontalDragUpdate,
-              onHorizontalDragEnd: (_) {
-                final target = controller.timeline.value.previewPosition;
-                controller.endSeekPreview();
-                controller.seek(target);
-              },
-              onHorizontalDragCancel: controller.endSeekPreview,
-              onVerticalDragStart: _handleVerticalDragStart,
+              onHorizontalDragEnd: (_) => controller.commitSeekPreview(),
+              onHorizontalDragCancel: () => controller.previewSeek(null),
+              onVerticalDragStart: (details) =>
+                  _handleVerticalDragStart(details, context.size!),
               onVerticalDragUpdate: _handleVerticalDragUpdate,
               onVerticalDragEnd: (_) => _endVerticalDrag(),
               onVerticalDragCancel: _endVerticalDrag,
@@ -655,7 +632,10 @@ class _BakaPlayerState extends State<BakaPlayer> {
   void _handlePointerSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent) return;
     final controller = widget.controller;
-    if (!controller.preferences.value.wheelVolume) return;
+    if (!controller.preferences.value.wheelVolume ||
+        controller.overlay.value.controlsLocked) {
+      return;
+    }
     if (!Instances.isDesktopPlatform || Instances.isTV) return;
     final delta = event.scrollDelta.dy;
     if (delta == 0) return;
@@ -667,8 +647,9 @@ class _BakaPlayerState extends State<BakaPlayer> {
   }
 
   void _handleDoubleTap(double x, double width) {
-    final preferences = widget.controller.preferences.value;
-    if (!preferences.enableDoubleTap) return;
+    final controller = widget.controller;
+    final preferences = controller.preferences.value;
+    if (!preferences.enableDoubleTap || !controller.canControlPlayback) return;
 
     final section = width / 3;
     if (preferences.doubleTapAction == 'play_pause' ||
@@ -679,30 +660,34 @@ class _BakaPlayerState extends State<BakaPlayer> {
 
     final direction = x < section ? -1 : 1;
     final step = preferences.doubleTapSeekDuration;
-    final current = _pendingSeekSeconds;
-    final next = current.sign == direction
-        ? current + direction * step
-        : direction * step;
-    _pendingSeekSeconds = next;
-    _indicatorRevision.value++;
-    _seekTimer?.cancel();
-    _seekTimer = Timer(_longPressDelay, () => unawaited(_commitPendingSeek()));
+    final seconds = direction * step;
+    final previous = _feedback.value.seekSeconds;
+    _showFeedback(
+      seekSeconds: previous.sign == direction ? previous + seconds : seconds,
+    );
+    unawaited(
+      controller.seek(
+        controller.timeline.value.position + Duration(seconds: seconds),
+      ),
+    );
   }
 
-  Future<void> _commitPendingSeek() async {
-    final seconds = _pendingSeekSeconds;
-    if (seconds == 0) return;
-    if (mounted) {
-      _pendingSeekSeconds = 0;
-      _indicatorRevision.value++;
-    }
-    final timeline = widget.controller.timeline.value;
-    final target = (timeline.position + Duration(seconds: seconds)).clamp(
-      Duration.zero,
-      timeline.duration,
-    );
-    await widget.controller.seek(target);
-    await widget.controller.play();
+  void _showFeedback({
+    _VerticalControl control = _VerticalControl.none,
+    int seekSeconds = 0,
+  }) {
+    _feedback.value = (control: control, seekSeconds: seekSeconds);
+    _feedbackTimer?.cancel();
+    _feedbackTimer = Timer(_indicatorDuration, () {
+      _feedback.value = (control: _VerticalControl.none, seekSeconds: 0);
+    });
+  }
+
+  void _releaseSpeedKey() {
+    if (_doubleSpeedTimer == null) return;
+    _doubleSpeedTimer!.cancel();
+    _doubleSpeedTimer = null;
+    widget.controller.setDoubleSpeed(false);
   }
 
   KeyEventResult _handleKeyEvent(KeyEvent event) {
@@ -721,12 +706,10 @@ class _BakaPlayerState extends State<BakaPlayer> {
           return KeyEventResult.handled;
         }
       } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-        final timeline = controller.timeline.value;
-        final newPosition = timeline.position - _seekStep;
-        controller.seek(newPosition.clamp(Duration.zero, timeline.duration));
+        controller.seek(controller.timeline.value.position - _seekStep);
         return KeyEventResult.handled;
       } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-        _doubleSpeedTimer ??= Timer(_longPressDelay, () {
+        _doubleSpeedTimer ??= Timer(kLongPressTimeout, () {
           if (!controller.overlay.value.doubleSpeed) {
             controller.setDoubleSpeed(true);
           }
@@ -744,20 +727,16 @@ class _BakaPlayerState extends State<BakaPlayer> {
         );
         return KeyEventResult.handled;
       } else if (event.logicalKey == LogicalKeyboardKey.space) {
-        widget.controller.togglePlayback();
+        if (event is KeyDownEvent) controller.togglePlayback();
         return KeyEventResult.handled;
       }
     } else if (event is KeyUpEvent &&
         event.logicalKey == LogicalKeyboardKey.arrowRight) {
-      _doubleSpeedTimer?.cancel();
-      _doubleSpeedTimer = null;
-
+      if (_doubleSpeedTimer == null) return KeyEventResult.ignored;
       final wasDoubleSpeed = controller.overlay.value.doubleSpeed;
-      controller.setDoubleSpeed(false);
+      _releaseSpeedKey();
       if (!wasDoubleSpeed) {
-        final timeline = controller.timeline.value;
-        final newPosition = timeline.position + _seekStep;
-        controller.seek(newPosition.clamp(Duration.zero, timeline.duration));
+        controller.seek(controller.timeline.value.position + _seekStep);
       }
       return KeyEventResult.handled;
     }
@@ -765,31 +744,28 @@ class _BakaPlayerState extends State<BakaPlayer> {
     return KeyEventResult.ignored;
   }
 
-  void _handleHorizontalDragStart(DragStartDetails details) {
+  void _handleHorizontalDragStart(double width) {
     final controller = widget.controller;
     final durationMs = controller.timeline.value.duration.inMilliseconds;
     final seekWindowMs = (durationMs * 0.1).clamp(60000.0, 300000.0);
-    _horizontalSeekScale =
-        seekWindowMs /
-        MediaQuery.sizeOf(context).width.clamp(1.0, double.infinity);
-    controller.beginSeekPreview();
+    _horizontalSeekScale = seekWindowMs / width;
+    controller.previewSeek(controller.timeline.value.position);
   }
 
   void _handleHorizontalDragUpdate(DragUpdateDetails details) {
     final controller = widget.controller;
-    final next = Duration(
-      milliseconds:
-          controller.timeline.value.previewPosition.inMilliseconds +
-          (details.delta.dx * _horizontalSeekScale).round(),
-    );
-    controller.updateSeekPreview(
-      next.clamp(Duration.zero, controller.timeline.value.duration),
-    );
+    final preview = controller.seekPreview.value;
+    if (preview != null) {
+      controller.previewSeek(
+        preview +
+            Duration(
+              milliseconds: (details.delta.dx * _horizontalSeekScale).round(),
+            ),
+      );
+    }
   }
 
-  void _handleVerticalDragStart(DragStartDetails details) {
-    if (widget.controller.overlay.value.controlsLocked) return;
-    final size = MediaQuery.sizeOf(context);
+  void _handleVerticalDragStart(DragStartDetails details, Size size) {
     final section = size.width / 3;
     if (details.localPosition.dx < section && _canAdjustScreenBrightness) {
       _verticalControl = _VerticalControl.brightness;
@@ -798,13 +774,19 @@ class _BakaPlayerState extends State<BakaPlayer> {
     } else {
       _verticalControl = _VerticalControl.none;
     }
-    _pendingVerticalDelta = 0;
-    _verticalExtent = widget.full ? size.height : size.width * 9 / 16;
+    final overlay = widget.controller.overlay.value;
+    _verticalLevel = _verticalControl == _VerticalControl.brightness
+        ? overlay.brightness
+        : overlay.volume;
+    _verticalScale = _verticalGestureSensitivity / size.height;
   }
 
   void _handleVerticalDragUpdate(DragUpdateDetails details) {
     if (_verticalControl == _VerticalControl.none) return;
-    _pendingVerticalDelta += details.delta.dy;
+    _verticalLevel = (_verticalLevel - details.delta.dy * _verticalScale).clamp(
+      0.0,
+      1.0,
+    );
     if (_verticalFrameScheduled) return;
     _verticalFrameScheduled = true;
     WidgetsBinding.instance.scheduleFrameCallback((_) {
@@ -814,23 +796,13 @@ class _BakaPlayerState extends State<BakaPlayer> {
   }
 
   void _applyVerticalDrag() {
-    if (!mounted ||
-        _pendingVerticalDelta == 0 ||
-        _verticalControl == _VerticalControl.none) {
-      return;
+    if (mounted && _verticalControl != _VerticalControl.none) {
+      unawaited(_setVerticalLevel(_verticalControl, _verticalLevel));
     }
-    final delta =
-        _pendingVerticalDelta * _verticalGestureSensitivity / _verticalExtent;
-    _pendingVerticalDelta = 0;
-    final overlay = widget.controller.overlay.value;
-    final level = _verticalControl == _VerticalControl.brightness
-        ? overlay.brightness
-        : overlay.volume;
-    unawaited(_setVerticalLevel(_verticalControl, level - delta));
   }
 
   void _endVerticalDrag() {
-    _applyVerticalDrag();
+    if (_verticalFrameScheduled) _applyVerticalDrag();
     _verticalControl = _VerticalControl.none;
   }
 
@@ -1149,8 +1121,8 @@ class _BakaPlayerState extends State<BakaPlayer> {
       builder: (context, mediaInfo, _) {
         final title = mediaInfo.episode;
         if (title.isEmpty) return const SizedBox.shrink();
-        final epIndex = mediaInfo.episodeIndex;
-        final display = 'E${epIndex + 1}: $title';
+        final number = mediaInfo.episodeNumber;
+        final display = number == null ? title : 'E$number: $title';
 
         final hasNext = widget.hasNextEpisode;
         final onNext = widget.onNextEpisode;
@@ -1274,14 +1246,11 @@ class _BakaPlayerState extends State<BakaPlayer> {
                   ),
                   onTap: () {
                     final mediaInfo = widget.controller.mediaInfo.value;
-                    final epIndex = mediaInfo.episodeIndex >= 0
-                        ? mediaInfo.episodeIndex + 1
-                        : 1;
                     DanmakuSettingsPage.show(
                       context,
                       widget.controller.danmakuController,
                       defaultTitle: mediaInfo.title,
-                      defaultEpisode: epIndex,
+                      defaultEpisode: mediaInfo.episodeNumber,
                     );
                   },
 
@@ -1330,9 +1299,10 @@ class _BakaPlayerState extends State<BakaPlayer> {
       controller.animeJaNai,
       captureFrame: _captureVideoFrame,
     );
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    return Wrap(
+      alignment: WrapAlignment.end,
       spacing: 8,
+      runSpacing: 4,
       children: [
         anime4kButton,
         ListenableBuilder(

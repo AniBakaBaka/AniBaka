@@ -139,11 +139,18 @@ class Anime4K {
 
   static Future<File> _stageAsset(Directory directory, String name) async {
     final data = await rootBundle.load('$_assetRoot/$name');
-    return _stageBytes(
-      directory,
-      name,
-      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    final bytes = data.buffer.asUint8List(
+      data.offsetInBytes,
+      data.lengthInBytes,
     );
+    if (!await directory.exists()) {
+      await directory.create(recursive: true);
+    }
+    final file = File('${directory.path}${Platform.pathSeparator}$name');
+    if (!await file.exists() || !listEquals(await file.readAsBytes(), bytes)) {
+      await file.writeAsBytes(bytes, flush: true);
+    }
+    return file;
   }
 
   static Future<Directory> _shaderDirectory() async {
@@ -161,27 +168,5 @@ class Anime4K {
       if (!await dir.exists()) await dir.create(recursive: true);
       return dir;
     }
-  }
-
-  @visibleForTesting
-  static Future<File> stageBytesForTest(
-    Directory directory,
-    String name,
-    List<int> bytes,
-  ) => _stageBytes(directory, name, bytes);
-
-  static Future<File> _stageBytes(
-    Directory directory,
-    String name,
-    List<int> bytes,
-  ) async {
-    if (!await directory.exists()) {
-      await directory.create(recursive: true);
-    }
-    final file = File('${directory.path}${Platform.pathSeparator}$name');
-    if (!await file.exists() || !listEquals(await file.readAsBytes(), bytes)) {
-      await file.writeAsBytes(bytes, flush: true);
-    }
-    return file;
   }
 }

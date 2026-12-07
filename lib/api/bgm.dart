@@ -2,6 +2,7 @@ import 'package:baka/models/bgm.dart';
 import 'package:flutter/foundation.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/utils/title_matcher.dart';
+import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/core/api_transport.dart';
 
 const String _bgmApiBase = 'https://bgm.anibaka.com';
@@ -37,7 +38,7 @@ final _subjectCommentsCache = RequestCache<(int, int, int), BgmCommentPage>(
   limit: 4,
   ttl: _bgmCacheTtl,
 );
-final _episodeCommentsCache = RequestCache<int, List<Map<String, dynamic>>>(
+final _episodeCommentsCache = RequestCache<int, List<BgmEpisodeComment>>(
   limit: 8,
   ttl: _bgmCacheTtl,
 );
@@ -176,13 +177,67 @@ Future<BgmCommentPage> getBgmSubjectComments(
   });
 }
 
-Future<List<Map<String, dynamic>>> getBgmEpisodeComments(int episodeId) =>
-    _episodeCommentsCache.get(
-      episodeId,
-      () async => (await apiTransport.getJson<List<dynamic>>(
+typedef BgmEpisodeComment = ({
+  String name,
+  String avatarUrl,
+  String content,
+  List<String> images,
+  int createdAt,
+  List<({String name, String avatarUrl, String content})> replies,
+});
+
+final _bbImgRe = RegExp(r'\[img\](.*?)\[/img\]', caseSensitive: false);
+
+String _bgmAvatarUrl(Map? user) => user == null
+    ? ''
+    : BgmUtils.bgmImageProxyUrl(
+        (user['avatar'] as Map)['medium'] as String,
+        width: 120,
+      );
+
+BgmEpisodeComment? _parseBgmComment(Map<String, dynamic> value) {
+  final images = <String>[];
+  final content = BgmUtils.cleanBbCode(
+    (value['content'] as String).replaceAllMapped(_bbImgRe, (match) {
+      final url = match[1]!.trim();
+      if (url.isNotEmpty) images.add(url);
+      return '';
+    }),
+  );
+  if (content.isEmpty && images.isEmpty) return null;
+
+  final user = value['user'] as Map<String, dynamic>?;
+  return (
+    name: user?['nickname'] as String? ?? '匿名',
+    avatarUrl: _bgmAvatarUrl(user),
+    content: content,
+    images: images,
+    createdAt: value['createdAt'] as int,
+    replies: [
+      for (final reply
+          in (value['replies'] as List).take(5).cast<Map<String, dynamic>>())
+        if (BgmUtils.cleanBbCode(reply['content'] as String) case final text
+            when text.isNotEmpty)
+          (
+            name: (reply['user'] as Map?)?['nickname'] as String? ?? '匿名',
+            avatarUrl: _bgmAvatarUrl(reply['user'] as Map?),
+            content: text,
+          ),
+    ],
+  );
+}
+
+/// The episode panel shows the first 30 posts and up to five replies per post.
+Future<List<BgmEpisodeComment>> getBgmEpisodeCommentPreview(int episodeId) =>
+    _episodeCommentsCache.get(episodeId, () async {
+      final posts = await apiTransport.getJson<List<dynamic>>(
         '$_bgmNextBase/p1/episodes/$episodeId/comments',
-      )).cast<Map<String, dynamic>>(),
-    );
+      );
+      return [
+        for (final post in posts.take(30))
+          ?_parseBgmComment(post as Map<String, dynamic>),
+      ];
+    });
 
 Future<Map<String, dynamic>> getBgmCharacterInfo(int characterId) =>
     _characterInfoCache.get(

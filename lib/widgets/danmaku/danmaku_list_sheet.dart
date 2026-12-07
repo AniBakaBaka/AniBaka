@@ -1,7 +1,7 @@
-import 'package:baka/core/app_logger.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/api/bgm.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
+import 'package:baka/source/runtime/request_scheduler.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/player/settings_panel.dart';
 import 'package:flutter/material.dart';
@@ -12,14 +12,12 @@ class DanmakuListSheet extends StatefulWidget {
   final String? defaultTitle;
   final int? defaultEpisode;
   final bool initialShowSearch;
-  final ValueChanged<List<DanmakuItem>>? onDanmakuLoaded;
 
   const DanmakuListSheet({
     required this.controller,
     this.defaultTitle,
     this.defaultEpisode,
     this.initialShowSearch = false,
-    this.onDanmakuLoaded,
     super.key,
   });
 
@@ -29,7 +27,6 @@ class DanmakuListSheet extends StatefulWidget {
     String? defaultTitle,
     int? defaultEpisode,
     bool initialShowSearch = false,
-    ValueChanged<List<DanmakuItem>>? onDanmakuLoaded,
   }) {
     return showPlayerSettingsPanel(
       context,
@@ -38,7 +35,6 @@ class DanmakuListSheet extends StatefulWidget {
         defaultTitle: defaultTitle,
         defaultEpisode: defaultEpisode,
         initialShowSearch: initialShowSearch,
-        onDanmakuLoaded: onDanmakuLoaded,
       ),
     );
   }
@@ -55,11 +51,10 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
   List<BgmInfo> _searchResults = const [];
   BgmInfo? _selectedSubject;
   Future<List<int>>? _episodes;
-  (int?, int)? _loadingEpisode;
+  ({int subject, int episode, RequestCancelToken token})? _loading;
   BgmInfo? _matchedSubject;
   int? _matchedEpisode;
   int _searchRequest = 0;
-  int _loadRequest = 0;
 
   @override
   void initState() {
@@ -71,6 +66,7 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
 
   @override
   void dispose() {
+    _loading?.token.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -111,41 +107,45 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
       // The API already caches and deduplicates episode requests.
       _episodes = getBgmEpisodes(subject.subjectId!).then(
         (episodes) => [
-          for (final episode in episodes)
-            if ((episode['sort'] as num) > 0) (episode['sort'] as num).round(),
+          for (final sort in episodes.map((ep) => ep['sort'] as num))
+            if (sort > 0 && sort == sort.truncate()) sort.toInt(),
         ],
       );
     });
   }
 
   Future<void> _loadDanmaku(BgmInfo subject, int episode) async {
-    final selection = (subject.subjectId, episode);
-    if (_loadingEpisode == selection) return;
-    final request = ++_loadRequest;
-    setState(() => _loadingEpisode = selection);
-    try {
-      final items = await DanmakuController.fetchDanmaku(
+    final token = RequestCancelToken();
+    setState(
+      () => _loading = (
+        subject: subject.subjectId!,
+        episode: episode,
+        token: token,
+      ),
+    );
+    final loaded = await widget.controller.load(
+      (token) => DanmakuController.fetchDanmaku(
         subjectId: subject.subjectId!,
-        episodeIndex: episode,
-        titles: subject.searchTitles,
-      );
-      if (!mounted || request != _loadRequest) return;
-      widget.controller.setItems(items);
-      widget.onDanmakuLoaded?.call(items);
-      final title = subject.nameCn ?? subject.name ?? '动画';
-      showSnackBar(
-        '已关联《$title》第 $episode 话 (${items.isEmpty ? "无弹幕" : "${items.length} 条弹幕"})',
-      );
-      setState(() {
-        _loadingEpisode = null;
+        episodeNumber: episode,
+        title: subject.displayTitle,
+        abortTrigger: token.whenCancelled,
+      ),
+      cancelToken: token,
+    );
+    if (!mounted || _loading?.token != token) return;
+    setState(() {
+      _loading = null;
+      if (loaded) {
         _matchedSubject = subject;
         _matchedEpisode = episode;
         _showSearch = false;
-      });
-    } catch (e) {
-      if (!mounted || request != _loadRequest) return;
-      setState(() => _loadingEpisode = null);
-      Log.w('Danmaku', '关联弹幕失败: $e');
+      }
+    });
+    if (loaded) {
+      final count = widget.controller.items.length;
+      showSnackBar(
+        '已关联《${subject.displayTitle}》第 $episode 话 (${count == 0 ? "无弹幕" : "$count 条弹幕"})',
+      );
     }
   }
 
@@ -465,6 +465,12 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
               if (snapshot.hasError) return const Text('剧集加载失败');
               final episodes = snapshot.data ?? const [];
               if (episodes.isEmpty) return const Text('暂无集数信息');
+              final matchesSubject = _matchedSubject != null
+                  ? _matchedSubject!.subjectId == subject.subjectId
+                  : subject.searchTitles.contains(widget.defaultTitle?.trim());
+              final selected = matchesSubject
+                  ? _matchedEpisode ?? widget.defaultEpisode
+                  : null;
               return LayoutBuilder(
                 builder: (context, constraints) {
                   final minWidth =
@@ -479,7 +485,12 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
                     runSpacing: 8,
                     children: [
                       for (final episode in episodes)
-                        _buildEpisodeButton(subject, episode, width),
+                        _buildEpisodeButton(
+                          subject,
+                          episode,
+                          width,
+                          selected == episode,
+                        ),
                     ],
                   );
                 },
@@ -500,13 +511,10 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
     BgmInfo subject,
     int episode,
     double width,
+    bool selected,
   ) {
-    final loading = _loadingEpisode == (subject.subjectId, episode);
-    final matchesSubject = _matchedSubject != null
-        ? _matchedSubject!.subjectId == subject.subjectId
-        : subject.searchTitles.contains(widget.defaultTitle?.trim());
-    final selected =
-        matchesSubject && (_matchedEpisode ?? widget.defaultEpisode) == episode;
+    final loading =
+        _loading?.subject == subject.subjectId && _loading?.episode == episode;
     return SizedBox(
       width: width,
       child: Semantics(

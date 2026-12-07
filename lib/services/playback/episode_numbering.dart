@@ -39,51 +39,74 @@ class EpisodeNumbering {
 
   EpisodeNumbering(Iterable<String> titles)
     : _numbers = titles.map(parseEpisodeNumber).toList(growable: false) {
-    final numbered = <int, int>{};
+    var numbered = 0;
     var inOrder = true;
+    var descending = true;
     var previous = 0;
     for (var i = 0; i < _numbers.length; i++) {
       final number = _numbers[i];
       if (number == null) continue;
-      if (numbered.containsKey(number)) return;
-      if (number < previous || numbered.length != i) inOrder = false;
-      numbered[number] = i;
+      if (number == previous) return;
+      if (number < previous || numbered != i) inOrder = false;
+      if (numbered > 0 && number > previous) descending = false;
+      numbered++;
       previous = number;
     }
-    _byNumber = numbered;
-    if (inOrder) return;
-    _order = [
-      ...(numbered.keys.toList()..sort()).map((n) => numbered[n]!),
-      for (var i = 0; i < _numbers.length; i++)
-        if (_numbers[i] == null) i,
-    ];
-    _positions = List.filled(_order.length, 0);
-    for (var i = 0; i < _order.length; i++) {
-      _positions[_order[i]] = i;
+    _reversed = !inOrder && descending && numbered == _numbers.length;
+    if (!inOrder && !_reversed) {
+      final order = [
+        for (var i = 0; i < _numbers.length; i++)
+          if (_numbers[i] != null) i,
+      ]..sort((a, b) => _numbers[a]!.compareTo(_numbers[b]!));
+      for (var i = 1; i < numbered; i++) {
+        if (_numbers[order[i]] == _numbers[order[i - 1]]) return;
+      }
+      for (var i = 0; i < _numbers.length; i++) {
+        if (_numbers[i] == null) order.add(i);
+      }
+      _order = order;
+      _positions = List.filled(order.length, 0);
+      for (var i = 0; i < order.length; i++) {
+        _positions[order[i]] = i;
+      }
     }
+    _numbered = numbered;
   }
 
   final List<int?> _numbers;
-  Map<int, int> _byNumber = const {};
+  int _numbered = 0;
+  bool _reversed = false;
   List<int> _order = const [];
   List<int> _positions = const [];
 
-  bool get isUsable => _byNumber.isNotEmpty;
+  bool get isUsable => _numbered > 0;
   int? numberAt(int index) => isUsable && index >= 0 && index < _numbers.length
       ? _numbers[index]
       : null;
-  int? indexOfNumber(int number) => _byNumber[number];
+  int? indexOfNumber(int number) {
+    final at = _lowerBound(_numbered, number, (i) => _numbers[indexAt(i)]!);
+    if (at == _numbered) return null;
+    final index = indexAt(at);
+    return _numbers[index] == number ? index : null;
+  }
+
   int? nextIndex(int index) => _adjacent(index, 1);
   int? previousIndex(int index) => _adjacent(index, -1);
-  int remainingAfter(int index) => _numbers.length - 1 - _position(index);
+  int remainingAfter(int index) => _numbers.length - 1 - positionOf(index);
 
-  int _position(int index) => _positions.isEmpty ? index : _positions[index];
+  int positionOf(int index) =>
+      _positions.isEmpty ? indexAt(index) : _positions[index];
+  int indexAt(int position) => _reversed
+      ? _numbers.length - 1 - position
+      : _order.isEmpty
+      ? position
+      : _order[position];
 
   int? _adjacent(int index, int step) {
     if (index < 0 || index >= _numbers.length) return null;
-    final position = _position(index) + step;
+    final position = positionOf(index) + step;
     if (position < 0 || position >= _numbers.length) return null;
-    return _order.isEmpty ? position : _order[position];
+    return indexAt(position);
   }
 }
 
@@ -93,18 +116,27 @@ Map<String, dynamic>? findBgmEpisode(
   int? number,
 ) {
   if (number == null) return null;
-  var low = 0, high = episodes.length;
+  final i = _lowerBound(
+    episodes.length,
+    number,
+    (i) => episodes[i]['sort'] as num,
+  );
+  return i < episodes.length && episodes[i]['sort'] == number
+      ? episodes[i]
+      : null;
+}
+
+int _lowerBound(int length, num target, num Function(int) valueAt) {
+  var low = 0, high = length;
   while (low < high) {
     final mid = (low + high) ~/ 2;
-    if ((episodes[mid]['sort'] as num) < number) {
+    if (valueAt(mid) < target) {
       low = mid + 1;
     } else {
       high = mid;
     }
   }
-  return low < episodes.length && episodes[low]['sort'] == number
-      ? episodes[low]
-      : null;
+  return low;
 }
 
 const _implausibleNumbers = <int>{360, 480, 540, 576, 720, 1080, 1440, 2160};

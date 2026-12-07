@@ -21,33 +21,31 @@ class SkipSelection {
   final bool saving;
   SkipRange? _rangeOf(String type) => type == 'op' ? ranges.op : ranges.ed;
   SkipRange get range => _rangeOf(type)!;
-  String get label => type == 'op' ? '片头' : '片尾';
 
   SkipSelection copyWith({
-    String? type,
     ({SkipRange? op, SkipRange? ed})? ranges,
     ({bool op, bool ed})? changed,
     bool? saving,
   }) => SkipSelection(
     context: context,
     durationMs: durationMs,
-    type: type ?? this.type,
+    type: type,
     ranges: ranges ?? this.ranges,
     changed: changed ?? this.changed,
     saving: saving ?? this.saving,
   );
 
-  SkipSegment segment(String type) {
-    final range = _rangeOf(type)!;
-    return SkipSegment(
-      id: 'local:$type',
-      type: type,
-      startMs: range.startMs,
-      endMs: range.endMs,
-      durationMs: durationMs,
-      origin: 'local',
-      automatic: true,
-      status: 'personal',
-    );
+  Iterable<SkipSegment> edits({required bool allEpisodes}) sync* {
+    for (final kind in const ['op', 'ed']) {
+      if (kind != type && !(kind == 'op' ? changed.op : changed.ed)) continue;
+      final range = _rangeOf(kind)!;
+      yield SkipSegment.local(
+        type: kind,
+        startMs: range.startMs,
+        endMs: range.endMs,
+        durationMs: durationMs,
+        allEpisodes: allEpisodes && kind == type,
+      );
+    }
   }
 }

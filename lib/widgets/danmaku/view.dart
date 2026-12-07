@@ -755,9 +755,6 @@ class DanmakuRepeatWindow {
   }
 
   void clear() => _latest.clear();
-
-  @visibleForTesting
-  int get retainedEventCount => _latest.length;
 }
 
 class _DanmakuPainter extends CustomPainter {

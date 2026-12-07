@@ -310,7 +310,6 @@ class SourceCatalog extends ChangeNotifier {
 
   List<AdapterDescriptor> get builtinSources => _allSources;
   List<AdapterDescriptor> get enabledBuiltinSources => _enabledBuiltin;
-  List<AdapterDescriptor> get quickSearchSources => _enabledBuiltin;
   Iterable<({String key, String label})> get searchSources sync* {
     for (final source in enabledBuiltinSources) {
       yield (key: source.key, label: source.displayName);

@@ -18,6 +18,7 @@ class PlaybackSettingsService {
   static const _clearCacheOnExitKey = 'app_clearCacheOnExit';
   static const _lowMemoryModeKey = 'app_lowMemoryMode';
   static const _rememberLastPositionKey = 'player_rememberLastPosition';
+  static const _pauseInBackgroundKey = 'player_pauseInBackground';
   static const _autoFullscreenKey = 'player_autoFullscreen';
   static const _enableSkipOpEdKey = 'player_enableSkipOpEd';
   static const _longPressSpeedKey = 'player_longPressSpeed';
@@ -50,9 +51,12 @@ class PlaybackSettingsService {
   static Map<String, String> get hwdecModeLabelsForPlatform =>
       Instances.isTV ? _tvHwdecModeLabels : hwdecModeLabels;
 
-  static final videoRendererLabelsForPlatform = Platform.isAndroid
-      ? const {'gpu': 'gpu', 'mediacodec_embed': 'mediacodec_embed'}
-      : const {'gpu': 'gpu', 'gpu-next': 'gpu-next'};
+  static final videoRendererLabelsForPlatform =
+      Map<String, String>.unmodifiable({
+        'gpu': 'gpu',
+        'gpu-next': 'gpu-next',
+        if (Platform.isAndroid) 'mediacodec_embed': 'mediacodec_embed',
+      });
 
   static const _defaults = PlaybackPreferences();
   static const playbackSpeedOptions = <double>[
@@ -80,7 +84,7 @@ class PlaybackSettingsService {
   static String normalizeVideoRenderer(String? renderer, {bool? android}) {
     final isAndroid = android ?? Platform.isAndroid;
     return switch (renderer) {
-      'quality' || 'gpu-next' => isAndroid ? 'gpu' : 'gpu-next',
+      'quality' || 'gpu-next' => 'gpu-next',
       'mediacodec_embed' when isAndroid => 'mediacodec_embed',
       _ => 'gpu',
     };
@@ -151,6 +155,8 @@ class PlaybackSettingsService {
       rememberLastPosition:
           sp.getBool(_rememberLastPositionKey) ??
           _defaults.rememberLastPosition,
+      pauseInBackground:
+          sp.getBool(_pauseInBackgroundKey) ?? _defaults.pauseInBackground,
       autoFullscreen:
           sp.getBool(_autoFullscreenKey) ?? _defaults.autoFullscreen,
       enableSkipOpEd:
@@ -220,6 +226,11 @@ class PlaybackSettingsService {
       next.rememberLastPosition,
     );
     write(_autoFullscreenKey, previous.autoFullscreen, next.autoFullscreen);
+    write(
+      _pauseInBackgroundKey,
+      previous.pauseInBackground,
+      next.pauseInBackground,
+    );
     write(_enableSkipOpEdKey, previous.enableSkipOpEd, next.enableSkipOpEd);
     write(
       _defaultDanmakuOffKey,

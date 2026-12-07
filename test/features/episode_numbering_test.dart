@@ -68,6 +68,9 @@ void main() {
       // 源页面把最新一集放在最前面：下标 0 是第 3 集。
       final numbering = EpisodeNumbering(['第3集', '第2集', '第1集']);
       expect(numbering.numberAt(0), 3);
+      expect(numbering.indexOfNumber(3), 0);
+      expect(numbering.indexOfNumber(1), 2);
+      expect(numbering.remainingAfter(2), 2);
       expect(numbering.nextIndex(2), 1, reason: '第1集的下一集是第2集');
       expect(numbering.previousIndex(0), 1, reason: '第3集的上一集是第2集');
     });
@@ -92,6 +95,16 @@ void main() {
       expect(numbering.numberAt(0), isNull);
       expect(numbering.nextIndex(0), 1);
       expect(numbering.isUsable, isFalse);
+    });
+
+    test('乱序目录复用播放顺序查找集号，未编号条目保持相对顺序', () {
+      final list = EpisodeNumbering(['SP A', 'EP7', 'EP1', 'SP B', 'EP3']);
+      expect([1, 3, 7, 2, 8].map(list.indexOfNumber), [2, 4, 1, null, null]);
+      expect([2, 4, 1, 0, 3].map(list.nextIndex), [4, 1, 0, 3, null]);
+      expect([2, 4, 1, 0, 3].map(list.previousIndex), [null, 2, 4, 1, 0]);
+      final duplicate = EpisodeNumbering(['EP3', 'EP2', 'EP3']);
+      expect(duplicate.indexOfNumber(3), isNull);
+      expect(duplicate.nextIndex(0), 1);
     });
   });
 

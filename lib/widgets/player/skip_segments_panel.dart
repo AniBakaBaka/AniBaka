@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/api/bgm.dart';
 import 'package:baka/models/skip_segment.dart';
@@ -11,6 +10,131 @@ import 'package:baka/widgets/player/settings_panel.dart';
 import 'package:flutter/material.dart';
 
 String _time(int ms) => Duration(milliseconds: ms).toTimeString();
+
+class _SkipBindingDialog extends StatefulWidget {
+  const _SkipBindingDialog(this.original);
+  final SkipContext original;
+
+  @override
+  State<_SkipBindingDialog> createState() => _SkipBindingDialogState();
+}
+
+class _SkipBindingDialogState extends State<_SkipBindingDialog> {
+  late int? _subject = widget.original.subjectId;
+  late final _episode = TextEditingController(
+    text: widget.original.episodeId?.toString(),
+  );
+  List<Map<String, dynamic>> _episodes = const [];
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _episode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _request({required bool bind}) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final subject = _subject;
+      if (subject == null || subject <= 0) {
+        throw const FormatException('请输入条目 ID');
+      }
+      if (bind) {
+        final episode = int.tryParse(_episode.text);
+        if (episode == null || episode <= 0) {
+          throw const FormatException('请输入剧集 ID');
+        }
+        if (!_episodes.any((item) => item['id'] == episode)) {
+          final info = await getBgmEpisode(episode);
+          if (info['subject_id'] != subject) {
+            throw const FormatException('该剧集不属于所选番剧');
+          }
+        }
+        if (mounted && ModalRoute.isCurrentOf(context) == true) {
+          Navigator.pop(context, widget.original.bind(subject, episode));
+        }
+      } else {
+        _episodes = await getBgmEpisodes(subject);
+      }
+    } catch (error) {
+      _error = '$error';
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('绑定 Bangumi 剧集'),
+    content: SizedBox(
+      width: 380,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              initialValue: widget.original.subjectId?.toString(),
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: '番剧条目 ID（/subject/ 后的数字）',
+              ),
+              onChanged: (text) => setState(() {
+                _subject = int.tryParse(text);
+                _episodes = const [];
+              }),
+            ),
+            TextButton(
+              onPressed: _busy ? null : () => _request(bind: false),
+              child: const Text('加载正篇剧集'),
+            ),
+            if (_episodes.isNotEmpty)
+              DropdownButton<int>(
+                isExpanded: true,
+                hint: const Text('选择剧集'),
+                items: [
+                  for (final item in _episodes)
+                    DropdownMenuItem(
+                      value: item['id'] as int,
+                      child: Text(
+                        '${item['sort']} · ${(item['name_cn'] as String).isEmpty ? item['name'] : item['name_cn']}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: _busy ? null : (id) => _episode.text = '$id',
+              ),
+            TextField(
+              controller: _episode,
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: '剧集 ID（/ep/ 后的数字，支持 SP）',
+              ),
+            ),
+            if (_error != null) Text(_error!),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: _busy ? null : () => _request(bind: true),
+        child: const Text('绑定'),
+      ),
+    ],
+  );
+}
 
 class _SkipDivider extends StatelessWidget {
   const _SkipDivider({this.height = 16});
@@ -75,149 +199,23 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
     }
   }
 
-  Future<void> _bind() async {
-    final original = ctrl.skipContext;
-    if (original == null) return;
-    final subject = TextEditingController(
-      text: original.subjectId?.toString() ?? '',
+  Future<void> _bind(SkipContext original) async {
+    final controller = ctrl;
+    final bound = await showDialog<SkipContext>(
+      context: context,
+      builder: (_) => _SkipBindingDialog(original),
     );
-    final episode = TextEditingController(
-      text: original.episodeId?.toString() ?? '',
-    );
-    List<DropdownMenuItem<int>> choices = const [];
-    String? error;
-    bool busy = false;
-    try {
-      final route = DialogRoute<(int, int)>(
-        context: context,
-        builder: (dialogContext) => StatefulBuilder(
-          builder: (context, update) => AlertDialog(
-            title: const Text('绑定 Bangumi 剧集'),
-            content: SizedBox(
-              width: 380,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: subject,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: '番剧条目 ID（/subject/ 后的数字）',
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () async {
-                              update(() {
-                                busy = true;
-                                error = null;
-                              });
-                              try {
-                                final id = int.tryParse(subject.text) ?? 0;
-                                if (id <= 0) {
-                                  throw const FormatException('请输入条目 ID');
-                                }
-                                choices = [
-                                  for (final item in await getBgmEpisodes(id))
-                                    DropdownMenuItem(
-                                      value: item['id'] as int,
-                                      child: Text(
-                                        '${item['sort']} · ${(item['name_cn'] as String).isEmpty ? item['name'] : item['name_cn']}',
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                ];
-                              } catch (e) {
-                                error = '$e';
-                              }
-                              if (context.mounted) update(() => busy = false);
-                            },
-                      child: const Text('加载正篇剧集'),
-                    ),
-                    if (choices.isNotEmpty)
-                      DropdownButtonFormField<int>(
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: '选择剧集'),
-                        items: choices,
-                        onChanged: (id) {
-                          episode.text = '$id';
-                        },
-                      ),
-                    TextField(
-                      controller: episode,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: '剧集 ID（/ep/ 后的数字，支持 SP）',
-                      ),
-                    ),
-                    if (error != null) Text(error!),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: busy
-                    ? null
-                    : () async {
-                        update(() {
-                          busy = true;
-                          error = null;
-                        });
-                        try {
-                          final s = int.tryParse(subject.text) ?? 0,
-                              e = int.tryParse(episode.text) ?? 0;
-                          if (s <= 0 || e <= 0) {
-                            throw const FormatException('请输入有效 ID');
-                          }
-                          final info = await getBgmEpisode(e);
-                          if (info['subject_id'] != s) {
-                            throw const FormatException('该剧集不属于所选番剧');
-                          }
-                          if (context.mounted) Navigator.pop(context, (s, e));
-                        } catch (e) {
-                          if (context.mounted) {
-                            update(() {
-                              error = '$e';
-                              busy = false;
-                            });
-                          }
-                        }
-                      },
-                child: const Text('绑定'),
-              ),
-            ],
-          ),
-        ),
-      );
-      final binding = await Navigator.of(
-        context,
-        rootNavigator: true,
-      ).push(route);
-      await route.completed;
-      if (mounted && binding != null && identical(original, ctrl.skipContext)) {
-        final bound = original.bind(binding.$1, binding.$2);
-        await ctrl.skipService.bind(bound);
-        if (identical(original, ctrl.skipContext)) {
-          ctrl.setSkipContext(bound);
-        }
+    if (bound == null || !identical(original, controller.skipContext)) return;
+    await _run(() async {
+      await controller.skipService.bind(bound);
+      if (identical(original, controller.skipContext)) {
+        controller.setSkipContext(bound);
       }
-    } finally {
-      subject.dispose();
-      episode.dispose();
-    }
+    });
   }
 
   Widget _segment(SkipContext current, SkipData data, String type) {
-    final segment = data.editableSegments
-        .where((s) => s.type == type)
-        .firstOrNull;
+    final segment = data.editableFor(type);
     final disabled = type == 'op' ? data.disabled.op : data.disabled.ed;
     final color = SkipSegmentColors.forType(type);
     final label = type == 'op' ? '片头' : '片尾';
@@ -278,16 +276,13 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
                           value: !disabled,
                           onChanged: _busy
                               ? null
-                              : (enabled) => _run(() async {
-                                  await ctrl.skipService.disable(
+                              : (enabled) => _run(
+                                  () => ctrl.skipService.disable(
                                     current,
                                     type,
                                     !enabled,
-                                  );
-                                  if (identical(current, ctrl.skipContext)) {
-                                    await ctrl.refreshSkipSegments(force: true);
-                                  }
-                                }),
+                                  ),
+                                ),
                         ),
                       ),
                     ],
@@ -391,9 +386,7 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
       actions: [
         IconButton.filledTonal(
           tooltip: '刷新区间',
-          onPressed: _busy
-              ? null
-              : () => _run(() => ctrl.refreshSkipSegments(force: true)),
+          onPressed: _busy ? null : () => _run(ctrl.refreshSkipSegments),
           icon: const Icon(Icons.refresh_rounded),
         ),
       ],
@@ -410,11 +403,13 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
                   title: '自动跳过',
                   subtitle: '使用本机或已确认区间\n第 1 集保留片头片尾',
                   value: preferences.enableSkipOpEd,
-                  onChanged: (value) => _run(
-                    () => ctrl.updatePreferences(
-                      preferences.copyWith(enableSkipOpEd: value),
-                    ),
-                  ),
+                  onChanged: _busy
+                      ? null
+                      : (value) => _run(
+                          () => ctrl.updatePreferences(
+                            preferences.copyWith(enableSkipOpEd: value),
+                          ),
+                        ),
                 ),
               ],
             ),
@@ -440,7 +435,7 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
                       const Icon(Icons.chevron_right_rounded, size: 18),
                     ],
                   ),
-                  onTap: _busy ? null : () => _run(_bind),
+                  onTap: _busy ? null : () => _bind(current),
                 ),
               ],
             ),
@@ -473,16 +468,13 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
               style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
             ),
           ],
-          if (data.editableSegments.isEmpty ||
-              data.message.contains('失败') ||
-              data.message.contains('暂不可用'))
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                data.message,
-                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
-              ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              data.message,
+              style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
             ),
+          ),
           const _SkipDivider(height: 24),
           Text(
             '未设置区间时，可在视频中直接选择。\n片尾结束位置请保留彩蛋与预告。',
@@ -503,49 +495,38 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
     required bool share,
     bool allEpisodes = false,
   }) => _run(() async {
-    if (!identical(current, ctrl.skipContext) ||
-        !segment.canPreview(ctrl.timeline.value.duration.inMilliseconds)) {
+    final controller = ctrl;
+    final duration = controller.timeline.value.duration.inMilliseconds;
+    if (!identical(current, controller.skipContext) ||
+        !segment.canPreview(duration)) {
       throw const FormatException('视频已切换，请重新选择区间');
     }
-    final local = SkipSegment(
-      id: 'local:${segment.type}',
+    final local = SkipSegment.local(
       type: segment.type,
       startMs: segment.startMs,
       endMs: segment.endMs,
-      durationMs: ctrl.timeline.value.duration.inMilliseconds,
-      origin: 'local',
-      automatic: true,
-      status: 'personal',
+      durationMs: duration,
+      allEpisodes: allEpisodes,
     );
-    await ctrl.skipService.saveLocal(current, local, allEpisodes: allEpisodes);
-    if (!identical(current, ctrl.skipContext)) return;
-    try {
-      if (share) {
-        if (!apiTransport.session.isLoggedIn) {
-          throw const FormatException('已保存到本机；登录后可共享');
-        }
-        try {
-          await ctrl.skipService.submit(
-            current,
-            local,
-            allEpisodes: allEpisodes,
-          );
-        } catch (error) {
-          throw FormatException('已保存到本机；共享失败：$error');
-        }
+    await controller.skipService.saveLocal(current, [local]);
+    if (!identical(current, controller.skipContext)) return;
+    if (share) {
+      if (!apiTransport.session.isLoggedIn) {
+        throw const FormatException('已保存到本机；登录后可共享');
       }
-      showSnackBar(
-        share
-            ? '${allEpisodes ? '全集区间' : '本集区间'}已保存并共享，其他用户确认后生效'
-            : allEpisodes
-            ? '已应用到同片源线路的全集'
-            : '已保存到本机',
-      );
-    } finally {
-      if (identical(current, ctrl.skipContext)) {
-        unawaited(ctrl.refreshSkipSegments(force: true));
+      try {
+        await controller.skipService.submit(current, local);
+      } catch (error) {
+        throw FormatException('已保存到本机；共享失败：$error');
       }
     }
+    showSnackBar(
+      share
+          ? '${allEpisodes ? '全集区间' : '本集区间'}已保存并共享，其他用户确认后生效'
+          : allEpisodes
+          ? '已应用到同片源线路的全集'
+          : '已保存到本机',
+    );
   });
 
   Future<void> _feedback(
@@ -556,10 +537,11 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
     if (!apiTransport.session.isLoggedIn) {
       throw const FormatException('请先登录再反馈');
     }
-    if (!identical(current, ctrl.skipContext)) return;
-    await ctrl.skipService.feedback(current, segment, accurate);
-    if (identical(current, ctrl.skipContext)) {
-      await ctrl.refreshSkipSegments(force: true);
+    final controller = ctrl;
+    if (!identical(current, controller.skipContext)) return;
+    await controller.skipService.feedback(current, segment, accurate);
+    if (identical(current, controller.skipContext)) {
+      await controller.refreshSkipSegments();
     }
     showSnackBar('已提交反馈');
   });
@@ -578,9 +560,7 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
   Widget _buildDetails(BuildContext context, SkipData data, String type) {
     final current = data.context;
     final label = type == 'op' ? '片头' : '片尾';
-    final segment = data.editableSegments
-        .where((s) => s.type == type)
-        .firstOrNull;
+    final segment = data.editableFor(type);
     if (current == null ||
         current.localKey != widget.sourceKey ||
         segment == null) {
@@ -676,70 +656,49 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
                 PanelSettingsGroup(
                   borderRadius: 16,
                   children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        Widget preview(bool end) => TextButton.icon(
-                          key: ValueKey(
-                            end ? 'preview-skip-end' : 'preview-skip-start',
-                          ),
-                          style: TextButton.styleFrom(
-                            foregroundColor: colors.onSurface,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 8,
+                    OverflowBar(
+                      alignment: MainAxisAlignment.spaceBetween,
+                      overflowAlignment: OverflowBarAlignment.start,
+                      children: [
+                        for (final end in const [false, true])
+                          TextButton.icon(
+                            key: ValueKey(
+                              end ? 'preview-skip-end' : 'preview-skip-start',
                             ),
-                            alignment: Alignment.centerLeft,
-                            minimumSize: const Size(0, 56),
-                          ),
-                          onPressed: canPreview
-                              ? () => _preview(current, segment, end)
-                              : null,
-                          icon: const Icon(Icons.play_arrow_outlined, size: 24),
-                          label: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(end ? '试看终点' : '试看起点'),
-                              const SizedBox(height: 3),
-                              Text(
-                                end
-                                    ? '从终点前 3 秒播放'
-                                    : '从 ${_time(segment.startMs)} 开始播放',
-                                style: TextStyle(
-                                  color: colors.onSurfaceVariant,
-                                  fontSize: 11,
-                                ),
+                            style: TextButton.styleFrom(
+                              foregroundColor: colors.onSurface,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 8,
                               ),
-                            ],
-                          ),
-                        );
-                        if (constraints.maxWidth < 280 ||
-                            MediaQuery.textScalerOf(context).scale(1) > 1.3) {
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              preview(false),
-                              const _SkipDivider(),
-                              preview(true),
-                            ],
-                          );
-                        }
-                        return Row(
-                          children: [
-                            Expanded(child: preview(false)),
-                            SizedBox(
-                              height: 48,
-                              child: VerticalDivider(
-                                width: 16,
-                                thickness: 1,
-                                color: colors.outlineVariant.withValues(
-                                  alpha: 0.75,
-                                ),
-                              ),
+                              alignment: Alignment.centerLeft,
+                              minimumSize: const Size(0, 56),
                             ),
-                            Expanded(child: preview(true)),
-                          ],
-                        );
-                      },
+                            onPressed: canPreview
+                                ? () => _preview(current, segment, end)
+                                : null,
+                            icon: const Icon(
+                              Icons.play_arrow_outlined,
+                              size: 24,
+                            ),
+                            label: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(end ? '试看终点' : '试看起点'),
+                                const SizedBox(height: 3),
+                                Text(
+                                  end
+                                      ? '从终点前 3 秒播放'
+                                      : '从 ${_time(segment.startMs)} 开始播放',
+                                  style: TextStyle(
+                                    color: colors.onSurfaceVariant,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
                     const _SkipDivider(),
                     ListTile(
@@ -754,7 +713,7 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
                       ),
                       onTap: canPreview && !current.isFirstEpisode
                           ? () {
-                              ctrl.previewSkipSegment(segment);
+                              ctrl.skipSegment(segment);
                               closePlayerSettingsPanel(context);
                             }
                           : null,
@@ -805,32 +764,24 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
                       ),
                       const _SkipDivider(height: 12),
                       const Text('这个区间准确吗？', style: TextStyle(fontSize: 13)),
-                      Row(
+                      OverflowBar(
+                        alignment: MainAxisAlignment.spaceBetween,
+                        spacing: 12,
                         children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
+                          for (final accurate in const [true, false])
+                            OutlinedButton.icon(
                               style: outlinedStyle,
                               onPressed: _busy
                                   ? null
-                                  : () => _feedback(current, segment, true),
-                              icon: const Icon(
-                                Icons.thumb_up_outlined,
+                                  : () => _feedback(current, segment, accurate),
+                              icon: Icon(
+                                accurate
+                                    ? Icons.thumb_up_outlined
+                                    : Icons.flag_outlined,
                                 size: 18,
                               ),
-                              label: const Text('准确'),
+                              label: Text(accurate ? '准确' : '有误'),
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              style: outlinedStyle,
-                              onPressed: _busy
-                                  ? null
-                                  : () => _feedback(current, segment, false),
-                              icon: const Icon(Icons.flag_outlined, size: 18),
-                              label: const Text('有误'),
-                            ),
-                          ),
                         ],
                       ),
                     ],
@@ -858,9 +809,12 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
                         ? null
                         : (value) => setState(() => _allEpisodes = value),
                   ),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final local = OutlinedButton.icon(
+                OverflowBar(
+                  alignment: MainAxisAlignment.spaceBetween,
+                  spacing: 12,
+                  overflowSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
                       style: outlinedStyle,
                       onPressed: _busy
                           ? null
@@ -872,8 +826,8 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
                             ),
                       icon: const Icon(Icons.save_alt_rounded, size: 18),
                       label: const Text('保存到本机'),
-                    );
-                    final share = FilledButton.icon(
+                    ),
+                    FilledButton.icon(
                       style: FilledButton.styleFrom(
                         backgroundColor: colors.primary,
                         foregroundColor: colors.onPrimary,
@@ -890,22 +844,8 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
                             ),
                       icon: const Icon(Icons.ios_share_rounded, size: 18),
                       label: const Text('保存并共享'),
-                    );
-                    if (constraints.maxWidth < 280 ||
-                        MediaQuery.textScalerOf(context).scale(1) > 1.3) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [local, const SizedBox(height: 8), share],
-                      );
-                    }
-                    return Row(
-                      children: [
-                        Expanded(child: local),
-                        const SizedBox(width: 12),
-                        Expanded(child: share),
-                      ],
-                    );
-                  },
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 4),
                 Text(

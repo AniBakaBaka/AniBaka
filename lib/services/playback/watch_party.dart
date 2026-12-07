@@ -1,13 +1,14 @@
-import 'package:baka/core/account_session.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 
 import 'package:baka/api/anibaka_api.dart';
+import 'package:baka/core/account_session.dart';
+import 'package:baka/core/app_logger.dart';
 import 'package:baka/models/watch_party.dart';
 import 'package:baka/services/playback/playback_content.dart';
-import 'package:baka/core/app_logger.dart';
 import 'package:baka/widgets/baka_player/controller.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 
@@ -65,20 +66,25 @@ class WatchPartyService {
   PlaybackController? _controller;
   PlaybackContent? _content;
   Future<void> Function(int episodeIndex)? _onEpisodeRequested;
-  (int, WatchPartySnapshot, bool)? _pendingRemote;
-  int _playerGeneration = 0;
-  String _inviteCode = '';
+  (WatchPartyMedia, WatchPartyPlayback)? _pendingRemote;
+  Object? _activeApply;
   String _nickname = '';
-  bool _intentionalDisconnect = false;
-  bool _applyingRemote = false;
   bool? _lastPlaying;
   int _reconnectAttempt = 0;
   int _connectionGeneration = 0;
   Completer<void>? _initialSnapshot;
+  bool _resyncPending = false;
 
   WatchPartyMedia? get currentMedia {
     final content = _content;
-    return content == null ? null : _currentMedia(content);
+    if (content == null) return null;
+    return WatchPartyMedia(
+      bgmSubjectId: content.bgmInfo.subjectId,
+      episodeIndex: content.currPlayIndex,
+      title: content.title,
+      episodeTitle: content.currentEpisodeTitle,
+      duration: _controller!.timeline.value.duration.inMilliseconds / 1000,
+    );
   }
 
   String? get currentCoverImageUrl => _content?.coverImageUrl;
@@ -90,128 +96,110 @@ class WatchPartyService {
         content.bgmInfo.subjectId == media.bgmSubjectId;
   }
 
-  Future<void> createRoom() async {
-    final content = _content;
-    if (content == null) throw StateError('请先打开要观看的视频');
-    if (session.token.isEmpty) throw StateError('创建房间需要先登录 AniBaka');
-    final generation = _beginConnection();
-    try {
-      final invite = await _createRoomRequest(_currentMedia(content));
-      if (!_isCurrentConnection(generation)) return;
-      _inviteCode = invite.inviteCode;
-      _nickname = currentNickname();
-      state.value = state.value.copyWith(invite: invite);
-      await _connect(invite.webSocketUrl, generation);
-    } catch (error) {
-      if (!_isCurrentConnection(generation)) return;
-      if (state.value.status != WatchPartyConnectionStatus.failed) {
-        _setFailure(_connectionError(error, '创建一起看房间失败'));
-      }
-      rethrow;
-    }
-  }
+  Future<void> createRoom() => _enter();
 
-  Future<void> joinInvite(String code, {String? nickname}) async {
-    final normalized = code.trim();
-    if (normalized.isEmpty) throw StateError('请输入邀请码');
-    final generation = _beginConnection();
-    _inviteCode = normalized;
-    _nickname = (nickname ?? currentNickname()).trim();
-    if (_nickname.isEmpty) _nickname = 'AniBaka';
-    try {
-      // Fetch public room metadata before issuing the one-time join ticket. A
-      // failed metadata request must not leave an unused ticket behind.
-      final invite = await _getInviteRequest(normalized);
-      if (!_isCurrentConnection(generation)) return;
-      final webSocketUrl = await _joinRoomRequest(normalized, _nickname);
-      if (!_isCurrentConnection(generation)) return;
-      state.value = state.value.copyWith(invite: invite);
-      await _connect(webSocketUrl, generation);
-    } catch (error) {
-      if (!_isCurrentConnection(generation)) return;
-      if (state.value.status != WatchPartyConnectionStatus.failed) {
-        _setFailure(_connectionError(error, '加入一起看房间失败'));
-      }
-      rethrow;
-    }
-  }
+  Future<void> joinInvite(String code, {String? nickname}) =>
+      _enter(code: code.trim(), nickname: nickname);
 
-  int _beginConnection() {
+  Future<void> _enter({String? code, String? nickname}) async {
     if (_disposed) throw StateError('WatchPartyService is disposed');
+    if (code != null && code.isEmpty) throw StateError('请输入邀请码');
+    final media = code == null ? currentMedia : null;
+    if (code == null) {
+      if (media == null) throw StateError('请先打开要观看的视频');
+      if (session.token.isEmpty) throw StateError('创建房间需要先登录 AniBaka');
+    }
     final generation = ++_connectionGeneration;
-    _intentionalDisconnect = false;
+    _reconnectAttempt = 0;
     _reconnectTimer?.cancel();
     unawaited(_disconnect());
+    if (state.value.snapshot != null) {
+      unawaited(
+        _controller?.configureWatchParty(connected: false, canControl: true),
+      );
+    }
     state.value = const WatchPartyViewState(
       status: WatchPartyConnectionStatus.connecting,
     );
-    return generation;
+    _nickname = nickname?.trim() ?? '';
+    if (_nickname.isEmpty) _nickname = currentNickname();
+    try {
+      final invite = code == null
+          ? await _createRoomRequest(media!)
+          : await _getInviteRequest(code);
+      if (generation != _connectionGeneration) return;
+      final url = code == null
+          ? invite.webSocketUrl
+          : await _joinRoomRequest(code, _nickname);
+      if (generation != _connectionGeneration) return;
+      state.value = state.value.copyWith(invite: invite);
+      await _connect(url, generation);
+    } catch (error) {
+      if (generation != _connectionGeneration) return;
+      state.value = WatchPartyViewState(
+        status: WatchPartyConnectionStatus.failed,
+        error: error is StateError ? error.message : error.toString(),
+      );
+      rethrow;
+    }
   }
 
-  bool _isCurrentConnection(int generation, [IOWebSocketChannel? channel]) =>
-      !_disposed &&
-      generation == _connectionGeneration &&
-      (channel == null || identical(channel, _channel));
-
   Future<void> _connect(String webSocketUrl, int generation) async {
-    if (!_isCurrentConnection(generation)) return;
-    _intentionalDisconnect = false;
-    await _disconnect();
-    if (!_isCurrentConnection(generation)) return;
-    final channel = IOWebSocketChannel.connect(
+    final channel = _channel = IOWebSocketChannel.connect(
       Uri.parse(webSocketUrl),
       connectTimeout: const Duration(seconds: 10),
       pingInterval: const Duration(seconds: 20),
     );
-    _channel = channel;
-    final initialSnapshot = Completer<void>();
-    _initialSnapshot = initialSnapshot;
     try {
-      await channel.ready;
-    } catch (error) {
-      if (_isCurrentConnection(generation, channel)) {
-        _setFailure('无法连接一起看房间');
-        await _disconnect();
-      } else {
-        await channel.sink.close(ws_status.normalClosure);
+      try {
+        await channel.ready;
+      } catch (_) {
+        throw StateError('无法连接一起看房间');
       }
-      rethrow;
-    }
-    if (!_isCurrentConnection(generation, channel)) {
-      await channel.sink.close(ws_status.normalClosure);
-      return;
-    }
-    _channelSubscription = channel.stream.listen(
-      (raw) => _onMessage(generation, channel, raw),
-      onError: (Object error, StackTrace stackTrace) {
-        Log.w('WatchParty', 'Watch-party socket error', error, stackTrace);
-        _onDisconnected(generation, channel);
-      },
-      onDone: () => _onDisconnected(generation, channel),
-      cancelOnError: true,
-    );
-    state.value = state.value.copyWith(
-      status: WatchPartyConnectionStatus.connected,
-      error: '',
-    );
-    _send('ping', const {});
-    _heartbeat?.cancel();
-    _heartbeat = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) => _send('ping', const {}),
-    );
-    try {
-      await initialSnapshot.future.timeout(
+      if (_channel != channel) return;
+      final first = _initialSnapshot = Completer<void>();
+      void disconnected() {
+        if (_channel != channel) return;
+        if (!first.isCompleted) {
+          final reason = channel.closeReason;
+          first.completeError(
+            StateError(
+              reason == null || reason.isEmpty ? '收到房间状态前连接已断开' : reason,
+            ),
+          );
+        } else {
+          unawaited(_disconnect());
+          _scheduleReconnect(generation);
+        }
+      }
+
+      _channelSubscription = channel.stream.listen(
+        (raw) {
+          if (_channel == channel) _onMessage(raw);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          Log.w('WatchParty', 'Watch-party socket error', error, stackTrace);
+          disconnected();
+        },
+        onDone: disconnected,
+        cancelOnError: true,
+      );
+      await first.future.timeout(
         const Duration(seconds: 5),
         onTimeout: () => throw StateError('连接成功，但未收到房间状态'),
       );
+      if (_channel != channel) return;
+      _reconnectAttempt = 0;
+      _send('ready.set', const {'ready': true});
+      // The gateway requires a data frame within its 45-second read deadline.
+      _heartbeat = Timer.periodic(
+        const Duration(seconds: 15),
+        (_) => _send('ping', const {}),
+      );
     } catch (_) {
-      if (_isCurrentConnection(generation, channel)) await _disconnect();
+      if (_channel == channel) await _disconnect();
       rethrow;
     }
-    if (!_isCurrentConnection(generation, channel)) return;
-    _reconnectAttempt = 0;
-    _send('ready.set', const {'ready': true});
   }
 
   void attachPlayer(
@@ -225,24 +213,24 @@ class WatchPartyService {
     _onEpisodeRequested = onEpisodeRequested;
     _lastPlaying = controller.core.value.playing;
     controller.core.addListener(_onCoreChanged);
-    _seekSubscription = controller.seekEvents.listen(_onLocalSeek);
-    if (state.value.connected) {
+    _seekSubscription = controller.seekEvents.listen(_sendPlayback);
+    final snapshot = state.value.snapshot;
+    if (snapshot != null) {
       unawaited(
         controller.configureWatchParty(
           connected: true,
-          canControl: state.value.snapshot?.canControl ?? false,
+          canControl: state.value.connected && snapshot.canControl,
         ),
       );
-      final snapshot = state.value.snapshot;
-      if (snapshot != null) {
-        _queueRemoteApply(_connectionGeneration, snapshot, null);
+      if (state.value.connected) {
+        _queueRemoteApply(snapshot.media, snapshot.playback);
       }
     }
   }
 
   void detachPlayer([PlaybackController? owner]) {
     if (owner != null && !identical(_controller, owner)) return;
-    _playerGeneration++;
+    _activeApply = null;
     _pendingRemote = null;
     final controller = _controller;
     if (controller != null) {
@@ -260,14 +248,13 @@ class WatchPartyService {
   }
 
   void publishCurrentMedia() {
-    final content = _content;
     if (!state.value.connected ||
-        _applyingRemote ||
-        content == null ||
+        _activeApply != null ||
         !(state.value.snapshot?.canControl ?? false)) {
       return;
     }
-    _send('media.update', _currentMedia(content).toJson());
+    final media = currentMedia;
+    if (media != null) _send('media.update', media.toJson());
   }
 
   void sendChat(String message) {
@@ -277,15 +264,12 @@ class WatchPartyService {
   }
 
   void setController(String memberId, bool controller) {
-    if (!(state.value.snapshot?.isOwner ?? false)) return;
+    if (!state.value.connected || !state.value.snapshot!.isOwner) return;
     _send('controller.set', {'memberId': memberId, 'controller': controller});
   }
 
   Future<void> leave({bool roomClosed = false}) async {
-    final generation = roomClosed
-        ? _connectionGeneration
-        : ++_connectionGeneration;
-    _intentionalDisconnect = true;
+    if (!roomClosed) ++_connectionGeneration;
     _reconnectTimer?.cancel();
     const closed = WatchPartyViewState(
       status: WatchPartyConnectionStatus.failed,
@@ -297,9 +281,8 @@ class WatchPartyService {
     }
     final disconnect = _disconnect();
     state.value = roomClosed ? closed : const WatchPartyViewState();
-    await disconnect;
-    if (!_isCurrentConnection(generation)) return;
     await _controller?.configureWatchParty(connected: false, canControl: true);
+    await disconnect;
   }
 
   Future<void> _disconnect() async {
@@ -307,7 +290,9 @@ class WatchPartyService {
     _heartbeat = null;
     final initial = _initialSnapshot;
     _initialSnapshot = null;
+    _resyncPending = false;
     if (initial != null && !initial.isCompleted) initial.complete();
+    _activeApply = null;
     _pendingRemote = null;
     final subscription = _channelSubscription;
     final channel = _channel;
@@ -322,58 +307,82 @@ class WatchPartyService {
     final roomId = state.value.snapshot?.roomId ?? state.value.invite?.roomId;
     if (roomId == null || roomId.isEmpty) return;
     await AniBakaApi.closeWatchRoom(roomId);
-    if (!_isCurrentConnection(generation)) return;
+    if (generation != _connectionGeneration) return;
     await leave();
   }
 
-  void _onMessage(int generation, IOWebSocketChannel channel, dynamic raw) {
-    if (!_isCurrentConnection(generation, channel)) return;
-    if (raw is! String) return;
+  void _onMessage(dynamic raw) {
+    final initial = _initialSnapshot!;
     try {
-      final envelope = jsonDecode(raw) as Map<String, dynamic>;
-      final type = envelope['type']?.toString() ?? '';
-      if (type == 'error') {
-        final payload = envelope['payload'];
-        final message = payload is Map ? payload['message']?.toString() : null;
-        if (message != null && message.isNotEmpty) {
-          state.value = state.value.copyWith(error: message);
+      final envelope = jsonDecode(raw as String) as Map<String, dynamic>;
+      final type = envelope['type'] as String;
+      switch (type) {
+        case 'error':
+          final message = envelope['payload']['message'] as String;
+          if (initial.isCompleted) {
+            state.value = state.value.copyWith(error: message);
+          } else {
+            initial.completeError(StateError(message));
+          }
+          return;
+        case 'room.closed':
+          unawaited(leave(roomClosed: true));
+          return;
+        case 'room.snapshot' ||
+            'playback.updated' ||
+            'media.updated' ||
+            'member.updated' ||
+            'chat.message':
+          break;
+        default:
+          return;
+      }
+      final previous = initial.isCompleted ? state.value.snapshot : null;
+      final revision = envelope['revision'] as int;
+      final payload = envelope['payload'] as Map<String, dynamic>;
+      if (type == 'room.snapshot') _resyncPending = false;
+      if (previous != null && revision <= previous.revision) {
+        // A heartbeat samples playback again without changing membership or chat.
+        if (revision == previous.revision &&
+            type == 'room.snapshot' &&
+            _controller != null &&
+            _activeApply == null) {
+          _queueRemoteApply(
+            previous.media,
+            WatchPartyPlayback.fromJson(
+              payload['playback'] as Map<String, dynamic>,
+            ),
+          );
         }
         return;
       }
-      if (type == 'room.closed') {
-        unawaited(leave(roomClosed: true));
-        return;
-      }
+      final consecutive = previous != null && revision == previous.revision + 1;
       if (type == 'chat.message') {
-        final current = state.value.snapshot;
-        final payload = envelope['payload'];
-        if (current != null && payload is Map) {
-          final message = WatchPartyChatMessage.fromJson(
-            payload as Map<String, dynamic>,
-          );
+        if (consecutive) {
           state.value = state.value.copyWith(
-            snapshot: current.appendChat(
-              message,
-              (envelope['revision'] as num?)?.toInt(),
+            snapshot: previous.appendChat(
+              WatchPartyChatMessage.fromJson(payload),
+              revision,
             ),
             error: '',
           );
+        } else if (!_resyncPending) {
+          _resyncPending = true;
+          _send('ping', const {});
         }
         return;
       }
-      if (type == 'pong') return;
-      if (envelope['payload'] is! Map) return;
       final snapshot = WatchPartySnapshot.fromJson(
-        envelope['payload'] as Map<String, dynamic>,
+        payload,
+        previous: previous,
+        event: type,
       );
-      final previous = _initialSnapshot?.isCompleted == false
-          ? null
-          : state.value.snapshot;
-      state.value = state.value.copyWith(snapshot: snapshot, error: '');
-      final initialSnapshot = _initialSnapshot;
-      if (initialSnapshot != null && !initialSnapshot.isCompleted) {
-        initialSnapshot.complete();
-      }
+      state.value = state.value.copyWith(
+        status: WatchPartyConnectionStatus.connected,
+        snapshot: snapshot,
+        error: '',
+      );
+      if (!initial.isCompleted) initial.complete();
       if (previous == null || previous.canControl != snapshot.canControl) {
         unawaited(
           _controller?.configureWatchParty(
@@ -382,85 +391,73 @@ class WatchPartyService {
           ),
         );
       }
-      _queueRemoteApply(generation, snapshot, previous);
+      if (previous == null ||
+          type != 'playback.updated' ||
+          snapshot.playback.setBy != snapshot.self?.name) {
+        _queueRemoteApply(snapshot.media, snapshot.playback);
+      }
     } catch (error, stackTrace) {
       Log.w('WatchParty', 'Invalid watch-party message', error, stackTrace);
-      final initialSnapshot = _initialSnapshot;
-      if (initialSnapshot != null && !initialSnapshot.isCompleted) {
-        initialSnapshot.completeError(StateError('无法解析一起看房间状态'), stackTrace);
+      if (!initial.isCompleted) {
+        initial.completeError(StateError('无法解析一起看房间状态'), stackTrace);
       }
     }
   }
 
   void _queueRemoteApply(
-    int generation,
-    WatchPartySnapshot snapshot,
-    WatchPartySnapshot? previous,
+    WatchPartyMedia media,
+    WatchPartyPlayback playback,
   ) async {
-    // 房间快照是完整状态；播放器忙时只保留最新一份，避免重放过时的跳转。
-    _pendingRemote = (generation, snapshot, previous == null);
-    if (_applyingRemote) return;
-    _applyingRemote = true;
-    try {
-      while (_pendingRemote != null) {
-        final pending = _pendingRemote!;
-        _pendingRemote = null;
-        try {
-          await _applySnapshot(pending.$1, pending.$2, pending.$3);
-        } catch (error, stackTrace) {
-          Log.w(
-            'WatchParty',
-            'Unable to apply watch-party snapshot',
-            error,
-            stackTrace,
-          );
-        }
+    if (_controller == null) return;
+    _pendingRemote = (media, playback);
+    if (_activeApply != null) return;
+    final active = _activeApply = Object();
+    while (_activeApply == active && _pendingRemote != null) {
+      final pending = _pendingRemote!;
+      _pendingRemote = null;
+      try {
+        await _applySnapshot(pending.$1, pending.$2, active);
+      } catch (error, stackTrace) {
+        Log.w(
+          'WatchParty',
+          'Unable to apply watch-party snapshot',
+          error,
+          stackTrace,
+        );
       }
-    } finally {
-      _applyingRemote = false;
+    }
+    if (_activeApply == active) {
+      _activeApply = null;
       _lastPlaying = _controller?.core.value.playing;
     }
   }
 
   Future<void> _applySnapshot(
-    int generation,
-    WatchPartySnapshot snapshot,
-    bool initial,
+    WatchPartyMedia media,
+    WatchPartyPlayback playback,
+    Object active,
   ) async {
-    if (!_isCurrentConnection(generation) || !state.value.connected) return;
     final controller = _controller;
     final content = _content;
     if (controller == null || content == null) return;
-    final playerGeneration = _playerGeneration;
-    final channel = _channel;
-    bool isCurrent() =>
-        _isCurrentConnection(generation, channel) &&
-        state.value.connected &&
-        playerGeneration == _playerGeneration;
-    final remoteMedia = snapshot.media;
     final localSubject = content.bgmInfo.subjectId;
-    if (remoteMedia.bgmSubjectId != null &&
-        remoteMedia.bgmSubjectId == localSubject &&
-        remoteMedia.episodeIndex != content.currPlayIndex &&
-        remoteMedia.episodeIndex >= 0 &&
-        remoteMedia.episodeIndex < content.videoList.length) {
-      await _onEpisodeRequested?.call(remoteMedia.episodeIndex);
-      if (!isCurrent()) return;
+    if (localSubject != null && media.bgmSubjectId != null) {
+      if (localSubject != media.bgmSubjectId) return;
+      final episode = media.episodeIndex;
+      if (episode != content.currPlayIndex) {
+        if (episode < 0 || episode >= content.videoList.length) return;
+        await _onEpisodeRequested!.call(episode);
+        if (_activeApply != active ||
+            _pendingRemote != null ||
+            content.currPlayIndex != episode) {
+          return;
+        }
+      }
     }
-    final selfName = snapshot.self?.name;
-    if (selfName != null && snapshot.playback.setBy == selfName && !initial) {
-      return;
-    }
-    final playback = snapshot.playback;
-    var targetSeconds = playback.position;
-    if (!playback.paused && snapshot.serverTime > 0) {
-      targetSeconds +=
-          (DateTime.now().millisecondsSinceEpoch - snapshot.serverTime).clamp(
-            0,
-            5000,
-          ) /
-          1000;
-    }
+    final position = playback.currentPosition;
+    final targetSeconds = media.duration > 0
+        ? min(position, media.duration)
+        : position;
     final currentSeconds =
         controller.timeline.value.position.inMilliseconds / 1000;
     final delta = targetSeconds - currentSeconds;
@@ -472,13 +469,13 @@ class WatchPartyService {
         Duration(milliseconds: (targetSeconds * 1000).round()),
         remote: true,
       );
-      if (!isCurrent()) return;
+      if (_activeApply != active || _pendingRemote != null) return;
     }
     if (playback.paused == controller.core.value.playing) {
       await (playback.paused
           ? controller.pause(remote: true)
           : controller.play(remote: true));
-      if (!isCurrent()) return;
+      if (_activeApply != active || _pendingRemote != null) return;
     }
     // 已精确跳转后无需再按跳转前的误差调速。
     final rate = playback.paused || shouldSeek || delta.abs() <= 1.5
@@ -492,70 +489,58 @@ class WatchPartyService {
   }
 
   void _onCoreChanged() {
-    final controller = _controller;
-    if (controller == null ||
-        _applyingRemote ||
-        !state.value.connected ||
-        !(state.value.snapshot?.canControl ?? false)) {
-      return;
-    }
-    final playing = controller.core.value.playing;
+    final playing = _controller!.core.value.playing;
     if (_lastPlaying == playing) return;
     _lastPlaying = playing;
-    _sendPlayback(doSeek: false);
+    _sendPlayback();
   }
 
-  void _onLocalSeek(Duration _) {
-    if (_applyingRemote || !(state.value.snapshot?.canControl ?? false)) return;
-    _sendPlayback(doSeek: true);
-  }
-
-  void _sendPlayback({required bool doSeek}) {
-    final controller = _controller;
-    if (controller == null || !state.value.connected) return;
+  void _sendPlayback([Duration? seek]) {
+    if (_activeApply != null ||
+        !state.value.connected ||
+        !state.value.snapshot!.canControl) {
+      return;
+    }
+    final controller = _controller!;
     _send('playback.update', {
-      'position': controller.timeline.value.position.inMilliseconds / 1000,
+      'position':
+          (seek ?? controller.timeline.value.position).inMilliseconds / 1000,
       'paused': !controller.core.value.playing,
-      'doSeek': doSeek,
+      'doSeek': seek != null,
     });
   }
 
   void _send(String type, Map<String, dynamic> payload) {
     final channel = _channel;
-    if (channel == null || !state.value.connected) return;
+    if (channel == null) return;
     channel.sink.add(jsonEncode({'v': 1, 'type': type, 'payload': payload}));
   }
 
-  void _onDisconnected(int generation, IOWebSocketChannel channel) {
-    if (!_isCurrentConnection(generation, channel)) return;
-    unawaited(_disconnect());
-    _scheduleReconnect(generation);
-  }
-
   void _scheduleReconnect(int generation) {
-    _heartbeat?.cancel();
-    if (!_isCurrentConnection(generation) ||
-        _intentionalDisconnect ||
-        _inviteCode.isEmpty) {
-      return;
+    final invite = state.value.invite;
+    if (invite == null || state.value.snapshot == null) return;
+    if (state.value.connected) {
+      state.value = state.value.copyWith(
+        status: WatchPartyConnectionStatus.reconnecting,
+        error: '',
+      );
+      unawaited(
+        _controller?.configureWatchParty(connected: true, canControl: false),
+      );
     }
-    state.value = state.value.copyWith(
-      status: WatchPartyConnectionStatus.reconnecting,
-      error: '连接已断开，正在重连',
-    );
-    unawaited(
-      _controller?.configureWatchParty(connected: true, canControl: false),
-    );
     _reconnectTimer?.cancel();
     final delaySeconds = 1 << _reconnectAttempt.clamp(0, 5);
     _reconnectAttempt++;
     _reconnectTimer = Timer(Duration(seconds: delaySeconds), () async {
       try {
-        final webSocketUrl = await _joinRoomRequest(_inviteCode, _nickname);
-        if (!_isCurrentConnection(generation)) return;
+        final webSocketUrl = await _joinRoomRequest(
+          invite.inviteCode,
+          _nickname,
+        );
+        if (generation != _connectionGeneration) return;
         await _connect(webSocketUrl, generation);
       } catch (error, stackTrace) {
-        if (!_isCurrentConnection(generation)) return;
+        if (generation != _connectionGeneration) return;
         Log.w(
           'WatchParty',
           'Unable to reconnect watch party',
@@ -566,26 +551,6 @@ class WatchPartyService {
       }
     });
   }
-
-  void _setFailure(String message) {
-    state.value = state.value.copyWith(
-      status: WatchPartyConnectionStatus.failed,
-      error: message,
-    );
-  }
-
-  String _connectionError(Object error, String fallback) {
-    final message = error.toString().replaceFirst('Bad state: ', '').trim();
-    return message.isEmpty ? fallback : message;
-  }
-
-  WatchPartyMedia _currentMedia(PlaybackContent content) => WatchPartyMedia(
-    bgmSubjectId: content.bgmInfo.subjectId,
-    episodeIndex: content.currPlayIndex,
-    title: content.title,
-    episodeTitle: content.currentEpisodeTitle,
-    duration: (_controller?.timeline.value.duration.inMilliseconds ?? 0) / 1000,
-  );
 
   String currentNickname() {
     final user = session.user.value;

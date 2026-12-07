@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:baka/widgets/common/value_selector.dart';
 import 'package:baka/utils/format_utils.dart';
 
 import 'package:baka/models/download_task.dart';
@@ -18,186 +19,80 @@ class ActiveDownloadIndicator extends StatefulWidget {
 }
 
 class _ActiveDownloadIndicatorState extends State<ActiveDownloadIndicator> {
-  DownloadTask? _currentTask;
-  int _activeTaskCount = 0;
-
   @override
   void initState() {
     super.initState();
     downloads.init();
-    downloads.tasksListenable.addListener(_refresh);
-    _refresh();
   }
 
   @override
-  void dispose() {
-    downloads.tasksListenable.removeListener(_refresh);
-    super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(covariant ActiveDownloadIndicator oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.taskIdPrefix != widget.taskIdPrefix) _refresh();
-  }
-
-  void _refresh() {
-    DownloadTask? first;
-    DownloadTask? downloading;
-    var count = 0;
-    for (final task in downloads.tasks) {
-      if (!task.id.startsWith(widget.taskIdPrefix) ||
-          task.status == DownloadStatus.completed) {
-        continue;
+  Widget build(
+    BuildContext context,
+  ) => ValueSelector<List<DownloadTask>, (DownloadTask?, int)>(
+    valueListenable: downloads.tasksListenable,
+    select: (tasks) {
+      DownloadTask? current;
+      var count = 0;
+      for (final task in tasks) {
+        if (task.status == DownloadStatus.completed ||
+            !task.id.startsWith(widget.taskIdPrefix)) {
+          continue;
+        }
+        if (current == null || task.status == DownloadStatus.downloading) {
+          current = task;
+        }
+        count++;
       }
-      first ??= task;
-      if (task.status == DownloadStatus.downloading) downloading ??= task;
-      count++;
-    }
-    final current = downloading ?? first;
-    if (current != _currentTask || count != _activeTaskCount) {
-      setState(() {
-        _currentTask = current;
-        _activeTaskCount = count;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final current = _currentTask;
-    if (current == null) return const SizedBox.shrink();
-
-    final theme = Theme.of(context);
-
-    return GestureDetector(
-      onTap: () => DownloadManagerPage.show(context),
-      child: Container(
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.primary.withValues(alpha: 0.06),
+      return (current, count);
+    },
+    builder: (context, selection) {
+      final (task, count) = selection;
+      if (task == null) return const SizedBox.shrink();
+      final colors = Theme.of(context).colorScheme;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Material(
+          color: colors.primary.withValues(alpha: 0.06),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: theme.colorScheme.primary.withValues(alpha: 0.15),
+          child: ListTile(
+            onTap: () => DownloadManagerPage.show(context),
+            leading: Icon(Icons.download_rounded, color: colors.primary),
+            title: Text(
+              task.subtitle ?? task.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: Text('$count 个任务'),
+            subtitle: ValueListenableBuilder<DownloadProgress>(
+              valueListenable: task.progress,
+              child: ValueListenableBuilder<DownloadStatus>(
+                valueListenable: task.statusNotifier,
+                builder: (_, status, _) => Text(status.label),
+              ),
+              builder: (context, progress, status) => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  LinearProgressIndicator(value: progress.fraction),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      status!,
+                      Text(
+                        task.kind == DownloadTaskKind.file &&
+                                progress.total == 0
+                            ? formatBytes(progress.bytes)
+                            : '${(progress.fraction * 100).toStringAsFixed(0)}%',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '正在缓存 ${current.subtitle ?? ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: theme.textTheme.bodyMedium?.color,
-                    ),
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    '$_activeTaskCount 个任务',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: theme.colorScheme.primary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 18,
-                  color: theme.colorScheme.primary.withValues(alpha: 0.6),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            ValueListenableBuilder<DownloadProgress>(
-              valueListenable: current.progress,
-              child: ValueListenableBuilder<DownloadStatus>(
-                valueListenable: current.statusNotifier,
-                builder: (context, status, _) => Text(
-                  switch (status) {
-                    DownloadStatus.downloading => '下载中',
-                    DownloadStatus.waiting => '等待中',
-                    DownloadStatus.paused => '已暂停',
-                    DownloadStatus.failed => '失败',
-                    DownloadStatus.completed => '',
-                  },
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: theme.textTheme.bodyMedium?.color?.withValues(
-                      alpha: 0.5,
-                    ),
-                  ),
-                ),
-              ),
-              builder: (context, progress, status) {
-                return Column(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: progress.fraction,
-                        minHeight: 4,
-                        backgroundColor: theme.colorScheme.primary.withValues(
-                          alpha: 0.1,
-                        ),
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          theme.colorScheme.primary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        status!,
-                        Text(
-                          current.kind == DownloadTaskKind.file &&
-                                  progress.total == 0
-                              ? formatBytes(progress.bytes)
-                              : '${(progress.fraction * 100).toStringAsFixed(0)}%',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: theme.colorScheme.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+      );
+    },
+  );
 }
 
 class BtProgressIndicator extends StatelessWidget {
@@ -214,7 +109,7 @@ class BtProgressIndicator extends StatelessWidget {
     return ValueListenableBuilder<TorrentStats?>(
       valueListenable: torrent.statsNotifier,
       builder: (context, stats, _) {
-        if (stats == null || stats.state == TorrentState.idle) {
+        if (stats == null) {
           return const SizedBox.shrink();
         }
         return _buildIndicator(context, stats);
@@ -246,7 +141,7 @@ class BtProgressIndicator extends StatelessWidget {
       case TorrentState.error:
         stateText = stats.errorMessage ?? '错误';
         stateColor = theme.colorScheme.error;
-      default:
+      case TorrentState.idle:
         return const SizedBox.shrink();
     }
 
@@ -365,7 +260,7 @@ class BtProgressIndicator extends StatelessWidget {
               spacing: 12,
               runSpacing: 4,
               children: [
-                if (stats.state != TorrentState.error)
+                if (stats.state != TorrentState.error && total > 0)
                   Text(
                     readyToPlay
                         ? '缓冲 ${formatBytes(contiguous)}/${formatBytes(required)}'

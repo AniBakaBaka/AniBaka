@@ -41,6 +41,12 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
               onChanged: (v) => _set(p.copyWith(defaultPlaybackSpeed: v)),
             ),
             SwitchListTile(
+              secondary: const Icon(Icons.pause_circle_outline),
+              title: const Text('切到后台时暂停播放'),
+              value: p.pauseInBackground,
+              onChanged: (v) => _set(p.copyWith(pauseInBackground: v)),
+            ),
+            SwitchListTile(
               secondary: const Icon(Icons.subtitles_off_outlined),
               title: const Text('默认关闭弹幕'),
               value: p.defaultDanmakuOff,

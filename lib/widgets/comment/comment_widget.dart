@@ -1,14 +1,11 @@
 import 'package:baka/api/bgm.dart';
 import 'package:baka/api/post.dart';
 import 'package:baka/core/api_transport.dart';
-import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/services/account/bangumi_session.dart';
-import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/reg_utils.dart';
 import 'package:baka/utils/toast_utils.dart';
-import 'package:baka/widgets/baka_player/controller.dart';
 import 'package:baka/widgets/common/image_actions.dart';
 import 'package:baka/widgets/common/skeletonizer.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
@@ -17,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:get/get.dart' show Obx;
 import 'package:url_launcher/url_launcher_string.dart';
 
 const _bgmColor = Color(0xFFF09199);
@@ -38,7 +36,7 @@ const _emojis = [
   '┃電柱┃',
 ];
 
-final _bbImgRe = RegExp(r'\[img\](.*?)\[/img\]', caseSensitive: false);
+final _postLinkRe = RegExp(r'^gv(\d+)$');
 final _timeLinkRe = RegExp(r'^time(?:_ep://(\d+)/|://)(\d+)$');
 final _contentLinkRe = RegExp(
   r'```[\s\S]*?```|`[^`\n]*`|!?\[[^\[\]\n]*\]\([^\s()]*\)|https?://[^\s<>]+'
@@ -65,50 +63,7 @@ String _linkify(String content) =>
       return match[0]!;
     });
 
-bool _isTimeLink(String url) =>
-    url.startsWith('time://') || url.startsWith('time_ep://');
-
-Future<void> _openLink(String url) => launchUrlString(
-  url.startsWith('gv') ? 'https://www.anibaka.com/play/$url' : url,
-  mode: LaunchMode.externalApplication,
-);
-
-Future<void> handleCommentLinkTap(
-  String? url, {
-  required PlaybackController controller,
-  required int currentIndex,
-  required int episodeCount,
-  required Future<void> Function(int) onChangeEpisode,
-}) async {
-  if (url == null) return;
-  if (!_isTimeLink(url)) {
-    await _openLink(url);
-    return;
-  }
-  final match = _timeLinkRe.firstMatch(url);
-  final seconds = int.tryParse(match?[2] ?? '') ?? 0;
-  if (seconds <= 0) {
-    showSnackBar('无效的时间跳转值');
-    return;
-  }
-  final episode = match![1] == null
-      ? currentIndex
-      : (int.tryParse(match[1]!) ?? 0) - 1;
-  if (episode < 0 || episode >= episodeCount) {
-    showSnackBar('无效的集数：${episode + 1}');
-    return;
-  }
-
-  final target = Duration(seconds: seconds);
-  final changing = episode != currentIndex;
-  if (changing) await onChangeEpisode(episode);
-  controller.seek(target);
-  showSnackBar(
-    changing
-        ? '已跳转到第${episode + 1}集 ${target.toTimeString()}'
-        : '已跳转到 ${target.toTimeString()}',
-  );
-}
+typedef CommentSeekCallback = void Function(int? part, Duration position);
 
 Future<bool> sendComment(
   int pid,
@@ -116,13 +71,7 @@ Future<bool> sendComment(
   int rid = 0,
   String runame = '',
 }) async {
-  final content = text.trim();
-  if (content.isEmpty) {
-    showSnackBar('要写内容~');
-    return false;
-  }
-  final user = apiTransport.session.user.value;
-  if (!user.isLoggedIn) {
+  if (!apiTransport.session.isLoggedIn) {
     showSnackBar(
       bangumiSession.isConnected
           ? 'Bangumi 登录不能回复 AniBaka 评论，请先登录 AniBaka'
@@ -131,16 +80,9 @@ Future<bool> sendComment(
     return false;
   }
   try {
-    final sent = await addComment({
-      'content': content,
-      'pid': pid,
-      'uid': user.id,
-      'rid': rid,
-      'runame': runame,
-      'read': 0,
-    });
-    if (sent) showSnackBar('发射成功');
-    return sent;
+    await addComment(pid, text, replyId: rid, replyTo: runame);
+    showSnackBar('发射成功');
+    return true;
   } catch (error) {
     showSnackBar(error.toString());
     return false;
@@ -389,7 +331,7 @@ Widget _hint(ThemeData theme, IconData icon, String text) => Padding(
 );
 
 typedef CommentReplyCallback =
-    Future<void> Function(String text, int rid, String runame);
+    Future<bool> Function(String text, int rid, String runame);
 
 /// AniBaka 评论的惰性 Sliver，直接嵌入 [CustomScrollView]，避免 shrinkWrap 全量构建。
 /// [comments] 为 null 表示加载中；数据由调用方持有。
@@ -397,13 +339,15 @@ class CommentList extends StatefulWidget {
   const CommentList({
     required this.comments,
     required this.onReply,
-    this.onTapLink,
+    this.onOpenPost,
+    this.onSeek,
     super.key,
   });
 
   final List<Map>? comments;
   final CommentReplyCallback onReply;
-  final MarkdownTapLinkCallback? onTapLink;
+  final ValueChanged<int>? onOpenPost;
+  final CommentSeekCallback? onSeek;
 
   @override
   State<CommentList> createState() => _CommentListState();
@@ -501,71 +445,85 @@ class _CommentListState extends State<CommentList> {
       }
       final skip = start == 0 ? 0 : _rowEnds.first;
       final style = _styles[theme] ??= _markdownStyle(theme);
-      return SliverList.builder(
-        itemCount: rows - skip,
-        addAutomaticKeepAlives: false,
-        itemBuilder: (_, index) {
-          final row = index + skip;
-          final group = _commentAt(row);
-          final comment = comments[group];
-          final firstRow = group == 0 ? 0 : _rowEnds[group - 1];
-          if (row != firstRow) {
-            final replies = comment['replies'] as List;
-            final reply = replies[_rowEnds[group] - row - 1] as Map;
-            return Padding(
-              key: ValueKey((comment['id'], reply['id'])),
-              padding: const EdgeInsets.only(left: 48),
-              child: ColoredBox(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.05),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  child: GestureDetector(
-                    onTap: () => _replyTo(
-                      context,
-                      widget.onReply,
-                      comment,
-                      reply['uname'] as String? ?? '',
+      return Obx(() {
+        final user = apiTransport.session.user.value;
+        return SliverList.builder(
+          itemCount: rows - skip,
+          addAutomaticKeepAlives: false,
+          itemBuilder: (_, index) {
+            final row = index + skip;
+            final group = _commentAt(row);
+            final comment = comments[group];
+            final firstRow = group == 0 ? 0 : _rowEnds[group - 1];
+            if (row != firstRow) {
+              final replies = comment['replies'] as List;
+              final reply = replies[_rowEnds[group] - row - 1] as Map;
+              final name = reply['uname'] as String? ?? '';
+              return Padding(
+                key: ValueKey((comment['id'], reply['id'])),
+                padding: const EdgeInsets.only(left: 48),
+                child: ColoredBox(
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.05),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
                     ),
-                    onDoubleTap: () => _deleteComment(reply['id']),
-                    child: _replyLine(
-                      theme,
-                      reply['uname'] as String? ?? '',
-                      '${reply['content'] ?? ''}',
-                      avatar: _Avatar.account(reply['uqq'] ?? '', 24),
-                      target: switch (reply['runame']) {
-                        final String target
-                            when target.isNotEmpty &&
-                                target != (comment['uname'] ?? '匿名') =>
-                          target,
-                        _ => null,
-                      },
+                    child: GestureDetector(
+                      onTap: user.isLoggedIn
+                          ? () => _replyTo(
+                              context,
+                              widget.onReply,
+                              comment['id'] as int,
+                              name,
+                            )
+                          : null,
+                      onDoubleTap:
+                          user.isLoggedIn &&
+                              (user.level > 1 || user.id == reply['uid'])
+                          ? () => _deleteComment(reply['id'])
+                          : null,
+                      child: _replyLine(
+                        theme,
+                        name,
+                        reply['content'] as String? ?? '',
+                        avatar: _Avatar.account(reply['uqq'] ?? '', 24),
+                        target: switch (reply['runame']) {
+                          final String target
+                              when target.isNotEmpty &&
+                                  target != (comment['uname'] ?? '匿名') =>
+                            target,
+                          _ => null,
+                        },
+                      ),
                     ),
                   ),
                 ),
-              ),
+              );
+            }
+            final card = _CommentCard(
+              comment: comment,
+              markdownStyle: style,
+              onOpenPost: widget.onOpenPost,
+              onSeek: widget.onSeek,
+              onReply: widget.onReply,
+              onDismiss: _isPinned(comment)
+                  ? () => contentVisibility.dismiss(
+                      _pinnedId(comment),
+                      comment['content'] as String? ?? '',
+                    )
+                  : null,
             );
-          }
-          final card = _CommentCard(
-            comment: comment,
-            markdownStyle: style,
-            onTapLink: widget.onTapLink,
-            onReply: widget.onReply,
-            onDismiss: _isPinned(comment)
-                ? () => contentVisibility.dismiss(
-                    _pinnedId(comment),
-                    comment['content'] as String? ?? '',
-                  )
-                : null,
-          );
-          return Column(
-            key: ValueKey(comment['id']),
-            children: [if (index > 0) _commentDivider(theme, indent: 48), card],
-          );
-        },
-      );
+            return Column(
+              key: ValueKey(comment['id']),
+              children: [
+                if (index > 0) _commentDivider(theme, indent: 48),
+                card,
+              ],
+            );
+          },
+        );
+      });
     },
   );
 }
@@ -580,28 +538,25 @@ void _deleteComment(Object? id) {
 Future<void> _replyTo(
   BuildContext context,
   CommentReplyCallback send,
-  Map comment,
+  int commentId,
   String name,
-) async {
-  final text = await CommentInputWidget.show(context);
-  if (text != null && context.mounted) {
-    await send(text, comment['id'] as int, name);
-  }
-}
+) => CommentInputWidget.show(context, (text) => send(text, commentId, name));
 
 class _CommentCard extends StatefulWidget {
   const _CommentCard({
     required this.comment,
     required this.markdownStyle,
     required this.onReply,
-    this.onTapLink,
+    this.onOpenPost,
+    this.onSeek,
     this.onDismiss,
   });
 
   final Map comment;
   final MarkdownStyleSheet markdownStyle;
   final CommentReplyCallback onReply;
-  final MarkdownTapLinkCallback? onTapLink;
+  final ValueChanged<int>? onOpenPost;
+  final CommentSeekCallback? onSeek;
   final VoidCallback? onDismiss;
 
   @override
@@ -614,14 +569,31 @@ class _CommentCardState extends State<_CommentCard> {
   late Widget _body;
   bool _liking = false;
 
-  void _onTapLink(String text, String? url, String title) {
+  void _onTapLink(String _, String? url, String _) {
     if (url == null) return;
-    final onTapLink = widget.onTapLink;
-    if (onTapLink != null) {
-      onTapLink(text, url, title);
-    } else if (!_isTimeLink(url)) {
-      _openLink(url);
+    if (url.startsWith('time://') || url.startsWith('time_ep://')) {
+      final match = _timeLinkRe.firstMatch(url);
+      final seconds = match == null ? null : int.tryParse(match[2]!);
+      final part = match?[1];
+      final number = part == null ? null : int.tryParse(part);
+      if (seconds == null || (part != null && number == null)) {
+        showSnackBar('无效的时间跳转值');
+        return;
+      }
+      widget.onSeek?.call(number, Duration(seconds: seconds));
+      return;
     }
+    final post = _postLinkRe.firstMatch(url);
+    final open = widget.onOpenPost;
+    if (post != null && open != null) {
+      final id = int.tryParse(post[1]!);
+      if (id != null) open(id);
+      return;
+    }
+    launchUrlString(
+      post == null ? url : 'https://www.anibaka.com/play/$url',
+      mode: LaunchMode.externalApplication,
+    );
   }
 
   Future<void> _like(String userName) async {
@@ -741,7 +713,12 @@ class _CommentCardState extends State<_CommentCard> {
               _action(
                 theme,
                 Icons.chat_bubble_outline_rounded,
-                () => _replyTo(context, widget.onReply, comment, name),
+                () => _replyTo(
+                  context,
+                  widget.onReply,
+                  comment['id'] as int,
+                  name,
+                ),
               ),
             ],
           ),
@@ -771,28 +748,29 @@ class _CommentCardState extends State<_CommentCard> {
 
 class CommentInputWidget extends StatefulWidget {
   const CommentInputWidget({
+    required this.onSendComment,
+    this.isInline = true,
     super.key,
-    this.hintText = '发个友好的文字见证当下',
-    this.isInline = false,
-    this.onSendComment,
   });
 
-  final String hintText;
   final bool isInline;
-  final ValueChanged<String>? onSendComment;
+  final Future<bool> Function(String) onSendComment;
 
-  static Future<String?> show(BuildContext context) =>
-      showModalBottomSheet<String>(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (context) => Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(context).bottom,
-          ),
-          child: const SafeArea(top: false, child: CommentInputWidget()),
-        ),
-      );
+  static Future<void> show(
+    BuildContext context,
+    Future<bool> Function(String) send,
+  ) => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (context) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: CommentInputWidget(isInline: false, onSendComment: send),
+      ),
+    ),
+  );
 
   @override
   State<CommentInputWidget> createState() => _CommentInputWidgetState();
@@ -801,6 +779,7 @@ class CommentInputWidget extends StatefulWidget {
 class _CommentInputWidgetState extends State<CommentInputWidget> {
   final _controller = TextEditingController();
   bool _showEmoji = false;
+  bool _sending = false;
 
   @override
   void dispose() {
@@ -821,18 +800,26 @@ class _CommentInputWidgetState extends State<CommentInputWidget> {
     );
   }
 
-  void _send() {
-    final text = _controller.text.trim();
-    final callback = widget.onSendComment;
-    if (callback == null) {
-      Navigator.pop(context, text);
-      return;
-    }
+  Future<void> _send() async {
+    if (_sending) return;
+    final draft = _controller.text;
+    final text = draft.trim();
+    if (text.isEmpty) return;
+    setState(() => _sending = true);
     HapticFeedback.lightImpact();
-    callback(text);
-    _controller.clear();
-    FocusScope.of(context).unfocus();
-    setState(() => _showEmoji = false);
+    try {
+      final sent = await widget.onSendComment(text);
+      if (!sent || !mounted || _controller.text != draft) return;
+      if (widget.isInline) {
+        _controller.clear();
+        FocusScope.of(context).unfocus();
+        _showEmoji = false;
+      } else if (ModalRoute.isCurrentOf(context) == true) {
+        Navigator.pop(context);
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   @override
@@ -866,7 +853,7 @@ class _CommentInputWidgetState extends State<CommentInputWidget> {
                   maxLines: 5,
                   textInputAction: TextInputAction.newline,
                   decoration: InputDecoration(
-                    hintText: widget.hintText,
+                    hintText: '发个友好的文字见证当下',
                     isDense: true,
                     filled: true,
                     fillColor: scheme.onSurface.withValues(alpha: 0.05),
@@ -893,7 +880,9 @@ class _CommentInputWidgetState extends State<CommentInputWidget> {
                   valueListenable: _controller,
                   builder: (_, value, _) => IconButton.filled(
                     tooltip: '发送',
-                    onPressed: value.text.trim().isEmpty ? null : _send,
+                    onPressed: _sending || value.text.trim().isEmpty
+                        ? null
+                        : _send,
                     icon: const Icon(Icons.arrow_upward_rounded),
                   ),
                 ),
@@ -926,63 +915,7 @@ class _CommentInputWidgetState extends State<CommentInputWidget> {
   }
 }
 
-typedef _BgmReply = ({String name, String avatarUrl, String content});
-typedef _BgmComment = ({
-  String name,
-  String avatarUrl,
-  String content,
-  List<String> images,
-  int createdAt,
-  List<_BgmReply> replies,
-});
-typedef _BgmSection = ({
-  int episodeId,
-  String episodeName,
-  List<_BgmComment> comments,
-});
-
-String _bgmAvatarUrl(Map? user) => user == null
-    ? ''
-    : BgmUtils.bgmImageProxyUrl(
-        (user['avatar'] as Map)['medium'] as String,
-        width: 120,
-      );
-
-/// Fields follow the p1 `getEpisodeComments` schema; only `user` is optional.
-/// https://github.com/bangumi/dev-docs/blob/master/api.yaml
-_BgmComment? _parseBgmComment(Map<String, dynamic> value) {
-  final images = <String>[];
-  final content = BgmUtils.cleanBbCode(
-    (value['content'] as String).replaceAllMapped(_bbImgRe, (match) {
-      final url = match[1]!.trim();
-      if (url.isNotEmpty) images.add(url);
-      return '';
-    }),
-  );
-  if (content.isEmpty && images.isEmpty) return null;
-
-  final user = value['user'] as Map<String, dynamic>?;
-  return (
-    name: user?['nickname'] as String? ?? '匿名',
-    avatarUrl: _bgmAvatarUrl(user),
-    content: content,
-    images: images,
-    createdAt: value['createdAt'] as int,
-    replies: [
-      for (final reply
-          in (value['replies'] as List).take(5).cast<Map<String, dynamic>>())
-        if (BgmUtils.cleanBbCode(reply['content'] as String) case final text
-            when text.isNotEmpty)
-          (
-            name: (reply['user'] as Map?)?['nickname'] as String? ?? '匿名',
-            avatarUrl: _bgmAvatarUrl(reply['user'] as Map?),
-            content: text,
-          ),
-    ],
-  );
-}
-
-Widget _bgmTile(ThemeData theme, _BgmComment comment) => _tile(
+Widget _bgmTile(ThemeData theme, BgmEpisodeComment comment) => _tile(
   theme,
   avatar: _Avatar.network(comment.avatarUrl, 36),
   name: comment.name,
@@ -1024,126 +957,83 @@ Widget _bgmTile(ThemeData theme, _BgmComment comment) => _tile(
 );
 
 /// 聚合 Baka 与 Bangumi 两个来源的评论。
-class CIslandCommentWidget extends StatefulWidget {
-  const CIslandCommentWidget({
-    required this.postId,
-    this.onCommentLinkTap,
-    this.bgmSubjectId,
-    this.episodeIndex,
-    this.episodeName,
-    super.key,
-  });
+class EpisodeComments extends StatefulWidget {
+  EpisodeComments({required this.postId, required this.episode, this.onSeek})
+    : super(key: ValueKey(postId));
 
   final int postId;
-  final MarkdownTapLinkCallback? onCommentLinkTap;
-  final int? bgmSubjectId;
-  final int? episodeIndex;
-  final String? episodeName;
+  final CommentSeekCallback? onSeek;
+  final ({int? bgmEpisodeId, String title}) episode;
 
   @override
-  State<CIslandCommentWidget> createState() => _CIslandCommentWidgetState();
+  State<EpisodeComments> createState() => _EpisodeCommentsState();
 }
 
-class _CIslandCommentWidgetState extends State<CIslandCommentWidget>
-    with AutomaticKeepAliveClientMixin<CIslandCommentWidget> {
-  late Future<List<Map>> _comments = _loadComments();
-  late Future<_BgmSection?> _bgm = _loadBgmComments();
+class _EpisodeCommentsState extends State<EpisodeComments>
+    with AutomaticKeepAliveClientMixin<EpisodeComments> {
+  late Future<List<Map>> _comments = getComments(widget.postId, 100);
+  Future<List<BgmEpisodeComment>>? _bgm;
 
   @override
   bool get wantKeepAlive => true;
 
-  bool get _hasBgm =>
-      widget.bgmSubjectId != null && widget.episodeIndex != null;
-
   @override
-  void didUpdateWidget(covariant CIslandCommentWidget oldWidget) {
+  void didUpdateWidget(EpisodeComments oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.postId != oldWidget.postId) _comments = _loadComments();
-    if (widget.bgmSubjectId != oldWidget.bgmSubjectId ||
-        widget.episodeIndex != oldWidget.episodeIndex) {
-      _bgm = _loadBgmComments();
+    if (widget.episode.bgmEpisodeId != oldWidget.episode.bgmEpisodeId) {
+      _bgm = null;
     }
   }
 
-  Future<List<Map>> _loadComments() async {
-    try {
-      return await getComments(widget.postId, 100);
-    } catch (error) {
-      Log.w('Comment', '获取评论失败: $error');
-      return const [];
+  Future<bool> _reply(String text, int rid, String runame) async {
+    if (!mounted) return false;
+    final sent = await sendComment(
+      widget.postId,
+      text,
+      rid: rid,
+      runame: runame,
+    );
+    if (sent && mounted) {
+      setState(() => _comments = getComments(widget.postId, 100));
     }
+    return sent;
   }
 
-  Future<_BgmSection?> _loadBgmComments() async {
-    final subjectId = widget.bgmSubjectId;
-    final index = widget.episodeIndex;
-    if (subjectId == null || subjectId <= 0 || index == null || index < 0) {
-      return null;
-    }
-    try {
-      final episodes = await getBgmEpisodes(subjectId);
-      if (index >= episodes.length) return null;
-      final episode = episodes[index];
-      final id = episode['id'] as int;
-      final comments = <_BgmComment>[];
-      for (final value in (await getBgmEpisodeComments(id)).take(30)) {
-        if (_parseBgmComment(value) case final comment?) comments.add(comment);
-      }
-      final nameCn = (episode['name_cn'] as String).trim();
-      return (
-        episodeId: id,
-        episodeName: nameCn.isEmpty
-            ? (episode['name'] as String).trim()
-            : nameCn,
-        comments: comments,
-      );
-    } catch (error) {
-      Log.w('Comment', '获取BGM剧集评论失败: $error');
-      return null;
-    }
-  }
-
-  Future<void> _reply(String text, int rid, String runame) async {
-    if (await sendComment(widget.postId, text, rid: rid, runame: runame) &&
-        mounted) {
-      setState(() => _comments = _loadComments());
-    }
-  }
-
-  Future<void> _send(String text) async {
-    if (apiTransport.session.token.isNotEmpty || !bangumiSession.isConnected) {
+  Future<bool> _send(String text) async {
+    if (apiTransport.session.isLoggedIn || !bangumiSession.isConnected) {
       return _reply(text, 0, '');
     }
 
-    final section = await _bgm;
-    if (section == null) {
+    final episodeId = widget.episode.bgmEpisodeId;
+    if (episodeId == null) {
       showSnackBar('当前条目无法定位到 Bangumi 剧集', isError: true);
-      return;
+      return false;
     }
-    if (!mounted) return;
     final confirmed = await showAppConfirmDialog(
       context,
       title: '前往 Bangumi 发表评论',
-      content:
-          'Bangumi 官方公开 API 暂不提供评论发布接口。AniBaka 将复制你输入的内容，并打开对应的 Bangumi 官方剧集页，由你确认发布。\n\n'
-          '打开 Bangumi 可能需要网络代理。Bangumi 登录不能回复 AniBaka 评论；如需站内回复和云端历史，推荐登录 AniBaka。',
+      content: '复制这条评论并打开对应的 Bangumi 剧集页？你可以在该页面粘贴并发布。',
       confirmText: '复制并打开',
       cancelText: '取消',
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted || widget.episode.bgmEpisodeId != episodeId) {
+      return false;
+    }
 
     try {
       await Clipboard.setData(ClipboardData(text: text));
       final opened = await launchUrlString(
-        'https://bgm.tv/ep/${section.episodeId}',
+        'https://bgm.tv/ep/$episodeId',
         mode: LaunchMode.externalApplication,
       );
       showSnackBar(
         opened ? '评论内容已复制，请在 Bangumi 页面粘贴并发布' : '无法打开浏览器',
         isError: !opened,
       );
+      return opened;
     } catch (error) {
       showSnackBar(error.toString(), isError: true);
+      return false;
     }
   }
 
@@ -1178,79 +1068,92 @@ class _CIslandCommentWidgetState extends State<CIslandCommentWidget>
     super.build(context);
     final theme = Theme.of(context);
 
+    final episodeName = widget.episode.title;
     return Column(
       children: [
         Expanded(
-          child: FutureBuilder<_BgmSection?>(
-            future: _bgm,
-            builder: (context, bgm) {
-              final name = bgm.data?.episodeName ?? '';
-              final episodeName = name.isNotEmpty
-                  ? name
-                  : widget.episodeName ?? '';
-              final bgmComments = bgm.data?.comments ?? const <_BgmComment>[];
-              return CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(
-                  parent: BouncingScrollPhysics(),
-                ),
-                slivers: [
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                    sliver: SliverMainAxisGroup(
-                      slivers: [
-                        SliverToBoxAdapter(
-                          child: Text(
-                            episodeName.isEmpty
-                                ? 'Baka 评论'
-                                : 'Baka · $episodeName',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(
+              parent: BouncingScrollPhysics(),
+            ),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                sliver: SliverMainAxisGroup(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Text(
+                        episodeName.isEmpty ? 'Baka 评论' : 'Baka · $episodeName',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    _section(theme, 'Baka', theme.colorScheme.primary),
+                    FutureBuilder<List<Map>>(
+                      future: _comments,
+                      builder: (_, snapshot) => snapshot.hasError
+                          ? SliverToBoxAdapter(
+                              child: TextButton(
+                                onPressed: () => setState(
+                                  () => _comments = getComments(
+                                    widget.postId,
+                                    100,
+                                  ),
+                                ),
+                                child: const Text('加载评论失败，点击重试'),
+                              ),
+                            )
+                          : CommentList(
+                              comments: snapshot.data,
+                              onReply: _reply,
+                              onSeek: widget.onSeek,
                             ),
-                          ),
-                        ),
-                        _section(theme, 'Baka', theme.colorScheme.primary),
-                        FutureBuilder<List<Map>>(
-                          key: ValueKey(widget.postId),
-                          future: _comments,
-                          builder: (_, comments) => CommentList(
-                            comments: comments.data,
-                            onReply: _reply,
-                            onTapLink: widget.onCommentLinkTap,
-                          ),
-                        ),
-                        if (_hasBgm) ...[
-                          _section(theme, 'Bangumi', _bgmColor, '仅查看'),
-                          if (bgm.connectionState == ConnectionState.waiting)
-                            SliverToBoxAdapter(
+                    ),
+                    if (widget.episode.bgmEpisodeId case final id?) ...[
+                      _section(theme, 'Bangumi', _bgmColor, '仅查看'),
+                      FutureBuilder<List<BgmEpisodeComment>>(
+                        key: ValueKey(('bgm', id)),
+                        future: _bgm ??= getBgmEpisodeCommentPreview(id),
+                        builder: (_, snapshot) {
+                          if (snapshot.hasError) {
+                            return SliverToBoxAdapter(
+                              child: TextButton(
+                                onPressed: () => setState(
+                                  () => _bgm = getBgmEpisodeCommentPreview(id),
+                                ),
+                                child: const Text('加载剧评失败，点击重试'),
+                              ),
+                            );
+                          }
+                          final comments = snapshot.data;
+                          if (comments == null || comments.isEmpty) {
+                            return SliverToBoxAdapter(
                               child: _hint(
                                 theme,
                                 Icons.forum_outlined,
-                                '正在加载剧评',
+                                comments == null ? '正在加载剧评' : '暂无剧评',
                               ),
-                            )
-                          else if (bgmComments.isEmpty)
-                            SliverToBoxAdapter(
-                              child: _hint(theme, Icons.forum_outlined, '暂无剧评'),
-                            )
-                          else
-                            SliverList.separated(
-                              itemCount: bgmComments.length,
-                              addAutomaticKeepAlives: false,
-                              separatorBuilder: (_, _) =>
-                                  _commentDivider(theme, indent: 48),
-                              itemBuilder: (_, index) =>
-                                  _bgmTile(theme, bgmComments[index]),
-                            ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            },
+                            );
+                          }
+                          return SliverList.separated(
+                            itemCount: comments.length,
+                            addAutomaticKeepAlives: false,
+                            separatorBuilder: (_, _) =>
+                                _commentDivider(theme, indent: 48),
+                            itemBuilder: (_, index) =>
+                                _bgmTile(theme, comments[index]),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
-        CommentInputWidget(isInline: true, onSendComment: _send),
+        CommentInputWidget(onSendComment: _send),
       ],
     );
   }

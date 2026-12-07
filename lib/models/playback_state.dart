@@ -8,9 +8,8 @@ class PlaybackCoreState {
   const PlaybackCoreState({
     this.loading = true,
     this.playing = false,
-    this.buffering = true,
-    this.failed = false,
-    this.errorMessage = '',
+    this.buffering = false,
+    this.errorMessage,
     this.hasSubtitleTracks = false,
     this.playbackRate = 1.0,
   });
@@ -18,8 +17,8 @@ class PlaybackCoreState {
   final bool loading;
   final bool playing;
   final bool buffering;
-  final bool failed;
-  final String errorMessage;
+  final String? errorMessage;
+  bool get failed => errorMessage != null;
   final bool hasSubtitleTracks;
   final double playbackRate;
 
@@ -27,7 +26,6 @@ class PlaybackCoreState {
     bool? loading,
     bool? playing,
     bool? buffering,
-    bool? failed,
     String? errorMessage,
     bool? hasSubtitleTracks,
     double? playbackRate,
@@ -35,7 +33,6 @@ class PlaybackCoreState {
     loading: loading ?? this.loading,
     playing: playing ?? this.playing,
     buffering: buffering ?? this.buffering,
-    failed: failed ?? this.failed,
     errorMessage: errorMessage ?? this.errorMessage,
     hasSubtitleTracks: hasSubtitleTracks ?? this.hasSubtitleTracks,
     playbackRate: playbackRate ?? this.playbackRate,
@@ -46,30 +43,22 @@ class PlaybackCoreState {
 class PlaybackTimelineState {
   const PlaybackTimelineState({
     this.position = Duration.zero,
-    this.previewPosition = Duration.zero,
     this.duration = Duration.zero,
     this.buffered = Duration.zero,
-    this.seeking = false,
   });
 
   final Duration position;
-  final Duration previewPosition;
   final Duration duration;
   final Duration buffered;
-  final bool seeking;
 
   PlaybackTimelineState copyWith({
     Duration? position,
-    Duration? previewPosition,
     Duration? duration,
     Duration? buffered,
-    bool? seeking,
   }) => PlaybackTimelineState(
     position: position ?? this.position,
-    previewPosition: previewPosition ?? this.previewPosition,
     duration: duration ?? this.duration,
     buffered: buffered ?? this.buffered,
-    seeking: seeking ?? this.seeking,
   );
 }
 
@@ -178,6 +167,7 @@ class VideoEnhancementState {
 class PlaybackPreferences {
   const PlaybackPreferences({
     this.rememberLastPosition = true,
+    this.pauseInBackground = true,
     this.autoFullscreen = false,
     this.enableSkipOpEd = false,
     this.defaultDanmakuOff = false,
@@ -201,6 +191,7 @@ class PlaybackPreferences {
   });
 
   final bool rememberLastPosition;
+  final bool pauseInBackground;
   final bool autoFullscreen;
   final bool enableSkipOpEd;
   final bool defaultDanmakuOff;
@@ -226,6 +217,7 @@ class PlaybackPreferences {
 
   PlaybackPreferences copyWith({
     bool? rememberLastPosition,
+    bool? pauseInBackground,
     bool? autoFullscreen,
     bool? enableSkipOpEd,
     bool? defaultDanmakuOff,
@@ -248,6 +240,7 @@ class PlaybackPreferences {
     bool? wheelVolume,
   }) => PlaybackPreferences(
     rememberLastPosition: rememberLastPosition ?? this.rememberLastPosition,
+    pauseInBackground: pauseInBackground ?? this.pauseInBackground,
     autoFullscreen: autoFullscreen ?? this.autoFullscreen,
     enableSkipOpEd: enableSkipOpEd ?? this.enableSkipOpEd,
     defaultDanmakuOff: defaultDanmakuOff ?? this.defaultDanmakuOff,
@@ -276,6 +269,7 @@ class PlaybackPreferences {
       identical(this, other) ||
       other is PlaybackPreferences &&
           rememberLastPosition == other.rememberLastPosition &&
+          pauseInBackground == other.pauseInBackground &&
           autoFullscreen == other.autoFullscreen &&
           enableSkipOpEd == other.enableSkipOpEd &&
           defaultDanmakuOff == other.defaultDanmakuOff &&
@@ -299,7 +293,7 @@ class PlaybackPreferences {
 
   @override
   int get hashCode => Object.hash(
-    rememberLastPosition,
+    Object.hash(rememberLastPosition, pauseInBackground),
     autoFullscreen,
     enableSkipOpEd,
     defaultDanmakuOff,
@@ -328,7 +322,7 @@ class PlaybackMediaInfo {
     this.episode = '',
     this.imageUrl = '',
     this.logoUrl = '',
-    this.episodeIndex = 0,
+    this.episodeNumber,
     this.totalEpisodes = 0,
   });
 
@@ -336,7 +330,7 @@ class PlaybackMediaInfo {
   final String episode;
   final String imageUrl;
   final String logoUrl;
-  final int episodeIndex;
+  final int? episodeNumber;
   final int totalEpisodes;
 }
 

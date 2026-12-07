@@ -160,8 +160,8 @@ void main() {
         addTearDown(client.close);
         addTearDown(DanmakuController.clearCache);
         final controller = DanmakuController();
-        var notifications = 0;
-        controller.addListener(() => notifications++);
+        final loading = <bool>[];
+        controller.addListener(() => loading.add(controller.loading));
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -226,7 +226,10 @@ void main() {
         await tester.tap(find.text('Gamma'));
         await tester.pump();
         episodes['91001']!.complete(
-          http.Response('{"total":2,"data":[{"sort":1},{"sort":2}]}', 200),
+          http.Response(
+            '{"total":3,"data":[{"sort":1},{"sort":1.5},{"sort":2}]}',
+            200,
+          ),
         );
         await tester.pump();
         expect(find.text('01'), findsNothing);
@@ -261,7 +264,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(controller.items.single.text, 'latest');
-        expect(notifications, 1);
+        expect(loading, [true, false]);
         expect(find.text('Beta · 第 02 话'), findsOneWidget);
         expect(find.text('手动检索'), findsOneWidget);
         await tester.ensureVisible(find.text('+0.5s'));

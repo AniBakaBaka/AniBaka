@@ -101,7 +101,7 @@ class PlaybackAudioHandler extends BaseAudioHandler with SeekHandler {
         : core.buffering
         ? AudioProcessingState.buffering
         : AudioProcessingState.ready;
-    final error = core.failed ? core.errorMessage : null;
+    final error = core.errorMessage;
     final current = playbackState.value;
     // audio_service projects normal progress from updatePosition/updateTime.
     // Only publish changes it actually consumes, or an explicit seek.
@@ -156,14 +156,17 @@ class PlaybackAudioHandler extends BaseAudioHandler with SeekHandler {
   void _syncMetadata() {
     final controller = _controller!;
     final info = controller.mediaInfo.value;
+    final number = info.episodeNumber;
     final title = info.episode.isNotEmpty
         ? '${info.title} - ${info.episode}'
-        : info.totalEpisodes > 0
-        ? '${info.title} - 第${info.episodeIndex + 1}集'
+        : number != null
+        ? '${info.title} - 第$number集'
         : info.title;
-    final artist = info.totalEpisodes > 1
-        ? '第${info.episodeIndex + 1}集 / 共${info.totalEpisodes}集'
-        : info.title;
+    final artist = info.totalEpisodes <= 1
+        ? info.title
+        : number == null
+        ? '共${info.totalEpisodes}集'
+        : '第$number集 / 共${info.totalEpisodes}集';
     final duration = controller.timeline.value.duration;
     final current = mediaItem.value;
     if (current?.title == title &&

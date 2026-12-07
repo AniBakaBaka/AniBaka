@@ -3,25 +3,23 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive_io.dart';
-import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:media_kit_video/animejanai.dart';
 
-import 'package:baka/core/network_service.dart';
+import 'runtime_package.dart';
 import 'animejanai_types.dart';
 
-class AnimeJaNaiPackage {
+class AnimeJaNaiPackage extends RuntimePackage {
   const AnimeJaNaiPackage(
-    this.name,
-    this.url,
-    this.bytes,
-    this.sha256sum, {
+    super.name,
+    super.url,
+    super.bytes,
+    super.sha256sum, {
     this.files = const {},
     this.model = false,
     this.sevenZip = false,
   });
-  final String name, url, sha256sum;
-  final int bytes;
   final Map<String, String> files;
   final bool model, sevenZip;
 }
@@ -86,7 +84,7 @@ const _modelPackages = [
     model: true,
   ),
 ];
-const animeJaNaiSharpPackages = [
+const _sharpPackages = [
   AnimeJaNaiPackage(
     '2x_AnimeJaNai_HD_V3.1Sharp1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx',
     '$_models/2x_AnimeJaNai_HD_V3.1Sharp1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx',
@@ -133,16 +131,25 @@ const _kernels = <int, (int, String)>{
   ),
 };
 
-List<AnimeJaNaiPackage> animeJaNaiPackages(AnimeJaNaiBackend backend, int? sm) {
+extension on AnimeJaNaiBackend {
+  ({String tag, int bytes, String sha256}) get aji =>
+      this == AnimeJaNaiBackend.tensorRT
+      ? animeJaNaiTensorRT
+      : animeJaNaiDirectML;
+
+  String get runtimeVersion => 'aji-${aji.tag}-trt11.3-dml1.24.4-models6361f4f';
+}
+
+List<AnimeJaNaiPackage> _runtimePackages(AnimeJaNaiBackend backend, int? sm) {
   final isTrt = backend == AnimeJaNaiBackend.tensorRT;
   final kernel = _kernels[sm];
   final kernelName = kernel == null ? 'ptx' : 'sm$sm';
   return [
     AnimeJaNaiPackage(
-      'AJI v0.11.1',
-      'https://github.com/the-database/animejanai-inference/releases/download/v0.11.1/aji-windows-x64.zip',
-      711145,
-      'b51fba253126288f7dc2aca980b93e7191cfd216513513c6e8022be8316afb62',
+      'AJI ${backend.aji.tag}',
+      'https://github.com/the-database/animejanai-inference/releases/download/${backend.aji.tag}/aji-windows-x64.zip',
+      backend.aji.bytes,
+      backend.aji.sha256,
       files: {
         'aji.dll': 'aji.dll',
         'aji_${isTrt ? 'trt' : 'dml'}.dll': 'aji_${isTrt ? 'trt' : 'dml'}.dll',
@@ -196,7 +203,6 @@ List<AnimeJaNaiPackage> animeJaNaiPackages(AnimeJaNaiBackend backend, int? sm) {
 
 class AnimeJaNaiRuntime {
   const AnimeJaNaiRuntime(this.root, this.backend);
-  static const version = 'aji-v0.11.1-trt11.3-dml1.24.4-models6361f4f';
   final Directory root;
   final AnimeJaNaiBackend backend;
   String get inference => '${root.path}/animejanai/inference';
@@ -303,7 +309,8 @@ class AnimeJaNaiRuntime {
 
   Future<bool> available() async {
     try {
-      if (await File('${root.path}/ready').readAsString() != version) {
+      if (await File('${root.path}/ready').readAsString() !=
+          backend.runtimeVersion) {
         return false;
       }
       for (final name in [
@@ -348,37 +355,72 @@ class AnimeJaNaiInstallCancelled implements Exception {
 /// Downloads never target a live runtime. A complete, verified staging tree is
 /// renamed into place, so an interruption cannot make an installation "ready".
 class AnimeJaNaiInstaller extends ChangeNotifier {
-  AnimeJaNaiInstaller({Dio? dio, this.unpacker})
-    : _dio =
-          dio ??
-          NetworkService.createDio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 20),
-              receiveTimeout: const Duration(seconds: 60),
-              headers: {'User-Agent': 'AniBaka-AnimeJaNai-Setup'},
-            ),
-          );
+  AnimeJaNaiInstaller({Dio? dio}) : _dio = dio ?? RuntimePackage.createClient();
   final Dio _dio;
-  final String? unpacker;
-  bool busy = false;
+  bool get busy => _cancel != null;
+  Directory? _staging;
   double? progress;
   String status = '首次开启时下载模型和推理运行库';
   CancelToken? _cancel;
   Process? _process;
-  bool _cancelled = false, _closed = false;
+  bool _closed = false;
 
   void _notify() {
     if (!_closed) notifyListeners();
   }
 
   void cancel() {
-    _cancelled = true;
     _cancel?.cancel();
     _process?.kill();
   }
 
   void _check() {
-    if (_cancelled || _closed) throw const AnimeJaNaiInstallCancelled();
+    if (_closed || _cancel!.isCancelled) {
+      throw const AnimeJaNaiInstallCancelled();
+    }
+  }
+
+  Future<T> _run<T>(Future<T> Function() work) async {
+    if (_closed) throw const AnimeJaNaiInstallCancelled();
+    if (busy) throw StateError('另一项 AnimeJaNai 安装尚未完成');
+    _cancel = CancelToken();
+    try {
+      final result = await work();
+      _check();
+      return result;
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) throw const AnimeJaNaiInstallCancelled();
+      rethrow;
+    } finally {
+      final staging = _staging;
+      if (staging != null) {
+        try {
+          await staging.delete(recursive: true);
+        } on FileSystemException {
+          // Windows can hold a staged file open after extraction.
+        }
+      }
+      _staging = null;
+      _cancel = null;
+      progress = null;
+      _notify();
+    }
+  }
+
+  Future<void> _download(
+    AnimeJaNaiPackage package,
+    File file,
+    String label,
+  ) async {
+    _check();
+    status = label;
+    progress = 0;
+    _notify();
+    await package.download(_dio, file, _cancel!, (percent) {
+      progress = percent / 100;
+      _notify();
+    });
+    progress = null;
   }
 
   Future<void> ensureInterpolation(
@@ -386,333 +428,197 @@ class AnimeJaNaiInstaller extends ChangeNotifier {
     bool allowInstall = true,
     AnimeJaNaiPackage package = animeJaNaiRifePackage,
     AnimeJaNaiPackage model = animeJaNaiRifeModel,
-  }) async {
+  }) => _run(() async {
     final target = Directory(runtime.rifeModels);
-    try {
-      await verifyAnimeJaNaiDownload(
-        File('${target.path}/${model.name}'),
-        model,
-      );
+    if (await model.isInstalled(
+      File('${target.path}/${model.name}'),
+      _cancel!,
+    )) {
       return;
-    } catch (_) {
-      if (!allowInstall) throw StateError('RIFE 补帧模型尚未安装，请重新开启补帧以下载');
     }
-    if (busy) throw StateError('另一项 AnimeJaNai 安装尚未完成');
-    busy = true;
-    _cancelled = false;
-    _cancel = CancelToken();
-    Directory? staging;
-    try {
-      staging = await runtime.root.parent.createTemp('.rife-');
-      final archive = File('${staging.path}/component');
-      status = '下载 RIFE 补帧模型（约 441 MiB）';
-      progress = 0;
-      _notify();
-      var lastNotify = 0;
-      await _dio.download(
-        package.url,
-        archive.path,
-        cancelToken: _cancel,
-        onReceiveProgress: (received, total) {
-          if (received > package.bytes) _cancel?.cancel('模型大小不符');
-          final now = DateTime.now().millisecondsSinceEpoch;
-          if (now - lastNotify > 150 || received == total) {
-            lastNotify = now;
-            progress = (received / package.bytes).clamp(0, 1);
-            _notify();
-          }
-        },
+    if (!allowInstall) throw StateError('RIFE 补帧模型尚未安装，请重新开启补帧以下载');
+    final staging = _staging = await runtime.root.parent.createTemp('.rife-');
+    final archive = File('${staging.path}/component');
+    await _download(package, archive, '下载 RIFE 补帧模型（约 441 MiB）');
+    status = '解压 RIFE 补帧模型';
+    _notify();
+    final payload = await Directory('${staging.path}/payload').create();
+    // Both models share one verified upstream archive. Keep them together on
+    // new installs so selecting another mode does not redownload 441 MiB.
+    final models = identical(package, animeJaNaiRifePackage)
+        ? [animeJaNaiRifeModel, animeJaNaiRifeLiteModel]
+        : [model];
+    final entries = {
+      for (final m in models) 'animejanai/rife/${m.name}': m.name,
+    };
+    if (package.sevenZip) {
+      await _extract7z(
+        archive,
+        payload,
+        directory: 'animejanai/rife',
+        files: entries.keys.toList(),
       );
-      _check();
-      status = '校验并解压 RIFE 补帧模型';
-      progress = null;
-      _notify();
-      await verifyAnimeJaNaiDownload(archive, package);
-      final payload = await Directory('${staging.path}/payload').create();
-      // Both models share one verified upstream archive. Keep them together on
-      // new installs so selecting another mode does not redownload 441 MiB.
-      final models = identical(package, animeJaNaiRifePackage)
-          ? [animeJaNaiRifeModel, animeJaNaiRifeLiteModel]
-          : [model];
-      final entries = {
-        for (final m in models) 'animejanai/rife/${m.name}': m.name,
-      };
-      if (package.sevenZip) {
-        await _extract7z(
-          archive,
-          payload,
-          directory: 'animejanai/rife',
-          files: entries.keys.toList(),
-        );
-        for (final entry in entries.entries) {
-          await File(
-            '${payload.path}/${entry.key}',
-          ).rename('${payload.path}/${entry.value}');
-        }
-        await Directory('${payload.path}/animejanai').delete(recursive: true);
-      } else {
-        await compute(extractAnimeJaNaiZip, (
-          archive.path,
-          payload.path,
-          entries,
-        ));
-      }
-      for (final m in models) {
-        await verifyAnimeJaNaiDownload(File('${payload.path}/${m.name}'), m);
-      }
-      await File('${payload.path}/RIFE_LICENSE.txt').writeAsString(
-        'RIFE: https://github.com/hzwer/ECCV2022-RIFE\n'
-        'ONNX model distributed by mpv-AnimeJaNai 3.7.0, unmodified.\n\n'
-        'MIT License\n\nCopyright (c) Megvii Inc.\n\n'
-        'Permission is hereby granted, free of charge, to any person obtaining a copy '
-        'of this software and associated documentation files (the "Software"), to deal '
-        'in the Software without restriction, including without limitation the rights '
-        'to use, copy, modify, merge, publish, distribute, sublicense, and/or sell '
-        'copies of the Software, and to permit persons to whom the Software is '
-        'furnished to do so, subject to the following conditions:\n\n'
-        'The above copyright notice and this permission notice shall be included in '
-        'all copies or substantial portions of the Software.\n\n'
-        'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR '
-        'IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, '
-        'FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE '
-        'AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER '
-        'LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING '
-        'FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER '
-        'DEALINGS IN THE SOFTWARE.\n',
-      );
-      _check();
-      await target.create(recursive: true);
-      // Add verified models in place, retaining the other mode and all compiled
-      // engines. No live directory is swapped while a player uses its cache.
-      for (final m in models) {
+      for (final entry in entries.entries) {
         await File(
-          '${payload.path}/${m.name}',
-        ).rename('${target.path}/${m.name}');
+          '${payload.path}/${entry.key}',
+        ).rename('${payload.path}/${entry.value}');
       }
-      await File(
-        '${payload.path}/RIFE_LICENSE.txt',
-      ).rename('${target.path}/RIFE_LICENSE.txt');
-      status = 'RIFE 补帧模型已就绪';
-    } catch (_) {
-      if (_cancelled || _closed) throw const AnimeJaNaiInstallCancelled();
-      rethrow;
-    } finally {
-      busy = false;
-      progress = null;
-      _cancel = null;
-      _process = null;
-      if (staging != null && await staging.exists()) {
-        try {
-          await staging.delete(recursive: true);
-        } catch (_) {
-          /* An antivirus scanner may still hold a temporary file. */
-        }
-      }
-      _notify();
+      await Directory('${payload.path}/animejanai').delete(recursive: true);
+    } else {
+      await compute(_extractZip, (archive.path, payload.path, entries));
     }
-  }
+    for (final m in models) {
+      if (!await m.isInstalled(File('${payload.path}/${m.name}'), _cancel!)) {
+        throw StateError('${m.name} 大小或 SHA-256 校验失败');
+      }
+    }
+    await File('${payload.path}/RIFE_LICENSE.txt').writeAsString(
+      'RIFE: https://github.com/hzwer/ECCV2022-RIFE\n'
+      'ONNX model distributed by mpv-AnimeJaNai 3.7.0, unmodified.\n\n'
+      'MIT License\n\nCopyright (c) Megvii Inc.\n\n'
+      'Permission is hereby granted, free of charge, to any person obtaining a copy '
+      'of this software and associated documentation files (the "Software"), to deal '
+      'in the Software without restriction, including without limitation the rights '
+      'to use, copy, modify, merge, publish, distribute, sublicense, and/or sell '
+      'copies of the Software, and to permit persons to whom the Software is '
+      'furnished to do so, subject to the following conditions:\n\n'
+      'The above copyright notice and this permission notice shall be included in '
+      'all copies or substantial portions of the Software.\n\n'
+      'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR '
+      'IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, '
+      'FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE '
+      'AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER '
+      'LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING '
+      'FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER '
+      'DEALINGS IN THE SOFTWARE.\n',
+    );
+    _check();
+    await target.create(recursive: true);
+    // Add verified models in place, retaining the other mode and all compiled
+    // engines. No live directory is swapped while a player uses its cache.
+    for (final m in models) {
+      await File(
+        '${payload.path}/${m.name}',
+      ).rename('${target.path}/${m.name}');
+    }
+    await File(
+      '${payload.path}/RIFE_LICENSE.txt',
+    ).rename('${target.path}/RIFE_LICENSE.txt');
+    status = 'RIFE 补帧模型已就绪';
+  });
 
   Future<void> ensureLook(
     AnimeJaNaiRuntime runtime,
     AnimeJaNaiLook look, {
     bool allowInstall = true,
-    List<AnimeJaNaiPackage> packages = animeJaNaiSharpPackages,
-  }) async {
+  }) => _run(() async {
     if (look == AnimeJaNaiLook.original) return;
     final missing = <AnimeJaNaiPackage>[];
-    for (final package in packages) {
-      try {
-        await verifyAnimeJaNaiDownload(
-          File('${runtime.models}/${package.name}'),
-          package,
-        );
-      } catch (_) {
+    for (final package in _sharpPackages) {
+      if (!await package.isInstalled(
+        File('${runtime.models}/${package.name}'),
+        _cancel!,
+      )) {
         missing.add(package);
       }
     }
     if (missing.isEmpty) return;
     if (!allowInstall) throw StateError('Sharp1 模型尚未安装，请重新选择模型风格以下载');
-    if (busy) throw StateError('另一项 AnimeJaNai 安装尚未完成');
-    busy = true;
-    _cancelled = false;
-    _cancel = CancelToken();
-    Directory? staging;
-    try {
-      staging = await runtime.root.createTemp('.models-');
-      for (final package in missing) {
-        _check();
-        status = '下载 Sharp1 模型';
-        progress = 0;
-        _notify();
-        final file = File('${staging.path}/${package.name}');
-        var lastNotify = 0;
-        await _dio.download(
-          package.url,
-          file.path,
-          cancelToken: _cancel,
-          onReceiveProgress: (received, total) {
-            if (received > package.bytes) _cancel?.cancel('模型大小不符');
-            final now = DateTime.now().millisecondsSinceEpoch;
-            if (now - lastNotify > 150 || received == total) {
-              lastNotify = now;
-              progress = (received / package.bytes).clamp(0, 1);
-              _notify();
-            }
-          },
-        );
-        await verifyAnimeJaNaiDownload(file, package);
-      }
-      _check();
-      for (final package in missing) {
-        await File(
-          '${staging.path}/${package.name}',
-        ).rename('${runtime.models}/${package.name}');
-      }
-      status = 'Sharp1 模型已就绪';
-    } catch (_) {
-      if (_cancelled || _closed) throw const AnimeJaNaiInstallCancelled();
-      rethrow;
-    } finally {
-      busy = false;
-      progress = null;
-      _cancel = null;
-      if (staging != null && await staging.exists()) {
-        await staging.delete(recursive: true);
-      }
-      _notify();
+    final staging = _staging = await runtime.root.createTemp('.models-');
+    for (final package in missing) {
+      await _download(
+        package,
+        File('${staging.path}/${package.name}'),
+        '下载 Sharp1 模型',
+      );
     }
-  }
+    _check();
+    for (final package in missing) {
+      await File(
+        '${staging.path}/${package.name}',
+      ).rename('${runtime.models}/${package.name}');
+    }
+    status = 'Sharp1 模型已就绪';
+  });
 
   Future<AnimeJaNaiRuntime> ensure(
     Directory directory,
     AnimeJaNaiBackend backend, {
     int? sm,
     bool allowInstall = true,
-    List<AnimeJaNaiPackage>? packages,
-    List<String>? requiredFiles,
-  }) async {
+  }) => _run(() async {
     final suffix = backend == AnimeJaNaiBackend.tensorRT
         ? '-sm${sm ?? 'ptx'}'
         : '';
     final target = Directory(
-      '${directory.path}/${AnimeJaNaiRuntime.version}-${backend.name}$suffix',
+      '${directory.path}/${backend.runtimeVersion}-${backend.name}$suffix',
     );
     final runtime = AnimeJaNaiRuntime(target, backend);
     if (await runtime.available()) return runtime;
     if (!allowInstall) throw StateError('AnimeJaNai 运行库未安装，请在实验室中重新开启以下载');
-    if (busy) throw StateError('另一项 AnimeJaNai 安装尚未完成');
-    busy = true;
-    _cancelled = false;
-    _cancel = CancelToken();
-    Directory? staging;
-    Directory? previous;
-    try {
-      await directory.create(recursive: true);
-      staging = await directory.createTemp('.install-');
-      final payload = Directory('${staging.path}/payload');
-      final inf = Directory('${payload.path}/animejanai/inference');
-      final models = Directory('${payload.path}/animejanai/onnx');
-      await inf.create(recursive: true);
-      await models.create(recursive: true);
-      final selected = packages ?? animeJaNaiPackages(backend, sm);
-      for (var i = 0; i < selected.length; i++) {
-        _check();
-        final p = selected[i];
-        final archive = File('${staging.path}/download-$i');
-        status = '下载 ${p.name}（${i + 1}/${selected.length}）';
-        progress = 0;
-        _notify();
-        var lastNotify = 0;
-        await _dio.download(
-          p.url,
-          archive.path,
-          cancelToken: _cancel,
-          onReceiveProgress: (received, total) {
-            if (received > p.bytes) _cancel?.cancel('文件大小与固定版本不符');
-            final now = DateTime.now().millisecondsSinceEpoch;
-            if (now - lastNotify > 150 || received == total) {
-              lastNotify = now;
-              progress = (received / p.bytes).clamp(0, 1);
-              _notify();
-            }
-          },
-        );
-        _check();
-        status = '校验 ${p.name}…';
-        progress = null;
-        _notify();
-        await verifyAnimeJaNaiDownload(archive, p);
-        _check();
-        status = '安装 ${p.name}…';
-        _notify();
-        if (p.model) {
-          await archive.copy('${models.path}/${p.name}');
-        } else if (p.sevenZip) {
-          await _extract7z(archive, payload);
-        } else {
-          await compute(extractAnimeJaNaiZip, (
-            archive.path,
-            inf.path,
-            p.files,
-          ));
-        }
-        _check();
-        await archive.delete();
+    await directory.create(recursive: true);
+    final staging = _staging = await directory.createTemp('.install-');
+    final payload = Directory('${staging.path}/payload');
+    final inf = Directory('${payload.path}/animejanai/inference');
+    final models = Directory('${payload.path}/animejanai/onnx');
+    await inf.create(recursive: true);
+    await models.create(recursive: true);
+    final selected = _runtimePackages(backend, sm);
+    for (var i = 0; i < selected.length; i++) {
+      _check();
+      final p = selected[i];
+      final archive = File('${staging.path}/download-$i');
+      await _download(p, archive, '下载 ${p.name}（${i + 1}/${selected.length}）');
+      status = '安装 ${p.name}…';
+      _notify();
+      if (p.model) {
+        await archive.rename('${models.path}/${p.name}');
+        continue;
       }
-      await File('${payload.path}/animejanai.conf').writeAsString(
-        '[global]\nconfig_version=2\nbackend=${backend.label}\nlogging=yes\n',
-        flush: true,
-      );
-      await File('${payload.path}/THIRD_PARTY_NOTICES.txt').writeAsString(
-        'AnimeJaNai models by the-database, unmodified, CC BY-NC-SA 4.0.\n'
-        'https://github.com/the-database/mpv-AnimeJaNai/tree/6361f4fe059d22984f9074860a4a227489a5d464\n'
-        'https://creativecommons.org/licenses/by-nc-sa/4.0/\n'
-        'AJI v0.11.1: https://github.com/the-database/animejanai-inference/tree/v0.11.1\n'
-        'TensorRT/CUDA: NVIDIA, distributed under the included runtime licenses.\n'
-        'ONNX Runtime and DirectML: Microsoft, see licenses in animejanai/inference.\n',
-      );
-      await File(
-        '${payload.path}/ready',
-      ).writeAsString(AnimeJaNaiRuntime.version, flush: true);
-      if (requiredFiles != null) {
-        for (final name in requiredFiles) {
-          if (!await File('${inf.path}/$name').exists()) {
-            throw StateError('运行库缺少 $name');
-          }
-        }
-      } else if (!await AnimeJaNaiRuntime(payload, backend).available()) {
-        throw StateError('下载包缺少必需的 AnimeJaNai 运行文件');
+      if (p.sevenZip) {
+        await _extract7z(archive, payload);
+      } else {
+        await compute(_extractZip, (archive.path, inf.path, p.files));
       }
       _check();
-      if (await target.exists()) {
-        previous = await target.rename('${staging.path}/previous');
-      }
-      try {
-        await payload.rename(target.path);
-      } catch (_) {
-        if (previous != null) await previous.rename(target.path);
-        rethrow;
-      }
-      status = '${backend.label} 运行库已就绪';
-      return runtime;
-    } catch (_) {
-      if (_cancelled || _closed) throw const AnimeJaNaiInstallCancelled();
-      rethrow;
-    } finally {
-      busy = false;
-      progress = null;
-      _cancel = null;
-      _process = null;
-      if (staging != null && await staging.exists()) {
-        try {
-          await staging.delete(recursive: true);
-        } catch (_) {
-          /* A scanner may hold a temporary file. */
-        }
-      }
-      _notify();
+      await archive.delete();
     }
-  }
+    await File('${payload.path}/animejanai.conf').writeAsString(
+      '[global]\nconfig_version=2\nbackend=${backend.label}\nlogging=yes\n',
+      flush: true,
+    );
+    await File('${payload.path}/THIRD_PARTY_NOTICES.txt').writeAsString(
+      'AnimeJaNai models by the-database, unmodified, CC BY-NC-SA 4.0.\n'
+      'https://github.com/the-database/mpv-AnimeJaNai/tree/6361f4fe059d22984f9074860a4a227489a5d464\n'
+      'https://creativecommons.org/licenses/by-nc-sa/4.0/\n'
+      'AJI ${backend.aji.tag}: https://github.com/the-database/animejanai-inference/tree/${backend.aji.tag}\n'
+      'TensorRT/CUDA: NVIDIA, distributed under the included runtime licenses.\n'
+      'ONNX Runtime and DirectML: Microsoft, see licenses in animejanai/inference.\n',
+    );
+    await File(
+      '${payload.path}/ready',
+    ).writeAsString(backend.runtimeVersion, flush: true);
+    if (!await AnimeJaNaiRuntime(payload, backend).available()) {
+      throw StateError('下载包缺少必需的 AnimeJaNai 运行文件');
+    }
+    _check();
+    final previous = await target.exists()
+        ? await target.rename('${staging.path}/previous')
+        : null;
+    try {
+      await payload.rename(target.path);
+    } catch (_) {
+      if (previous != null) {
+        // Preserve the previous installation if Windows also blocks the restore.
+        _staging = null;
+        await previous.rename(target.path);
+        _staging = staging;
+      }
+      rethrow;
+    }
+    status = '${backend.label} 运行库已就绪';
+    return runtime;
+  });
 
   Future<void> _extract7z(
     File archive,
@@ -721,7 +627,6 @@ class AnimeJaNaiInstaller extends ChangeNotifier {
     List<String> files = const [],
   }) async {
     final tool =
-        unpacker ??
         '${File(Platform.resolvedExecutable).parent.path}/data/animejanai/7za.exe';
     if (!await File(tool).exists()) {
       throw StateError('安装包缺少 AnimeJaNai 解压工具，请重新安装应用');
@@ -747,6 +652,7 @@ class AnimeJaNaiInstaller extends ChangeNotifier {
       archive.path,
       ...files,
     ]);
+    if (_closed || _cancel!.isCancelled) _process!.kill();
     final output = _process!.stdout.drain<void>();
     final errors = _process!.stderr.drain<void>();
     final exit = await _process!.exitCode;
@@ -762,13 +668,6 @@ class AnimeJaNaiInstaller extends ChangeNotifier {
     cancel();
     _dio.close(force: true);
     super.dispose();
-  }
-}
-
-Future<void> verifyAnimeJaNaiDownload(File file, AnimeJaNaiPackage p) async {
-  if (await file.length() != p.bytes ||
-      (await sha256.bind(file.openRead()).first).toString() != p.sha256sum) {
-    throw StateError('${p.name} 大小或 SHA-256 校验失败，请重试');
   }
 }
 
@@ -795,7 +694,7 @@ void validateAnimeJaNaiArchiveListing(
   }
 }
 
-void extractAnimeJaNaiZip((String, String, Map<String, String>) args) {
+void _extractZip((String, String, Map<String, String>) args) {
   final input = InputFileStream(args.$1);
   try {
     final archive = ZipDecoder().decodeStream(input);

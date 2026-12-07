@@ -30,14 +30,13 @@ class BgmFollowPill extends StatelessWidget {
     final followIcon = visual?.$2 ?? Icons.add_rounded;
     final followLabel = status?.label ?? '追番';
 
-    return Container(
-      height: 32,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        color: followColor.withValues(alpha: 0.08),
+    return Material(
+      color: followColor.withValues(alpha: 0.08),
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: followColor.withValues(alpha: 0.14)),
+        side: BorderSide(color: followColor.withValues(alpha: 0.14)),
       ),
+      clipBehavior: Clip.antiAlias,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -45,6 +44,7 @@ class BgmFollowPill extends StatelessWidget {
             PlatformTooltip(
               message: subjectId == null ? 'Bangumi 评分' : '查看 Bangumi 详情',
               child: InkWell(
+                borderRadius: BorderRadius.circular(6),
                 onTap: subjectId == null
                     ? null
                     : () => BgmDetailPage.show(
@@ -54,11 +54,11 @@ class BgmFollowPill extends StatelessWidget {
                         imageUrl: bgmInfo.imageUrl,
                         initialScore: score,
                       ),
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 36),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 2,
-                    vertical: 5,
+                    horizontal: 8,
+                    vertical: 6,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -85,17 +85,17 @@ class BgmFollowPill extends StatelessWidget {
             Container(
               width: 1,
               height: 16,
-              margin: const EdgeInsets.symmetric(horizontal: 8),
               color: theme.dividerColor.withValues(alpha: 0.32),
             ),
           ],
           PlatformTooltip(
             message: status == null ? '追番' : '已标记为「${status!.label}」，点击修改',
             child: InkWell(
-              onTap: onFollowPressed,
               borderRadius: BorderRadius.circular(6),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 5),
+              onTap: onFollowPressed,
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 36),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [

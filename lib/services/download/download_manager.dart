@@ -17,7 +17,6 @@ import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
 import 'package:baka/utils/gallery_permission.dart';
-import 'package:baka/utils/title_matcher.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:file/local.dart';
@@ -655,8 +654,8 @@ class DownloadService {
       try {
         final danmuList = await DanmakuController.fetchDanmaku(
           subjectId: task.bgmId!,
-          episodeIndex: task.episodeNumber!,
-          titles: buildSearchTitles([task.title]),
+          episodeNumber: task.episodeNumber!,
+          title: task.title,
           abortTrigger: token.whenCancel.then((_) {}),
         );
         _throwIfCancelled(token);

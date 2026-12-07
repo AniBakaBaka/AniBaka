@@ -20,7 +20,7 @@ class AnimeJaNaiService extends ChangeNotifier {
   static final instance = AnimeJaNaiService();
   final AnimeJaNaiInstaller installer;
   bool enabled = false;
-  bool _preparing = false, _closed = false;
+  bool _closed = false;
   AnimeJaNaiBackend backend = AnimeJaNaiBackend.auto;
   AnimeJaNaiProfile profile = AnimeJaNaiProfile.balanced;
   AnimeJaNaiLook look = AnimeJaNaiLook.original;
@@ -37,11 +37,11 @@ class AnimeJaNaiService extends ChangeNotifier {
   String? error;
   int revision = 0;
   int _setupGeneration = 0;
-  bool get busy => _preparing || installer.busy;
+  bool get busy => _setup != null || installer.busy;
   String get status => busy
       ? installer.status
       : error ?? (runtime == null ? '未安装' : '${runtime!.backend.label} 环境已就绪');
-  Future<void> _installs = Future<void>.value();
+  Future<bool>? _setup;
 
   void _notify() {
     if (!_closed) notifyListeners();
@@ -77,71 +77,70 @@ class AnimeJaNaiService extends ChangeNotifier {
     if (enabled) await _prepare(allowInstall: false);
   }
 
-  Future<AnimeJaNaiRuntime> runtimeFor(
-    AnimeJaNaiBackend selected, {
-    bool allowInstall = true,
-  }) {
-    final result = _installs.then((_) async {
-      final directory = await Instances.desktopDataDirectory(
-        'tools/animejanai',
-      );
-      final ready = await installer.ensure(
-        directory,
-        selected,
-        sm: gpu?.sm,
-        allowInstall: allowInstall,
-      );
-      await installer.ensureLook(ready, look, allowInstall: allowInstall);
-      if (interpolation) {
-        await installer.ensureInterpolation(
-          ready,
-          allowInstall: allowInstall,
-          model: animeJaNaiInterpolationModel(interpolationMode),
-        );
+  Future<bool> _withSetup(Future<void> Function(void Function()) prepare) {
+    final generation = _setupGeneration;
+    void check() {
+      if (_closed || generation != _setupGeneration) {
+        throw const AnimeJaNaiInstallCancelled();
       }
-      return ready;
+    }
+
+    error = null;
+    final result = _setup = Future.microtask(() async {
+      try {
+        check();
+        await prepare(check);
+        check();
+        return true;
+      } catch (e) {
+        error = '$e';
+        return false;
+      } finally {
+        _setup = null;
+        _notify();
+      }
     });
-    _installs = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _notify();
     return result;
   }
 
-  Future<bool> _prepare({required bool allowInstall}) async {
-    final generation = _setupGeneration;
-    _preparing = true;
-    error = null;
-    _notify();
-    try {
+  Future<bool> _prepare({
+    required bool allowInstall,
+    bool changeBackend = false,
+  }) => _withSetup((check) async {
+    var ready = runtime;
+    if (ready == null || changeBackend) {
       if (backend != AnimeJaNaiBackend.directML) {
         gpu ??= await compute((_) => AnimeJaNaiGpu.probe(), null);
       }
-      if (_closed || generation != _setupGeneration) {
-        throw const AnimeJaNaiInstallCancelled();
-      }
-      final selected = selectAnimeJaNaiBackend(backend, gpu);
-      final ready = await runtimeFor(selected, allowInstall: allowInstall);
-      if (_closed || generation != _setupGeneration) {
-        throw const AnimeJaNaiInstallCancelled();
-      }
-      runtime = ready;
-      return true;
-    } catch (e) {
-      error = e.toString();
-      return false;
-    } finally {
-      _preparing = false;
-      _notify();
+      final directory = await Instances.desktopDataDirectory(
+        'tools/animejanai',
+      );
+      check();
+      ready = await installer.ensure(
+        directory,
+        selectAnimeJaNaiBackend(backend, gpu),
+        sm: gpu?.sm,
+        allowInstall: allowInstall,
+      );
     }
-  }
+    check();
+    await installer.ensureLook(ready, look, allowInstall: allowInstall);
+    if (interpolation) {
+      check();
+      await installer.ensureInterpolation(
+        ready,
+        allowInstall: allowInstall,
+        model: animeJaNaiInterpolationModel(interpolationMode),
+      );
+    }
+    check();
+    runtime = ready;
+  });
 
   Future<void> setEnabled(bool value) async {
-    if (!Platform.isWindows || busy) return;
-    if (value) {
-      if (runtime == null) {
-        if (!await _prepare(allowInstall: true)) return;
-      } else if (!await _prepareOptions(interpolation: interpolation)) {
-        return;
-      }
-    }
+    if (_closed || !Platform.isWindows || busy) return;
+    if (value && !await _prepare(allowInstall: true)) return;
     enabled = value;
     error = null;
     await Instances.sp.setBool('animejanai_enabled', value);
@@ -153,11 +152,12 @@ class AnimeJaNaiService extends ChangeNotifier {
     if (busy || value == backend) return;
     final previous = backend;
     backend = value;
-    if (enabled && !await _prepare(allowInstall: true)) {
+    if (enabled && !await _prepare(allowInstall: true, changeBackend: true)) {
       backend = previous;
       _notify();
       return;
     }
+    if (!enabled) runtime = null;
     await Instances.sp.setString('animejanai_backend', value.name);
     revision++;
     _notify();
@@ -173,53 +173,32 @@ class AnimeJaNaiService extends ChangeNotifier {
 
   Future<void> setLook(AnimeJaNaiLook value) async {
     if (busy || value == look) return;
-    _preparing = true;
-    error = null;
-    _notify();
-    try {
-      if (enabled && runtime != null) {
-        await installer.ensureLook(runtime!, value);
-      }
-      look = value;
-      error = null;
-      await Instances.sp.setString('animejanai_look', value.name);
-      revision++;
-    } catch (e) {
-      error = '$e';
-    } finally {
-      _preparing = false;
+    if (enabled &&
+        runtime != null &&
+        !await _withSetup((_) => installer.ensureLook(runtime!, value))) {
+      return;
     }
+    look = value;
+    error = null;
+    await Instances.sp.setString('animejanai_look', value.name);
+    revision++;
     _notify();
   }
 
-  Future<bool> _prepareOptions({required bool interpolation}) async {
-    _preparing = true;
-    error = null;
-    _notify();
-    try {
-      await installer.ensureLook(runtime!, look);
-      if (interpolation) {
-        await installer.ensureInterpolation(
+  Future<bool> _prepareInterpolation(AnimeJaNaiInterpolationMode mode) =>
+      _withSetup(
+        (_) => installer.ensureInterpolation(
           runtime!,
-          model: animeJaNaiInterpolationModel(interpolationMode),
-        );
-      }
-      return true;
-    } catch (e) {
-      error = '$e';
-      return false;
-    } finally {
-      _preparing = false;
-      _notify();
-    }
-  }
+          model: animeJaNaiInterpolationModel(mode),
+        ),
+      );
 
   Future<void> setInterpolation(bool value) async {
     if (busy || value == interpolation) return;
     if (value &&
         enabled &&
         runtime != null &&
-        !await _prepareOptions(interpolation: true)) {
+        !await _prepareInterpolation(interpolationMode)) {
       return;
     }
     interpolation = value;
@@ -239,42 +218,42 @@ class AnimeJaNaiService extends ChangeNotifier {
 
   Future<void> setInterpolationMode(AnimeJaNaiInterpolationMode value) async {
     if (busy || value == interpolationMode) return;
-    _preparing = true;
-    error = null;
-    _notify();
-    try {
-      if (enabled && interpolation && runtime != null) {
-        await installer.ensureInterpolation(
-          runtime!,
-          model: animeJaNaiInterpolationModel(value),
-        );
-      }
-      interpolationMode = value;
-      await Instances.sp.setString('animejanai_interpolation_mode', value.name);
-      revision++;
-    } catch (e) {
-      error = '$e';
-    } finally {
-      _preparing = false;
-      _notify();
+    if (enabled &&
+        interpolation &&
+        runtime != null &&
+        !await _prepareInterpolation(value)) {
+      return;
     }
-  }
-
-  void adjustPicture(AnimeJaNaiAdjustment key, double value) {
-    if (picture[key] == value) return;
-    picture[key] = value;
+    interpolationMode = value;
+    error = null;
+    await Instances.sp.setString('animejanai_interpolation_mode', value.name);
     revision++;
     _notify();
   }
 
-  Future<void> savePicture() =>
-      Instances.sp.setString('animejanai_picture', picture.toStorage());
+  Future<void> adjustPicture(AnimeJaNaiAdjustment key, double value) async {
+    if (picture[key] == value) return;
+    picture[key] = value;
+    await _savePicture();
+  }
+
+  Future<void> resetPicture() async {
+    if (AnimeJaNaiAdjustment.values.every((key) => picture[key] == 0)) return;
+    picture = AnimeJaNaiPicture();
+    await _savePicture();
+  }
+
+  Future<void> _savePicture() {
+    revision++;
+    _notify();
+    return Instances.sp.setString('animejanai_picture', picture.toStorage());
+  }
 
   Future<void> close() async {
     _closed = true;
     installer.removeListener(_notify);
     cancelSetup();
-    await _installs;
+    await _setup;
     installer.dispose();
   }
 
@@ -304,7 +283,6 @@ class NativeAnimeJaNaiPlayer extends AnimeJaNaiPlayer {
   VideoProperties? _state;
   int? _handle;
   bool _closed = false;
-  Future<Map<String, String>>? _reading;
 
   Future<void> _attach() async {
     final handle = await player.handle;
@@ -312,8 +290,12 @@ class NativeAnimeJaNaiPlayer extends AnimeJaNaiPlayer {
     _handle = handle;
     final state = _state = _bridge.attach(handle);
     state.addListener(notifyListeners);
-    state.values.addAll(await _bridge.snapshot(handle));
-    if (!_closed) notifyListeners();
+    final initial = await _bridge.snapshot(handle);
+    if (_closed) return;
+    for (final entry in initial.entries) {
+      state.values.putIfAbsent(entry.key, () => entry.value);
+    }
+    notifyListeners();
   }
 
   @override
@@ -327,10 +309,7 @@ class NativeAnimeJaNaiPlayer extends AnimeJaNaiPlayer {
   Future<String> property(String name, {bool fresh = false}) async {
     await _ready;
     if (fresh && !_closed) {
-      final values = await (_reading ??= _bridge
-          .snapshot(_handle!)
-          .whenComplete(() => _reading = null));
-      _state!.values.addAll(values);
+      return (await _bridge.snapshot(_handle!))[name] ?? '';
     }
     return _state?.values[name] ?? '';
   }
@@ -372,7 +351,7 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
   final Future<Directory> Function()? logDirectory;
   AnimeJaNaiStatus status = AnimeJaNaiStatus.off;
   AnimeJaNaiPlayer? _player;
-  AnimeJaNaiRuntime? _applied, _preferenceRuntime;
+  AnimeJaNaiRuntime? _applied;
   AnimeJaNaiBackend? _decoderBackend;
   String? _configurationError;
   File? _stats;
@@ -380,14 +359,20 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
   int _generation = 0, _revision = 0;
   bool _disposed = false, _polling = false, _configured = false;
   bool _filterAttached = false, _configuring = false;
-  bool _wePaused = false, _pausePending = false, _manualResume = false;
+  bool _wePaused = false, _manualResume = false;
   Future<void>? _pauseOperation;
   bool _recovering = false;
   bool _updating = false;
   Future<void> _updates = Future<void>.value();
   StreamSubscription<FileSystemEvent>? _statsChanges;
+  Future<void>? _watchClosed;
   bool _scheduled = false, _dirty = false, _logDirty = true;
   String _lastLog = '';
+  static final _resolution = RegExp(r'New Video Resolution: (\d+)x(\d+)');
+  static final _interpolation = RegExp(
+    r'RIFE v(\d+) Interpolation ([\d.]+)x[^\r\n]*New Video FPS: ([\d.]+)',
+    caseSensitive: false,
+  );
   AnimeJaNaiLook? _appliedLook;
   int? _appliedSlot;
   final _picture = <String, (String, double)>{};
@@ -439,30 +424,25 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
   void attach(AnimeJaNaiPlayer player) {
     detach();
     player.addListener(_requestUpdate);
-    _generation++;
     _updating = false;
     _player = player;
-    _configured = false;
-    _filterAttached = false;
-    _ownedFilters.clear();
-    _decoderBackend = null;
-    _timer?.cancel();
+    _manualResume = false;
     _picture.clear();
     _comparing = false;
     _wasBuilding = false;
   }
 
-  void detach() {
+  Future<void> detach() async {
     _player?.removeListener(_requestUpdate);
     _player?.dispose();
     _generation++;
-    _stopMonitoring();
     _player = null;
     _configured = false;
     _filterAttached = false;
     _ownedFilters.clear();
     _decoderBackend = null;
     _wePaused = false;
+    await _stopMonitoring();
   }
 
   bool _current(int generation, AnimeJaNaiPlayer player) =>
@@ -473,7 +453,6 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
     if (_disposed || player == null) return;
     final generation = _generation;
     _applied = service.runtime;
-    _preferenceRuntime = service.runtime;
     _configurationError = null;
     _configured = false;
     _wasBuilding = false;
@@ -539,17 +518,25 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
     opened();
   }
 
-  void _stopMonitoring() {
+  Future<void>? _stopMonitoring() {
     _timer?.cancel();
     _timer = null;
-    _statsChanges?.cancel();
+    _watchClosed = _statsChanges?.cancel() ?? _watchClosed;
     _statsChanges = null;
+    return _watchClosed;
   }
 
   /// Called for both UI and remote playback events. A manual unpause during
   /// compilation relinquishes the pause lease, so a later pause is preserved.
   void playingChanged(bool playing) {
-    if (playing && !_pausePending && _wePaused) {
+    if (_wasBuilding && _configured) {
+      if (playing) {
+        _timer?.cancel();
+        _timer = null;
+      }
+      _requestUpdate();
+    }
+    if (playing && _pauseOperation == null && _wePaused) {
       _wePaused = false;
       _manualResume = true;
     }
@@ -593,6 +580,15 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
         caseSensitive: false,
       ).hasMatch(text);
 
+  Future<void> _pause(AnimeJaNaiPlayer player) async {
+    _wePaused = true;
+    try {
+      await (_pauseOperation = player.pause());
+    } finally {
+      _pauseOperation = null;
+    }
+  }
+
   Future<void> _releasePause(AnimeJaNaiPlayer player, int generation) async {
     await _pauseOperation;
     if (!_current(generation, player)) return;
@@ -622,7 +618,7 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
                   status.phase == AnimeJaNaiPhase.off)) {
             return;
           }
-          if (_configured && next == _preferenceRuntime) {
+          if (_configured && next == _applied) {
             if (!service.enabled) {
               // AJI's runtime API switches to passthrough without rebuilding
               // the filter chain or invalidating frames held by the renderer.
@@ -683,13 +679,6 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
             }
             _set(AnimeJaNaiPhase.waiting, '等待超分画面');
             opened();
-          } else if (service.enabled &&
-              next != null &&
-              next == _preferenceRuntime &&
-              _decoderBackend == next.backend) {
-            // Re-enabling on the same media reuses its player and decoder.
-            await configure();
-            if (_current(generation, player)) opened();
           } else {
             await _releasePause(player, generation);
             // Both render APIs can present either backend through mpv's format
@@ -721,11 +710,11 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
     _scheduled = true;
     scheduleMicrotask(() {
       _scheduled = false;
-      unawaited(poll());
+      unawaited(_updateStatus());
     });
   }
 
-  Future<void> poll() async {
+  Future<void> _updateStatus() async {
     final player = _player;
     final stats = _stats;
     if (_disposed ||
@@ -819,18 +808,21 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
       }
       if (_logDirty) {
         _logDirty = false;
-        _lastLog = await stats.exists() ? await stats.readAsString() : '';
+        final contents = await stats.exists() ? await stats.readAsString() : '';
+        if (!_current(generation, player)) {
+          _logDirty = true;
+          return;
+        }
+        if (contents.isNotEmpty || !_wasBuilding) _lastLog = contents;
       }
       final log = _lastLog;
       if (!_current(generation, player)) return;
+      if (log.contains('build FAILED') || log.contains('ERROR:')) {
+        await _recover(log, generation, player);
+        return;
+      }
       if (log.contains('Building TensorRT engine')) {
         _wasBuilding = true;
-        // AJI requires poll commands while a manually paused filter builds.
-        // This timer exists only during engine compilation.
-        _timer ??= Timer.periodic(const Duration(milliseconds: 500), (_) {
-          _logDirty = true;
-          _requestUpdate();
-        });
         _set(
           AnimeJaNaiPhase.building,
           '正在编译 TensorRT 引擎，完成后自动生效',
@@ -840,33 +832,27 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
             !_manualResume &&
             player.playing &&
             (canPause?.call() ?? true)) {
-          _pausePending = true;
-          _wePaused = true;
-          try {
-            _pauseOperation = player.pause();
-            await _pauseOperation;
-          } finally {
-            _pauseOperation = null;
-            _pausePending = false;
-          }
+          await _pause(player);
         }
         if (!_current(generation, player)) return;
-        // A paused filter receives no frames: explicitly wake its async builder.
-        await player.command(['vf-command', 'anibaka_aji', 'poll', '1']);
+        // Playing frames drive AJI. A paused filter needs an explicit wakeup.
+        if (!player.playing && _timer == null) {
+          _timer = Timer(const Duration(milliseconds: 500), () {
+            _timer = null;
+            _requestUpdate();
+          });
+          await player.command(['vf-command', 'anibaka_aji', 'poll', '1']);
+        }
         return;
       }
       _timer?.cancel();
       _timer = null;
       final refreshPausedFrame = _wasBuilding && !player.playing && !_wePaused;
       _wasBuilding = false;
-      await _releasePause(player, generation);
+      if (_wePaused) await _releasePause(player, generation);
       if (!_current(generation, player)) return;
       if (refreshPausedFrame && !player.playing) {
         await player.command(['seek', '0', 'relative+exact']);
-        return;
-      }
-      if (log.contains('build FAILED') || log.contains('ERROR:')) {
-        await _recover(log, generation, player);
         return;
       }
       final values = player.values;
@@ -875,9 +861,7 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
       if (width == 0 || height == 0) return;
       final outWidth = int.tryParse(values['video-out-params/w'] ?? '') ?? 0;
       final outHeight = int.tryParse(values['video-out-params/h'] ?? '') ?? 0;
-      final resolution = RegExp(
-        r'New Video Resolution: (\d+)x(\d+)',
-      ).allMatches(log).lastOrNull;
+      final resolution = _resolution.allMatches(log).lastOrNull;
       final upscaled =
           log.contains('Applied Model:') &&
           outWidth ==
@@ -888,10 +872,9 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
               (resolution == null
                   ? height * 2
                   : int.parse(resolution.group(2)!));
-      final rife = RegExp(
-        r'RIFE v(\d+) Interpolation ([\d.]+)x[^\r\n]*New Video FPS: ([\d.]+)',
-        caseSensitive: false,
-      ).firstMatch(log);
+      final rife = service.interpolation
+          ? _interpolation.firstMatch(log)
+          : null;
       final interpolated =
           rife != null &&
           rife.group(1) ==
@@ -915,8 +898,6 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
           '${_applied!.backend.label} · ${service.profile.label} · ${service.look.label} · $width×$height → $outWidth×$outHeight$frames',
           details: '输入：$_inputDescription\n$log',
         );
-        _statsChanges?.cancel();
-        _statsChanges = null;
       } else if (log.contains('No Chains Activated')) {
         await _recover(
           '当前片源不匹配所选处理方案（支持最高 1080p、61 fps 输入）\n$log',
@@ -970,11 +951,12 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
   }
 
   @override
-  void dispose() {
+  Future<void> dispose() {
     _disposed = true;
-    detach();
+    final stopped = detach();
     service.removeListener(_changed);
     super.dispose();
+    return stopped;
   }
 
   Future<void> _removeFilter(AnimeJaNaiPlayer player, int generation) async {
@@ -1012,15 +994,7 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
         if (!_current(generation, player)) throw StateError('播放会话已改变');
         _set(AnimeJaNaiPhase.preparing, '正在生成同帧原画 / 超分对比');
         if (player.playing) {
-          _wePaused = true;
-          _pausePending = true;
-          try {
-            _pauseOperation = player.pause();
-            await _pauseOperation;
-          } finally {
-            _pauseOperation = null;
-            _pausePending = false;
-          }
+          await _pause(player);
         }
         final position = double.tryParse(
           await player.property('time-pos', fresh: true),

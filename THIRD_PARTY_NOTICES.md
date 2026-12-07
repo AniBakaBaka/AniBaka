@@ -6,7 +6,8 @@
   and <https://github.com/the-database/mpv-winbuild>.
 - 7-Zip 26.02 standalone console: <https://www.7-zip.org/>; its complete license
   is installed under `data/licenses/animejanai/` together with source notices.
-- AJI v0.11.1: <https://github.com/the-database/animejanai-inference/tree/v0.11.1>.
+- AJI for DirectML uses [v0.19.0](https://github.com/the-database/animejanai-inference/tree/v0.19.0).
+  The TensorRT backend uses [v0.11.1](https://github.com/the-database/animejanai-inference/tree/v0.11.1).
 - Unmodified AnimeJaNai ONNX models by the-database are downloaded separately,
   under CC BY-NC-SA 4.0 (including its noncommercial restriction):
   <https://github.com/the-database/mpv-AnimeJaNai/tree/6361f4fe059d22984f9074860a4a227489a5d464>.
@@ -58,6 +59,13 @@ source file.
 
 The complete license is included at `assets/eva-icons-LICENSE.txt` and is
 packaged with the application.
+
+## Android libmpv
+
+Android ARM builds use the [Vidzer libmpv build v1.1.11-vidzer.1](https://github.com/vidzer-app/libmpv-android-video-build/releases/tag/v1.1.11-vidzer.1)
+with libplacebo's OpenGL renderer and the media_kit Android helper. The
+[tagged build recipes and patches](https://github.com/vidzer-app/libmpv-android-video-build/tree/v1.1.11-vidzer.1/buildscripts)
+identify the corresponding mpv, FFmpeg, libplacebo and other component sources.
 
 ## media_kit_video Windows bridge
 

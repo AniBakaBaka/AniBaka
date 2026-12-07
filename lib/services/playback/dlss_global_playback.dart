@@ -51,17 +51,24 @@ class DlssGlobalPlayback extends ChangeNotifier {
   static const _key = 'dlss5_global_playback_enabled';
   static const _effectsKey = 'dlss5_global_playback_effects';
   final _bridge = VideoEnhancementBridge.instance;
-  bool enabled = false, busy = false;
-  String status = '已关闭';
+  bool enabled = false;
+  bool get busy => _cancel != null;
+  String? _installStatus;
+  String? _activeFrameRuntime;
+  String get status =>
+      _installStatus ??
+      (enabled
+          ? (_bridge.dlssStatus.value.isEmpty
+                ? '等待视频画面'
+                : _bridge.dlssStatus.value)
+          : '已关闭');
   String? error;
   CancelToken? _cancel;
-  DlssRuntimeInstaller? _installer;
-  String? _runtime, _cache, _fgRuntime;
   DlssPlaybackEffects effects = DlssPlaybackEffects();
 
   Future<void> initialize() async {
     if (!Platform.isWindows) return;
-    _bridge.dlssStatus.addListener(_statusChanged);
+    _bridge.dlssStatus.addListener(notifyListeners);
     final saved = Instances.sp.getString(_effectsKey);
     if (saved != null) {
       effects = DlssPlaybackEffects.fromJson(jsonDecode(saved));
@@ -74,118 +81,88 @@ class DlssGlobalPlayback extends ChangeNotifier {
     if (active) await setEnabled(true, allowInstall: false);
   }
 
-  void _statusChanged() {
-    final next = _bridge.dlssStatus.value;
-    if (status == next) return;
-    status = next;
-    notifyListeners();
-  }
+  Future<void> setEnabled(bool value, {bool allowInstall = true}) =>
+      _apply(enabledSetting: value, allowInstall: allowInstall);
 
-  Future<void> setEnabled(bool value, {bool allowInstall = true}) async {
-    if (busy || !Platform.isWindows) return;
-    busy = true;
-    error = null;
-    notifyListeners();
-    try {
-      if (value) await _prepare(allowInstall);
-      await _configure(value);
-      enabled = value;
-      await Instances.sp.setBool(_key, value);
-      status = value ? '等待视频画面' : '已关闭';
-    } catch (e) {
-      error = _cancel?.isCancelled == true ? null : '$e';
-    } finally {
-      _cancel = null;
-      busy = false;
-      notifyListeners();
-    }
-  }
+  Future<void> saveEffects() => _apply();
 
-  Future<void> saveEffects() async {
-    if (busy) return;
-    busy = true;
-    error = null;
-    notifyListeners();
-    try {
-      if (enabled) {
-        await _prepare(true);
-        await _configure(true);
-      }
-      await Instances.sp.setString(_effectsKey, jsonEncode(effects.toJson()));
-    } catch (e) {
-      error = '$e';
-    } finally {
-      _cancel = null;
-      busy = false;
-      notifyListeners();
-    }
-  }
-
-  Future<void> _configure(bool active) =>
-      VideoEnhancementBridge.channel.invokeMethod<void>(
-        'Dlss.Configure',
-        active
-            ? {
-                'enabled': true,
-                'runtime': _runtime!,
-                'cache': _cache!,
-                'fgRuntime': _fgRuntime ?? '',
-                ...effects.toJson(),
-              }
-            : {'enabled': false},
-      );
-
-  Future<void> _prepare(bool allowInstall) async {
+  Future<void> _apply({bool? enabledSetting, bool allowInstall = true}) async {
+    if (busy || (!Platform.isWindows && enabledSetting != null)) return;
     final cancel = _cancel = CancelToken();
-    if (_runtime == null) {
-      var tools = DlssRuntime.load(Instances.sp);
-      if (!await tools.isAvailable()) {
-        if (!allowInstall) throw StateError('DLSS 运行库未安装');
-        final installer = _installer = DlssRuntimeInstaller();
-        void progress() {
-          status = installer.status;
-          notifyListeners();
-        }
-
-        installer.addListener(progress);
-        try {
-          final result = await installer.install(
-            await Instances.desktopDataDirectory('tools/dlss5'),
-          );
-          if (cancel.isCancelled) throw cancel.cancelError!;
-          if (result == null) throw StateError(installer.error ?? '安装已取消');
-          tools = result;
-          await tools.save(Instances.sp);
-        } finally {
-          installer.removeListener(progress);
-          installer.dispose();
-          _installer = null;
-        }
+    error = null;
+    notifyListeners();
+    try {
+      final active = enabledSetting ?? enabled;
+      if (active || enabledSetting != null) {
+        final config = active
+            ? await _configuration(cancel, allowInstall)
+            : {'enabled': false};
+        if (cancel.isCancelled) throw cancel.cancelError!;
+        await VideoEnhancementBridge.channel.invokeMethod<void>(
+          'Dlss.Configure',
+          config,
+        );
+        _activeFrameRuntime = active && effects.frameGeneration
+            ? config['fgRuntime'] as String
+            : null;
       }
-      _runtime = Directory(tools.directory).absolute.path;
-      _cache = (await Instances.desktopDataDirectory('dlss5-realtime')).path;
+      if (enabledSetting != null) {
+        enabled = enabledSetting;
+        await Instances.sp.setBool(_key, enabledSetting);
+      } else {
+        await Instances.sp.setString(_effectsKey, jsonEncode(effects.toJson()));
+      }
+    } catch (e) {
+      if (e is! DioException || !CancelToken.isCancel(e)) error = '$e';
+    } finally {
+      _cancel = null;
+      _installStatus = null;
+      notifyListeners();
     }
-    if (effects.frameGeneration && _fgRuntime == null) {
-      _fgRuntime = (await DlssFrameGenerationRuntime.ensure(
-        directory: Directory('$_cache/runtime-dlssg'),
-        cancel: cancel,
-        allowDownload: allowInstall,
-        onProgress: (value) {
-          status = value;
-          notifyListeners();
-        },
-      )).path;
-    }
-    if (cancel.isCancelled) throw cancel.cancelError!;
   }
 
-  void cancelSetup() {
-    _cancel?.cancel('已取消');
-    _installer?.cancel();
+  Future<Map<String, Object>> _configuration(
+    CancelToken cancel,
+    bool allowInstall,
+  ) async {
+    void progress(String value) {
+      _installStatus = value;
+      notifyListeners();
+    }
+
+    var runtime = DlssRuntime.load(Instances.sp);
+    if (!await runtime.isAvailable()) {
+      if (!allowInstall) throw StateError('DLSS 运行库未安装');
+      runtime = await DlssRuntime.install(
+        await Instances.desktopDataDirectory('tools/dlss5'),
+        cancel,
+        progress,
+      );
+      await runtime.save(Instances.sp);
+    }
+    final cache = await Instances.desktopDataDirectory('dlss5-realtime');
+    final fg = effects.frameGeneration
+        ? _activeFrameRuntime ??
+              (await DlssFrameGenerationRuntime.ensure(
+                directory: Directory('${cache.path}/runtime-dlssg'),
+                cancel: cancel,
+                allowDownload: allowInstall,
+                onProgress: progress,
+              )).path
+        : '';
+    return {
+      'enabled': true,
+      'runtime': Directory(runtime.directory).absolute.path,
+      'cache': cache.path,
+      'fgRuntime': fg,
+      ...effects.toJson(),
+    };
   }
+
+  void cancelSetup() => _cancel?.cancel('已取消');
 
   void close() {
     cancelSetup();
-    _bridge.dlssStatus.removeListener(_statusChanged);
+    _bridge.dlssStatus.removeListener(notifyListeners);
   }
 }

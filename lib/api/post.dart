@@ -73,13 +73,23 @@ Future<List<Map>> getComments(
   notifyOnError: notifyOnError,
 )).cast<Map>();
 
-Future<bool> addComment(Map<String, Object?> data) async =>
-    ApiTransport.accepted(
-      await apiTransport.postJson<Map<String, dynamic>>(
-        '$host/comment/add',
-        data,
-      ),
-    );
+Future<void> addComment(
+  int postId,
+  String content, {
+  required int replyId,
+  required String replyTo,
+}) async {
+  ApiTransport.accepted(
+    await apiTransport.postJson<Map<String, dynamic>>('$host/comment/add', {
+      'content': content,
+      'pid': postId,
+      'uid': apiTransport.session.user.value.id,
+      'rid': replyId,
+      'runame': replyTo,
+      'read': 0,
+    }),
+  );
+}
 
 Future<String> updateCommentUv(Object cid, Object? name) async {
   final response = await apiTransport.postJson<Map<String, dynamic>>(

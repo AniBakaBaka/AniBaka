@@ -118,22 +118,12 @@ abstract final class PlaybackEpisodeCatalog {
     return {for (final (title, _, _) in _rows(data)) _key(title)}.length;
   }
 
-  /// 按搜索词和正倒序过滤剧集下标。
+  /// 调用方规范化搜索词，排序只改变界面的读取方向。
   static List<int> filterIndexes(
-    List<PlaybackEpisode> episodes, {
-    required bool ascending,
-    String searchQuery = '',
-  }) {
-    final query = searchQuery.trim().toLowerCase();
-    final result = <int>[];
-    final last = episodes.length - 1;
-
-    for (var n = 0; n <= last; n++) {
-      final i = ascending ? n : last - n;
-      if (query.isEmpty || episodes[i].title.toLowerCase().contains(query)) {
-        result.add(i);
-      }
-    }
-    return result;
-  }
+    List<PlaybackEpisode> episodes,
+    String query,
+  ) => [
+    for (var i = 0; i < episodes.length; i++)
+      if (episodes[i].title.toLowerCase().contains(query)) i,
+  ];
 }

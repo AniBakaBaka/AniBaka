@@ -29,6 +29,7 @@ import 'package:baka/services/playback/watch_party.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/utils/toast_utils.dart';
+import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/anime_detail/collection_sheet.dart';
 import 'package:baka/widgets/anime_detail/controller/video_source_search_controller.dart';
 import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
@@ -132,10 +133,11 @@ class _PlayerPageState extends State<PlayerPage>
     super.initState();
     _tabs = TabController(length: 2, vsync: this);
     WidgetsBinding.instance.addObserver(this);
+    if (WidgetsBinding.instance.lifecycleState case final state?) {
+      ctr.handleAppLifecycleState(state);
+    }
     contentFilter.addListener(_onContentFilterChanged);
-    _sourceSearch = VideoSourceSearchController.takeCachedFor(
-      seedData: _content.data,
-    );
+    _sourceSearch = widget.searchController;
     Get.find<AppRuntime>().playbacks.add(ctr);
     ctr.setMediaInfo(_content.currentMediaInfo);
     ctr.core.addListener(_onCoreChanged);
@@ -158,6 +160,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    ctr.handleAppLifecycleState(state);
     if (state != AppLifecycleState.resumed) unawaited(_save(_progress));
   }
 
@@ -202,7 +205,11 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _save(PlaybackProgress? progress, {bool seeked = false}) async {
     // OP/ED calibration may pause, seek to the ending, or enter the background.
     // Those preview positions must not replace watch progress or mark it watched.
-    if (progress == null || ctr.skipSelection.value != null) return;
+    if (progress == null ||
+        ctr.skipSelection.value != null ||
+        ctr.seekPreview.value != null) {
+      return;
+    }
     try {
       await progress.save(
         ctr.timeline.value,
@@ -240,10 +247,9 @@ class _PlayerPageState extends State<PlayerPage>
     final core = ctr.core.value;
     if (_wasPlaying && !core.playing) unawaited(_save(_progress));
     _wasPlaying = core.playing;
-    if (_progress != null && core.failed && _failure == null && !_hidden) {
-      _scheduleRecovery(
-        core.errorMessage.isNotEmpty ? core.errorMessage : '视频播放异常',
-      );
+    final error = core.errorMessage;
+    if (_progress != null && error != null && _failure == null && !_hidden) {
+      _scheduleRecovery(error);
     }
   }
 
@@ -266,7 +272,7 @@ class _PlayerPageState extends State<PlayerPage>
         unawaited(_loadInitialData(allowSourceMatch: false));
       },
     );
-    search.targetEpisodeNumber = _content.targetEpisodeNumber;
+    search.targetEpisodeNumber = _content.currentEpisodeNumber;
     _autoMatch = search;
     _refresh();
     unawaited(
@@ -327,7 +333,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// Subscriptions belong to the page; reopening a URL reuses this setup.
   Future<void> _initPlayer() async {
     ctr.attachDanmaku(_danmaku);
-    DanmakuController.loadSettings(_danmaku);
+    _danmaku.loadSettings();
     await Future.wait([ctr.initialize(), _mediaSession.init()]);
     if (!mounted) return;
     _subscriptions.addAll([
@@ -339,7 +345,6 @@ class _PlayerPageState extends State<PlayerPage>
       onNextEpisode: _playNext,
       onPreviousEpisode: _playPrevious,
     );
-    _party.attachPlayer(ctr, _content, onEpisodeRequested: _switchEpisode);
   }
 
   void _playNext() {
@@ -506,9 +511,9 @@ class _PlayerPageState extends State<PlayerPage>
         start: start > Duration.zero ? start : null,
       );
       if (_isStale(id)) return;
-      if (ctr.core.value.failed) throw StateError(ctr.core.value.errorMessage);
+      final error = ctr.core.value.errorMessage;
+      if (error != null) throw StateError(error);
       _progress = progress;
-      if (!_inited) setState(() => _inited = true);
       final skip = content.buildSkipContext(timeline);
       ctr.setSkipContext(skip);
       unawaited(_bindSkipEpisode(id, skip));
@@ -523,13 +528,12 @@ class _PlayerPageState extends State<PlayerPage>
               .catchError((Object error) => Log.w('Player', '记录选集失败: $error')),
         );
       }
-      if (resumeAt == null) {
-        final episode = content.currPlayIndex;
-        unawaited(
-          _danmaku.load(
-            (abort) => content.fetchDanmakuData(episode, abortTrigger: abort),
-          ),
-        );
+      if (filterHlsAds == null) {
+        unawaited(_danmaku.load(content.fetchDanmakuData));
+      }
+      if (!_inited) {
+        setState(() => _inited = true);
+        _party.attachPlayer(ctr, content, onEpisodeRequested: _switchEpisode);
       }
     } catch (error) {
       if (_isStale(id) || SourceOperation.current?.isCancelled == true) return;
@@ -580,6 +584,12 @@ class _PlayerPageState extends State<PlayerPage>
     bool current() => mounted && identical(tried, _failedRoutes);
     bool playing() => _progress != null && !ctr.core.value.failed;
     try {
+      final stayOnSource =
+          sourceCatalog
+              .sourceForKey(content.request.source)
+              ?.rule
+              .stayOnSource ??
+          false;
       final refreshKey =
           '${content.request.source}|${content.currentEpisodeId}';
       if (content.isAdapter &&
@@ -595,7 +605,7 @@ class _PlayerPageState extends State<PlayerPage>
       }
       // A remembered dead match or prefetch must not be hit again.
       content.request.prefetched = null;
-      if (content.title.isNotEmpty) {
+      if (!stayOnSource && content.title.isNotEmpty) {
         await MatchMemoryService.remove(
           bgmId: content.bgmInfo.subjectId,
           title: content.title,
@@ -605,10 +615,11 @@ class _PlayerPageState extends State<PlayerPage>
       if (!current()) return;
       tried.add((content.request.source, content.currentEpisodeId));
       final search = _manualSearch
-        ..targetEpisodeNumber = content.targetEpisodeNumber;
+        ..targetEpisodeNumber = content.currentEpisodeNumber;
       await for (final (next, origin) in search.remainingPlaybackRoutes(
         content.request,
         tried,
+        stayOnSource: stayOnSource,
       )) {
         if (!current()) return;
         final sameCatalog =
@@ -631,12 +642,14 @@ class _PlayerPageState extends State<PlayerPage>
         }, recovering: true);
         if (!current()) return;
         if (playing()) {
-          if (origin != null) unawaited(search.persistMatchMemory(origin));
+          if (origin != null) search.rememberMatch(origin);
           return;
         }
       }
       if (!current()) return;
-      showSnackBar('所有可用匹配源均播放失败，请点击源名称手动搜索选择', isError: true);
+      if (!stayOnSource) {
+        showSnackBar('所有可用匹配源均播放失败，请点击源名称手动搜索选择', isError: true);
+      }
       _fail(_lastError ?? error);
     } catch (e) {
       if (!current()) return;
@@ -701,6 +714,7 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _replacePlayback(
     VoidCallback apply, {
     bool recovering = false,
+    Duration? startAt,
   }) async {
     if (!recovering) {
       _failedRoutes = {};
@@ -720,7 +734,7 @@ class _PlayerPageState extends State<PlayerPage>
     _content.stopAdapterPlaybackKeepAlive();
     await _content.torrent.stopStream();
     if (_isStale(id)) return;
-    await _open(id);
+    await _open(id, resumeAt: startAt);
     if (!_isStale(id)) _party.publishCurrentMedia();
   }
 
@@ -748,7 +762,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (content.isLocalSource) return;
     final seedData = content.detailData;
     final search = _manualSearch
-      ..targetEpisodeNumber = content.targetEpisodeNumber;
+      ..targetEpisodeNumber = content.currentEpisodeNumber;
     final selection = await VideoSourceSearchSheet.show(
       context,
       seedData: seedData,
@@ -771,23 +785,19 @@ class _PlayerPageState extends State<PlayerPage>
   /// Episode picking and caching share one panel; only the mode differs.
   Future<void> _showEpisodePicker({bool downloadMode = false}) async {
     final content = _content;
-    final catalog = content.videoList;
+    final request = content.request;
     final index = await showEpisodeListDialog(
       context: context,
       content: content,
       isFullScreen:
           _fullscreen && (downloadMode || !Instances.isDesktopPlatform),
       startInDownloadMode: downloadMode,
-      onLineChanged: downloadMode
-          ? null
-          : (line) {
-              if (identical(catalog, content.videoList)) _changeLine(line);
-            },
-      onSetEpisodeWatched: downloadMode || !bangumiSession.quickMarkGrid
-          ? null
-          : _setEpisodeWatched,
+      onLineChanged: _changeLine,
+      onSetEpisodeWatched: bangumiSession.quickMarkGrid
+          ? _setEpisodeWatched
+          : null,
     );
-    if (mounted && index != null && identical(catalog, content.videoList)) {
+    if (mounted && index != null && identical(request, content.request)) {
       await _switchEpisode(index);
     }
   }
@@ -905,13 +915,34 @@ class _PlayerPageState extends State<PlayerPage>
     }
   }
 
-  void _onCommentLink(String _, String? url, String _) => handleCommentLinkTap(
-    url,
-    controller: ctr,
-    currentIndex: _content.currPlayIndex,
-    episodeCount: _content.videoList.length,
-    onChangeEpisode: _switchEpisode,
-  );
+  Future<void> _seekFromComment(int? part, Duration target) async {
+    if (!ctr.canControlPlayback) return;
+    final index = part == null ? _content.currPlayIndex : part - 1;
+    if (index < 0 || index >= _content.videoList.length) {
+      showSnackBar('无效的集数：$part');
+      return;
+    }
+    final changing = index != _content.currPlayIndex;
+    final Future<void> jump;
+    if (changing) {
+      final selection = _content.normalizeSelection(index, null);
+      jump = _replacePlayback(
+        () => _content.applySelection(selection),
+        startAt: target,
+      );
+    } else {
+      if (_progress == null) return;
+      jump = ctr.seek(target);
+    }
+    final generation = _generation;
+    await jump;
+    if (_isStale(generation) || _progress == null) return;
+    showSnackBar(
+      changing
+          ? '已跳转到第${index + 1}集 ${target.toTimeString()}'
+          : '已跳转到 ${target.toTimeString()}',
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -955,7 +986,7 @@ class _PlayerPageState extends State<PlayerPage>
           onPickEpisode: _showEpisodePicker,
           onFullScreenChanged: (value) => _fullscreen = value,
           onUrlChanged: _changeLine,
-          onCommentLinkTap: _onCommentLink,
+          onCommentSeek: _seekFromComment,
           onDownloadPressed: () => _showEpisodePicker(downloadMode: true),
           onFollowPressed: _showCollectionSheet,
           terminalPlaybackFailure: _failure != null,
@@ -1214,13 +1245,10 @@ class _PlayerPageState extends State<PlayerPage>
   Widget _buildCommentTab() {
     final postId = _content.commentPostId;
     if (postId == null) return const Center(child: Text('此视频没有关联评论'));
-    return CIslandCommentWidget(
-      key: const ValueKey('commentTab'),
+    return EpisodeComments(
       postId: postId,
-      bgmSubjectId: _content.bgmInfo.subjectId,
-      episodeIndex: _content.currPlayIndex,
-      episodeName: _content.currentEpisodeTitle,
-      onCommentLinkTap: _onCommentLink,
+      episode: _content.currentEpisodeInfo,
+      onSeek: _seekFromComment,
     );
   }
 
@@ -1274,9 +1302,8 @@ class _PlayerPageState extends State<PlayerPage>
                     onSortDirectionChanged: () =>
                         _sortAscending.value = !ascending,
                     onShowVideoList: _showEpisodePicker,
-                    videoList: content.videoList,
+                    episodeCount: content.videoList.length,
                     updateTime: content.data['time'],
-                    content: content.data['content'],
                   ),
                 ],
               ),
@@ -1284,39 +1311,15 @@ class _PlayerPageState extends State<PlayerPage>
           ),
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
-            sliver: wide
-                ? buildWindowsEpisodeList(
-                    context: context,
-                    videoList: content.videoList,
-                    ascending: ascending,
-                    currPlayIndex: content.currPlayIndex,
-                    isWatched: content.isEpisodeWatched,
-                    numberAt: content.episodeNumbering.numberAt,
-                    onMark: bangumiSession.quickMarkGrid
-                        ? (i) => _setEpisodeWatched(
-                            i,
-                            !content.isEpisodeWatched(i),
-                          )
-                        : null,
-                    onEpisodeChanged: _switchEpisode,
-                  )
-                : SliverToBoxAdapter(
-                    child: buildHorizontalEpisodeList(
-                      context: context,
-                      videoList: content.videoList,
-                      ascending: ascending,
-                      currPlayIndex: content.currPlayIndex,
-                      isWatched: content.isEpisodeWatched,
-                      numberAt: content.episodeNumbering.numberAt,
-                      onMark: bangumiSession.quickMarkGrid
-                          ? (i) => _setEpisodeWatched(
-                              i,
-                              !content.isEpisodeWatched(i),
-                            )
-                          : null,
-                      onEpisodeChanged: _switchEpisode,
-                    ),
-                  ),
+            sliver: buildEpisodeList(
+              content: content,
+              wide: wide,
+              ascending: ascending,
+              onMark: bangumiSession.quickMarkGrid
+                  ? (i) => _setEpisodeWatched(i, !content.isEpisodeWatched(i))
+                  : null,
+              onEpisodeChanged: _switchEpisode,
+            ),
           ),
         ],
       ),
@@ -1325,4 +1328,3 @@ class _PlayerPageState extends State<PlayerPage>
 }
 
 /// 收藏弹窗的返回值：用独立标记表示「取消收藏」。
-enum _CollectionAction { remove }

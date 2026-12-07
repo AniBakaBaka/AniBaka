@@ -37,10 +37,22 @@ class VideoDetailCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final actionStyle = TextButton.styleFrom(
+      backgroundColor: theme.cardColor,
+      foregroundColor: theme.colorScheme.onSurfaceVariant,
+      textStyle: theme.textTheme.labelMedium?.copyWith(
+        fontWeight: FontWeight.w600,
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      minimumSize: const Size(0, 36),
+      side: BorderSide(color: theme.dividerColor.withValues(alpha: 0.1)),
+    );
     final mutedColor = theme.textTheme.bodyMedium?.color?.withValues(
       alpha: 0.4,
     );
     final airDate = content.bgmDetailData?['date'] as String?;
+    final postId = content.validPostId;
+    final avatar = content.data['uqq'] as String?;
     final time = formatDate(
       airDate == null || airDate.isEmpty
           ? content.data['time'] as String? ?? ''
@@ -51,14 +63,19 @@ class VideoDetailCard extends StatelessWidget {
       fontSize: 12,
       fontWeight: FontWeight.w600,
     );
+    final metadata = [
+      if (time.isNotEmpty) time,
+      if (postId != null) 'gv$postId',
+    ].join(' · ');
+    final hasMetadata =
+        metadata.isNotEmpty || (avatar != null && avatar.isNotEmpty);
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      margin: const EdgeInsets.fromLTRB(16, 2, 16, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: Text(
@@ -86,133 +103,74 @@ class VideoDetailCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-
-          Row(
+          const SizedBox(height: 2),
+          OverflowBar(
+            alignment: hasMetadata
+                ? MainAxisAlignment.spaceBetween
+                : MainAxisAlignment.end,
+            overflowAlignment: OverflowBarAlignment.end,
+            spacing: 8,
             children: [
-              ClipOval(
-                child: CachedNetworkImage(
-                  memCacheWidth: 80,
-                  imageUrl: getAvatar(
-                    avatar: content.data['uqq'] as String? ?? '3179737489',
-                  ),
-                  width: 18,
-                  height: 18,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Wrap(
+              if (hasMetadata)
+                Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 6,
-                  runSpacing: 4,
+                  spacing: 4,
                   children: [
-                    if (time.isNotEmpty) ...[
-                      Text(time, style: mutedStyle),
-                      Text('•', style: mutedStyle),
-                    ],
-                    Text('gv${content.data['id']}', style: mutedStyle),
+                    if (avatar != null && avatar.isNotEmpty)
+                      ClipOval(
+                        child: CachedNetworkImage(
+                          memCacheWidth: 80,
+                          imageUrl: getAvatar(avatar: avatar),
+                          width: 18,
+                          height: 18,
+                        ),
+                      ),
+                    if (metadata.isNotEmpty) Text(metadata, style: mutedStyle),
                   ],
                 ),
-              ),
-              const SizedBox(width: 8),
-              ListenableBuilder(
-                listenable: danmakuController,
-                builder: (context, _) {
-                  return ScaleButton(
-                    onTap: () => DanmakuListSheet.show(
-                      context,
-                      danmakuController,
-                      defaultTitle: content.title,
-                      defaultEpisode: content.currPlayIndex + 1,
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
+              Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 6,
+                children: [
+                  ListenableBuilder(
+                    listenable: danmakuController,
+                    builder: (context, _) => TextButton.icon(
+                      style: actionStyle,
+                      onPressed: () => DanmakuListSheet.show(
+                        context,
+                        danmakuController,
+                        defaultTitle: content.title,
+                        defaultEpisode: content.currentEpisodeNumber,
                       ),
-                      decoration: BoxDecoration(
-                        color: theme.cardColor,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: theme.dividerColor.withValues(alpha: 0.1),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.subtitles_outlined,
-                            size: 14,
-                            color: theme.textTheme.bodyMedium?.color
-                                ?.withValues(alpha: 0.8),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            danmakuController.loading
-                                ? '弹幕加载中'
-                                : '弹幕 ${danmakuController.items.length}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: theme.textTheme.bodyMedium?.color
-                                  ?.withValues(alpha: 0.8),
-                            ),
-                          ),
-                        ],
+                      icon: const Icon(Icons.subtitles_outlined, size: 14),
+                      label: Text(
+                        danmakuController.loading
+                            ? '弹幕加载中'
+                            : '弹幕 ${danmakuController.items.length}',
                       ),
                     ),
-                  );
-                },
-              ),
-              const SizedBox(width: 8),
-              ScaleButton(
-                onTap: onShowDetail,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
                   ),
-                  decoration: BoxDecoration(
-                    color: theme.cardColor,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: theme.dividerColor.withValues(alpha: 0.1),
+                  TextButton.icon(
+                    style: actionStyle,
+                    onPressed: onShowDetail,
+                    iconAlignment: IconAlignment.end,
+                    icon: const Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 14,
                     ),
+                    label: const Text('简介'),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '简介',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: theme.textTheme.bodyMedium?.color?.withValues(
-                            alpha: 0.8,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 14,
-                        color: theme.textTheme.bodyMedium?.color?.withValues(
-                          alpha: 0.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 2),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
             child: Row(
-              spacing: 8,
+              spacing: 6,
               children: [
                 _SourceChip(
                   sourceName: content.sourceName,
@@ -244,10 +202,11 @@ class _TagChip extends StatelessWidget {
     return ScaleButton(
       onTap: () => NavigationService.push<void>(context, TagPage(tag, 0)),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        constraints: const BoxConstraints(minHeight: 36),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: primary.withValues(alpha: isDark ? 0.1 : 0.06),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -304,15 +263,16 @@ class _SourceChip extends StatelessWidget {
     return ScaleButton(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        constraints: const BoxConstraints(minHeight: 36),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: primary.withValues(alpha: isDark ? 0.15 : 0.1),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.sensors_rounded, size: 12, color: primary),
+            Icon(Icons.sensors_rounded, size: 14, color: primary),
             const SizedBox(width: 4),
             Text(
               label,

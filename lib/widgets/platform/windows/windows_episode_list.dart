@@ -1,14 +1,11 @@
 import 'package:baka/services/playback/playback_content.dart';
-import 'package:baka/theme.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:flutter/material.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/models/playback_episode.dart';
-import 'package:baka/services/playback/history_repository.dart';
-import 'package:baka/widgets/platform/windows/windows_line_selector.dart';
-import 'package:baka/api/anibaka_api.dart';
+import 'package:baka/widgets/episode/episode_widgets.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
 import 'package:baka/widgets/danmaku/danmaku_list_sheet.dart';
 import 'package:baka/widgets/player/bgm_follow_pill.dart';
@@ -20,14 +17,14 @@ class WindowsEpisodeList extends StatefulWidget {
     required this.onEpisodeSelected,
     required this.onUrlChanged,
     required this.onDetailTap,
+    required this.followNotifier,
+    required this.onFollowPressed,
+    required this.onSourceTap,
+    required this.danmakuController,
+    required this.onDownloadPressed,
     this.onSetEpisodeWatched,
-    super.key,
-    this.followNotifier,
-    this.onFollowPressed,
-    this.onSourceTap,
     this.isSearching = false,
-    this.danmakuController,
-    this.onDownloadPressed,
+    super.key,
   });
 
   final PlaybackContent content;
@@ -37,12 +34,12 @@ class WindowsEpisodeList extends StatefulWidget {
   /// 点标题旁的 ⓘ：在播放页上方弹出番剧详情面板。
   final VoidCallback onDetailTap;
   final Future<bool> Function(int, bool)? onSetEpisodeWatched;
-  final VoidCallback? onDownloadPressed;
-  final ValueNotifier<CollectionStatus?>? followNotifier;
-  final VoidCallback? onFollowPressed;
-  final VoidCallback? onSourceTap;
+  final VoidCallback onDownloadPressed;
+  final ValueNotifier<CollectionStatus?> followNotifier;
+  final VoidCallback onFollowPressed;
+  final VoidCallback onSourceTap;
   final bool isSearching;
-  final DanmakuController? danmakuController;
+  final DanmakuController danmakuController;
 
   @override
   State<WindowsEpisodeList> createState() => _WindowsEpisodeListState();
@@ -63,21 +60,14 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<int>(
-      valueListenable: historyRepository.revision,
-      builder: (context, _, _) => _buildContent(context),
-    );
-  }
-
-  Widget _buildContent(BuildContext context) {
     final content = widget.content;
     final videoList = content.videoList;
     final currentIndex = content.currPlayIndex;
     final primaryColor = Theme.of(context).colorScheme.primary;
-    final source = trimmed(content.sourceName) ?? '切换播放源';
-    final line = trimmed(content.lineName);
+    final source = content.sourceName;
+    final line = content.lineName;
     final danmaku = widget.danmakuController;
-    final query = _searchController.text.trim();
+    final query = _searchController.text.trim().toLowerCase();
     if (query.isEmpty) {
       _filter = null;
     } else if (_filter?.query != query ||
@@ -85,87 +75,11 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
       _filter = (
         query: query,
         catalog: videoList,
-        matches: PlaybackEpisodeCatalog.filterIndexes(
-          videoList,
-          ascending: true,
-          searchQuery: query,
-        ),
+        matches: PlaybackEpisodeCatalog.filterIndexes(videoList, query),
       );
     }
     final matches = _filter?.matches;
     final itemCount = matches?.length ?? videoList.length;
-    final episodes = SliverChildBuilderDelegate(
-      (context, index) {
-        final position = _ascending ? index : itemCount - 1 - index;
-        final i = matches?[position] ?? position;
-        final item = videoList[i];
-        final isPlaying = i == currentIndex;
-        final watched = content.isEpisodeWatched(i);
-        if (_isGridView) {
-          return Material(
-            color: Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-            child: InkWell(
-              onTap: () => widget.onEpisodeSelected(i),
-              onLongPress: _markHandler(i, watched),
-              borderRadius: BorderRadius.circular(6),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: isPlaying
-                      ? primaryColor.withValues(alpha: 0.18)
-                      : const Color(0xFF1B1B1F),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                    color: isPlaying
-                        ? primaryColor.withValues(alpha: 0.6)
-                        : Colors.white10,
-                    width: 0.8,
-                  ),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                alignment: Alignment.center,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (watched && !isPlaying) ...[
-                      const Icon(
-                        Icons.done_rounded,
-                        size: 12,
-                        color: Colors.white38,
-                      ),
-                      const SizedBox(width: 3),
-                    ],
-                    Flexible(
-                      child: Text(
-                        item.title,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontWeight: isPlaying
-                              ? FontWeight.bold
-                              : FontWeight.w500,
-                          fontSize: 12.5,
-                          color: isPlaying
-                              ? primaryColor
-                              : watched
-                              ? Colors.white38
-                              : Colors.white70,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-        return _buildEpisodeRow(i, item, isPlaying, watched, primaryColor);
-      },
-      childCount: itemCount,
-      addAutomaticKeepAlives: false,
-    );
-
     return CustomScrollView(
       primary: false,
       physics: const ClampingScrollPhysics(),
@@ -176,39 +90,40 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
             children: [
               _buildAnimeHeader(),
               const SizedBox(height: 8),
-              _buildActionRow(
-                context: context,
-                label: '播放源',
-                action: '切换源',
-                accent: primaryColor,
-                onTap: widget.onSourceTap,
-                child: Text(
-                  widget.isSearching
-                      ? '正在自动匹配源中...'
-                      : line == null
-                      ? source
-                      : '$source · $line',
-                ),
-              ),
-              const SizedBox(height: 6),
-              _buildActionRow(
-                context: context,
-                label: '弹幕库',
-                action: '匹配管理',
-                onTap: danmaku == null
-                    ? null
-                    : () => DanmakuListSheet.show(
-                        context,
-                        danmaku,
-                        defaultTitle: content.title,
-                        defaultEpisode: currentIndex + 1,
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 6,
+                  children: [
+                    Expanded(
+                      child: _buildActionTile(
+                        label: '切换播放源',
+                        value: widget.isSearching
+                            ? '正在自动匹配源中...'
+                            : line == null
+                            ? source
+                            : '$source · $line',
+                        accent: primaryColor,
+                        onTap: widget.onSourceTap,
                       ),
-                child: danmaku == null
-                    ? const Text('未开启', style: TextStyle(color: Colors.white54))
-                    : ListenableBuilder(
+                    ),
+                    Expanded(
+                      child: ListenableBuilder(
                         listenable: danmaku,
-                        builder: (context, _) => Text(danmaku.loadStatus),
+                        builder: (context, _) => _buildActionTile(
+                          label: '弹幕管理',
+                          value: danmaku.loadStatus,
+                          onTap: () => DanmakuListSheet.show(
+                            context,
+                            danmaku,
+                            defaultTitle: content.title,
+                            defaultEpisode: content.currentEpisodeNumber,
+                          ),
+                        ),
                       ),
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 12),
               BtProgressIndicator(
@@ -236,18 +151,60 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
           else
             SliverPadding(
               padding: const EdgeInsets.only(bottom: 20),
-              sliver: _isGridView
-                  ? SliverGrid(
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 3,
-                            childAspectRatio: 2.0,
-                            crossAxisSpacing: 8,
-                            mainAxisSpacing: 8,
-                          ),
-                      delegate: episodes,
-                    )
-                  : SliverList(delegate: episodes),
+              sliver: ListenableBuilder(
+                listenable: content.history.revision,
+                builder: (context, _) {
+                  final episodes = SliverChildBuilderDelegate(
+                    (context, index) {
+                      final position = _ascending
+                          ? index
+                          : itemCount - 1 - index;
+                      final i = matches?[position] ?? position;
+                      final item = videoList[i];
+                      final isPlaying = i == currentIndex;
+                      final watched = content.isEpisodeWatched(i);
+                      final mark = widget.onSetEpisodeWatched;
+                      final VoidCallback? onMark = mark == null
+                          ? null
+                          : () => mark(i, !watched);
+                      if (_isGridView) {
+                        return EpisodeItem(
+                          rawTitle: item.title,
+                          number: content.episodeNumbering.numberAt(i),
+                          isSelected: isPlaying,
+                          isWatched: watched,
+                          textColor: Colors.white,
+                          onTap: () => widget.onEpisodeSelected(i),
+                          onLongPress: onMark,
+                        );
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: EpisodeStillBuilder(
+                          bgmId: content.bgmInfo.subjectId,
+                          number: content.episodeNumbering.numberAt(i),
+                          builder: (_, still) =>
+                              _buildEpisodeRow(i, watched, onMark, still),
+                        ),
+                      );
+                    },
+                    childCount: itemCount,
+                    addAutomaticKeepAlives: false,
+                  );
+                  return _isGridView
+                      ? SliverGrid(
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 3,
+                                childAspectRatio: 2.0,
+                                crossAxisSpacing: 8,
+                                mainAxisSpacing: 8,
+                              ),
+                          delegate: episodes,
+                        )
+                      : SliverList(delegate: episodes);
+                },
+              ),
             ),
         ] else
           const SliverToBoxAdapter(child: SizedBox(height: 12)),
@@ -260,124 +217,102 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     final title = content.title.trim();
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(2, 4, 2, 0),
+      padding: const EdgeInsets.fromLTRB(2, 4, 0, 0),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    title.isNotEmpty ? title : '番剧详情',
-                    style: const TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                      letterSpacing: -0.2,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 2),
-                // 番剧详情入口。
-                PlatformTooltip(
-                  message: '番剧详情',
-                  child: InkResponse(
-                    radius: 16,
-                    onTap: widget.onDetailTap,
-                    child: const Padding(
-                      padding: EdgeInsets.all(3),
-                      child: Icon(
-                        Icons.info_outline_rounded,
-                        size: 15,
-                        color: Colors.white54,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+            child: Text(
+              title.isNotEmpty ? title : '番剧详情',
+              style: const TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+                letterSpacing: -0.2,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
-          if (widget.followNotifier != null &&
-              widget.onFollowPressed != null) ...[
-            const SizedBox(width: 6),
-            ValueListenableBuilder<CollectionStatus?>(
-              valueListenable: widget.followNotifier!,
-              builder: (context, status, _) => BgmFollowPill(
-                title: title,
-                bgmInfo: content.bgmInfo,
-                status: status,
-                onFollowPressed: widget.onFollowPressed!,
+          const SizedBox(width: 2),
+          PlatformTooltip(
+            message: '番剧详情',
+            child: InkResponse(
+              radius: 18,
+              onTap: widget.onDetailTap,
+              child: const SizedBox.square(
+                dimension: 32,
+                child: Icon(
+                  Icons.info_outline_rounded,
+                  size: 17,
+                  color: Colors.white54,
+                ),
               ),
             ),
-          ],
+          ),
+          const SizedBox(width: 6),
+          ValueListenableBuilder<CollectionStatus?>(
+            valueListenable: widget.followNotifier,
+            builder: (context, status, _) => BgmFollowPill(
+              title: title,
+              bgmInfo: content.bgmInfo,
+              status: status,
+              onFollowPressed: widget.onFollowPressed,
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildActionRow({
-    required BuildContext context,
+  Widget _buildActionTile({
     required String label,
-    required String action,
-    required Widget child,
-    VoidCallback? onTap,
+    required String value,
+    required VoidCallback onTap,
     Color? accent,
   }) {
     return Material(
       color: const Color(0xFF1B1B1F),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(8),
         side: const BorderSide(color: Colors.white10, width: 0.8),
       ),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(8),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 3,
             children: [
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: Colors.white54,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: DefaultTextStyle(
-                  style: context.withAppFont(
-                    const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  child: child,
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: accent?.withValues(alpha: 0.15) ?? Colors.white10,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  action,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: accent ?? Colors.white70,
-                    fontWeight: accent == null
-                        ? FontWeight.w500
-                        : FontWeight.w600,
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: accent ?? Colors.white54,
                   ),
+                ],
+              ),
+              Text(
+                value,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ],
@@ -492,12 +427,11 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                 onPressed: () => setState(() => _ascending = !_ascending),
                 tooltip: _ascending ? '升序' : '降序',
               ),
-              if (widget.onDownloadPressed != null)
-                _buildIconButton(
-                  icon: Icons.download_rounded,
-                  onPressed: widget.onDownloadPressed,
-                  tooltip: '下载全部',
-                ),
+              _buildIconButton(
+                icon: Icons.download_rounded,
+                onPressed: widget.onDownloadPressed,
+                tooltip: '下载全部',
+              ),
             ],
           ),
         ],
@@ -523,12 +457,6 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     );
   }
 
-  VoidCallback? _markHandler(int index, bool watched) {
-    final setter = widget.onSetEpisodeWatched;
-    if (setter == null) return null;
-    return () => setter(index, !watched);
-  }
-
   Future<void> _showOverview(
     BuildContext context,
     String title,
@@ -549,270 +477,168 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
 
   Widget _buildEpisodeRow(
     int index,
-    PlaybackEpisode item,
-    bool isPlaying,
     bool watched,
-    Color primaryColor,
-  ) {
-    final bgmId = widget.content.bgmInfo.subjectId;
-    final number = widget.content.episodeNumbering.numberAt(index);
-    final still = bgmId != null && bgmId > 0 && number != null
-        ? AniBakaApi.getEpisodeStills(bgmId: bgmId, episode: number)
-        : null;
-    final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(8),
-      side: BorderSide(
-        color: isPlaying ? primaryColor.withValues(alpha: 0.6) : Colors.white10,
-        width: 0.8,
-      ),
-    );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: isPlaying ? const Color(0xFF222226) : const Color(0xFF18181B),
-        shape: shape,
-        child: InkWell(
-          customBorder: shape,
-          onTap: () => widget.onEpisodeSelected(index),
-          onLongPress: _markHandler(index, watched),
-          child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: still == null
-                ? _buildEpisodeRowContent(
-                    index,
-                    item,
-                    isPlaying,
-                    watched,
-                    primaryColor,
-                    null,
-                  )
-                : FutureBuilder<Map<String, dynamic>?>(
-                    key: ValueKey((bgmId, number)),
-                    future: still,
-                    builder: (_, snapshot) => _buildEpisodeRowContent(
-                      index,
-                      item,
-                      isPlaying,
-                      watched,
-                      primaryColor,
-                      snapshot.data,
-                    ),
-                  ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildEpisodeRowContent(
-    int index,
-    PlaybackEpisode item,
-    bool isPlaying,
-    bool watched,
-    Color primaryColor,
+    VoidCallback? onMark,
     Map<String, dynamic>? still,
   ) {
     final content = widget.content;
+    final item = content.videoList[index];
+    final isPlaying = index == content.currPlayIndex;
+    final primaryColor = Theme.of(context).colorScheme.primary;
+    final number = content.episodeNumbering.numberAt(index);
     final episode = content.bgmEpisodeForSource(index);
-    final stillName = trimmed(still?['name']);
-    final name = episode != null
-        ? trimmed(episode['name_cn']) ?? trimmed(episode['name']) ?? item.title
-        : stillName ?? item.title.trim();
-    final rawTitle = episode == null && stillName == null;
-    final title =
-        name.startsWith('S') ||
-            name.startsWith('第') ||
-            (rawTitle && (name.contains('话') || name.contains('集')))
+    final name =
+        trimmed(episode?['name_cn']) ??
+        trimmed(episode?['name']) ??
+        trimmed(still?['name']);
+    final title = name == null
+        ? item.title
+        : number == null
         ? name
-        : 'S1E${content.episodeNumbering.numberAt(index) ?? index + 1}: $name';
+        : '第$number集 · $name';
     final airDate =
         trimmed(episode?['airdate']) ?? trimmed(still?['air_date']) ?? '';
-    final overview =
-        trimmed(still?['overview']) ?? trimmed(episode?['desc']) ?? '暂无本集剧情简介';
+    final overview = trimmed(still?['overview']) ?? trimmed(episode?['desc']);
     final stillUrl =
         trimmed(still?['still_thumb']) ??
         trimmed(still?['still_url']) ??
         content.coverImageUrl ??
         '';
-    final lineCount = item.availableLineIndexes.length;
-    const placeholder = Center(
-      child: Icon(Icons.movie_outlined, size: 22, color: Colors.white24),
+    final lines = isPlaying
+        ? item.availableLineIndexes.toList(growable: false)
+        : null;
+    final lineCount = lines?.length ?? item.availableLineIndexes.length;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(8),
+      side: BorderSide(color: isPlaying ? primaryColor : Colors.white10),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    final thumbnail = ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: SizedBox(
+        width: 126,
+        height: 71,
+        child: Stack(
+          fit: StackFit.expand,
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: Container(
-                width: 126,
-                height: 71,
-                color: const Color(0xFF1E1E22),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (stillUrl.isNotEmpty)
-                      buildNetworkImage(stillUrl, 126, 71, cacheWidth: 260)
-                    else
-                      placeholder,
-                    if (isPlaying)
-                      ColoredBox(
-                        color: Colors.black45,
-                        child: Center(
-                          child: Icon(
-                            Icons.play_circle_fill_rounded,
-                            color: primaryColor,
-                            size: 24,
-                          ),
-                        ),
-                      ),
-                    if (watched && !isPlaying)
-                      Positioned(
-                        right: 4,
-                        bottom: 4,
-                        child: Container(
-                          width: 16,
-                          height: 16,
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.55),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(
-                            Icons.check_rounded,
-                            size: 11,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                  ],
+            if (stillUrl.isNotEmpty)
+              buildNetworkImage(stillUrl, 126, 71, cacheWidth: 260)
+            else
+              const ColoredBox(
+                color: Color(0xFF1E1E22),
+                child: Icon(
+                  Icons.movie_outlined,
+                  size: 22,
+                  color: Colors.white24,
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
+            if (isPlaying)
+              ColoredBox(
+                color: Colors.black45,
+                child: Icon(
+                  Icons.play_circle_fill_rounded,
+                  color: primaryColor,
+                ),
+              ),
+            if (watched && !isPlaying)
+              const Positioned(
+                right: 4,
+                bottom: 4,
+                child: CircleAvatar(
+                  radius: 8,
+                  backgroundColor: Colors.black54,
+                  child: Icon(
+                    Icons.check_rounded,
+                    size: 12,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    return Material(
+      color: isPlaying ? const Color(0xFF222226) : const Color(0xFF18181B),
+      shape: shape,
+      child: InkWell(
+        customBorder: shape,
+        onTap: () => widget.onEpisodeSelected(index),
+        onLongPress: onMark,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
+                  thumbnail,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 3,
+                      children: [
+                        Text(
                           title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 13.5,
-                            fontWeight: isPlaying
-                                ? FontWeight.bold
-                                : FontWeight.w600,
+                            fontWeight: FontWeight.w600,
                             color: isPlaying
                                 ? primaryColor
                                 : watched
                                 ? Colors.white60
                                 : Colors.white,
-                            height: 1.25,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
-                      ),
-                      if (lineCount > 1)
-                        Container(
-                          margin: const EdgeInsets.only(left: 6),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: primaryColor.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(4),
-                            border: Border.all(
-                              color: primaryColor.withValues(alpha: 0.4),
-                              width: 0.8,
-                            ),
-                          ),
-                          child: Text(
-                            '$lineCount 线路',
+                        if (airDate.isNotEmpty || lineCount > 1)
+                          Text(
+                            [
+                              if (airDate.isNotEmpty) airDate,
+                              if (lineCount > 1) '$lineCount 线路',
+                            ].join(' · '),
                             style: const TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
+                              fontSize: 11,
+                              color: Colors.white54,
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                  if (airDate.isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      airDate,
-                      style: const TextStyle(
-                        fontSize: 11.0,
-                        color: Colors.white38,
-                      ),
-                    ),
-                  ],
-                  if (overview.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            overview,
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              color: Colors.white60,
-                              height: 1.35,
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (overview.length > 30) ...[
-                          const SizedBox(width: 4),
-                          InkWell(
-                            onTap: () =>
-                                _showOverview(context, title, overview),
-                            borderRadius: BorderRadius.circular(4),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 2,
-                                vertical: 1,
-                              ),
+                        if (overview != null)
+                          PlatformTooltip(
+                            message: '查看完整简介',
+                            child: InkWell(
+                              onTap: () =>
+                                  _showOverview(context, title, overview),
                               child: Text(
-                                '全文',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: primaryColor,
+                                overview,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: Colors.white60,
                                 ),
                               ),
                             ),
                           ),
-                        ],
                       ],
                     ),
-                  ],
+                  ),
                 ],
               ),
-            ),
-          ],
+              if (lines != null && lines.length > 1) ...[
+                const Divider(color: Colors.white12),
+                EpisodeLineSelector(
+                  request: content.request,
+                  indexes: lines,
+                  onChanged: widget.onUrlChanged,
+                  textColor: Colors.white,
+                ),
+              ],
+            ],
+          ),
         ),
-        if (isPlaying && lineCount > 1) ...[
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Divider(height: 1, thickness: 0.6, color: Colors.white12),
-          ),
-          WindowsLineSelector(
-            availableLineIndexes: item.availableLineIndexes,
-            currUrl: content.currUrl,
-            onUrlChanged: widget.onUrlChanged,
-            sourceNames: content.sourceNames,
-          ),
-        ],
-      ],
+      ),
     );
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:baka/instance.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
 import 'package:baka/theme.dart';
@@ -66,11 +68,7 @@ void main() {
         DanmakuController.cacheItems('1-1', episode);
         DanmakuController.cacheItems('2-1', episode);
         expect(
-          await DanmakuController.fetchDanmaku(
-            subjectId: 1,
-            episodeIndex: 1,
-            titles: const [],
-          ),
+          await DanmakuController.fetchDanmaku(subjectId: 1, episodeNumber: 1),
           same(episode),
         );
         DanmakuController.cacheItems('3-1', episode);
@@ -149,6 +147,26 @@ void main() {
   });
 
   group('timeline and display', () {
+    test('切集取消旧请求，即使传输层随后返回也不能覆盖新弹幕', () async {
+      final controller = DanmakuController();
+      addTearDown(controller.dispose);
+      final old = Completer<List<DanmakuItem>>();
+      late Future<void> cancelled;
+      final pending = controller.load((token) {
+        cancelled = token.whenCancelled;
+        return old.future;
+      });
+      controller.reset();
+      await cancelled;
+      expect(
+        await controller.load((_) async => const [DanmakuItem('new')]),
+        isTrue,
+      );
+      old.complete(const [DanmakuItem('old')]);
+      expect(await pending, isFalse);
+      expect(controller.items.single.text, 'new');
+      expect(controller.loading, isFalse);
+    });
     test('listener changes during dispatch preserve the current snapshot', () {
       final controller = DanmakuController();
       final first = _ProbeDanmakuListener();

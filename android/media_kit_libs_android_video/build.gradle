@@ -1,0 +1,57 @@
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    namespace 'com.alexmercerind.media_kit_libs_android_video'
+    compileSdk 36
+    defaultConfig { minSdk 24 }
+    sourceSets.main {
+        java.srcDir new File(gradle.ext.mediaKitAndroidMain, 'java')
+        manifest.srcFile new File(gradle.ext.mediaKitAndroidMain, 'AndroidManifest.xml')
+    }
+}
+
+def runtimeVersion = 'v1.1.11-vidzer.1'
+def checksums = [
+    'full-arm64-v8a': '7860a358a4f0ca872af3dcad3f8b219faee679a09e2040add7c4689b5c018c93',
+    'full-armeabi-v7a': 'ea6653c830ddb9a1582dc990e648a3c38206d0ff441806fd1269715d05b8113a',
+]
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            ivy {
+                url = uri('https://github.com/vidzer-app/libmpv-android-video-build/releases/download')
+                patternLayout { artifact '[revision]/[artifact].[ext]' }
+                metadataSources { artifact() }
+            }
+        }
+        filter { includeGroup 'app.vidzer.libmpv' }
+    }
+}
+
+def rendererJars = configurations.create('rendererJars') {
+    canBeConsumed = false
+    transitive = false
+}
+checksums.keySet().each { name ->
+    dependencies.add(rendererJars.name, "app.vidzer.libmpv:${name}:${runtimeVersion}@jar")
+}
+
+// Keep the native jars local to the bridge AAR, as in media_kit's Android plugin.
+def verifyRendererJars = tasks.register('verifyRendererJars') {
+    inputs.files(rendererJars)
+    doLast {
+        rendererJars.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+            def hash = digest.digest(artifact.file.bytes).encodeHex().toString()
+            if (hash != checksums[artifact.name]) {
+                throw new GradleException("SHA-256 mismatch for ${artifact.file.name}")
+            }
+        }
+    }
+}
+dependencies {
+    implementation files(rendererJars).builtBy(verifyRendererJars)
+}

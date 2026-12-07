@@ -1,4 +1,3 @@
-import 'package:audio_video_progress_bar/audio_video_progress_bar.dart';
 import 'package:baka/models/playback_state.dart';
 import 'package:baka/widgets/player/skip_segment_track.dart';
 import 'package:baka/widgets/common/value_selector.dart';
@@ -31,7 +30,6 @@ class BottomControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorTheme = Theme.of(context).colorScheme.primary;
     final isWide = isWideLayout;
     final paddingH = isWide ? 32.0 : 8.0;
 
@@ -54,16 +52,22 @@ class BottomControl extends StatelessWidget {
                 left: isWide ? 12 : 8,
                 right: isWide ? 16 : 10,
               ),
-              child: Row(
+              child: OverflowBar(
+                alignment: episodeTitle == null
+                    ? MainAxisAlignment.end
+                    : MainAxisAlignment.spaceBetween,
+                overflowAlignment: OverflowBarAlignment.end,
+                overflowSpacing: 4,
                 children: [
-                  if (episodeTitle != null)
-                    Expanded(child: episodeTitle!)
-                  else
-                    const Spacer(),
-                  ?danmakuBar,
-                  if (danmakuBar != null && extraButtons != null)
-                    const SizedBox(width: 8),
-                  ?extraButtons,
+                  ?episodeTitle,
+                  if (danmakuBar != null || extraButtons != null)
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [?danmakuBar, ?extraButtons],
+                    ),
                 ],
               ),
             ),
@@ -84,7 +88,7 @@ class BottomControl extends StatelessWidget {
               children: [
                 _buildPlaybackButton(isWide),
                 SizedBox(width: isWide ? 12 : 8),
-                Expanded(child: _buildTimeline(colorTheme, isWide)),
+                Expanded(child: _buildTimeline(context)),
                 SizedBox(width: isWide ? 12 : 8),
                 if (danmakuBar != null) _buildDanmakuButton(isWide),
                 if (!isFullScreen)
@@ -103,82 +107,68 @@ class BottomControl extends StatelessWidget {
     );
   }
 
-  Widget _buildPlaybackButton(bool isWide) {
-    Widget buildBtn(bool playing) => _PlayerIconButton(
-      icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-      tooltip: playing ? '暂停' : '播放',
-      isWide: isWide,
-      size: isWide ? 28 : 24,
-      onTap: () {
-        controller.togglePlayback();
-        controller.setControlsVisible(true);
-      },
-    );
+  Widget _buildPlaybackButton(bool isWide) =>
+      ValueSelector<PlaybackCoreState, bool>(
+        valueListenable: controller.core,
+        select: (state) => state.playing,
+        builder: (context, playing) => _PlayerIconButton(
+          icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          tooltip: playing ? '暂停' : '播放',
+          isWide: isWide,
+          size: isWide ? 28 : 24,
+          onTap: () {
+            controller.togglePlayback();
+            controller.setControlsVisible(true);
+          },
+        ),
+      );
 
-    if (!updatesEnabled) {
-      return buildBtn(controller.core.value.playing);
-    }
-    return ValueSelector<PlaybackCoreState, bool>(
-      valueListenable: controller.core,
-      select: (state) => state.playing,
-      builder: (context, playing) => buildBtn(playing),
-    );
-  }
-
-  Widget _buildTimeline(Color colorTheme, bool isWide) {
-    Widget buildTimeline(PlaybackTimelineState state) =>
-        _buildTimelineRow(state, colorTheme, isWide);
-
-    if (!updatesEnabled) return buildTimeline(controller.timeline.value);
-    return ValueListenableBuilder<PlaybackTimelineState>(
-      valueListenable: controller.timeline,
-      builder: (context, timeline, _) => buildTimeline(timeline),
+  Widget _buildTimeline(BuildContext context) {
+    if (!updatesEnabled) return _buildTimelineRow(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        controller.timeline,
+        controller.seekPreview,
+      ]),
+      builder: (context, _) => _buildTimelineRow(context),
     );
   }
 
-  Widget _buildDanmakuButton(bool isWide) {
-    Widget buildBtn(bool show) => _PlayerIconButton(
-      icon: show ? Icons.subtitles_rounded : Icons.subtitles_off_rounded,
-      tooltip: show ? '关闭弹幕' : '开启弹幕',
-      isWide: isWide,
-      color: show ? Colors.white : Colors.white.withValues(alpha: 0.5),
-      size: isWide ? 24 : 20,
-      onTap: () {
-        controller.setDanmakuVisible(!show);
-        controller.setControlsVisible(true);
-      },
-    );
+  Widget _buildDanmakuButton(bool isWide) =>
+      ValueSelector<PlayerOverlayState, bool>(
+        valueListenable: controller.overlay,
+        select: (state) => state.showDanmaku,
+        builder: (context, show) => _PlayerIconButton(
+          icon: show ? Icons.subtitles_rounded : Icons.subtitles_off_rounded,
+          tooltip: show ? '关闭弹幕' : '开启弹幕',
+          isWide: isWide,
+          color: show ? Colors.white : Colors.white.withValues(alpha: 0.5),
+          size: isWide ? 24 : 20,
+          onTap: () {
+            controller.setDanmakuVisible(!show);
+            controller.setControlsVisible(true);
+          },
+        ),
+      );
 
-    if (!updatesEnabled) {
-      return buildBtn(controller.overlay.value.showDanmaku);
-    }
-    return ValueSelector<PlayerOverlayState, bool>(
-      valueListenable: controller.overlay,
-      select: (state) => state.showDanmaku,
-      builder: (context, show) => buildBtn(show),
-    );
-  }
-
-  Widget _buildTimelineRow(
-    PlaybackTimelineState timeline,
-    Color colorTheme,
-    bool isWideScreen,
-  ) {
+  Widget _buildTimelineRow(BuildContext context) {
+    final colorTheme = Theme.of(context).colorScheme.primary;
+    final isWideScreen = isWideLayout;
+    final timeline = controller.timeline.value;
     final total = timeline.duration;
-    final progress =
-        (timeline.seeking ? timeline.previewPosition : timeline.position).clamp(
-          Duration.zero,
-          total,
-        );
+    final preview = controller.seekPreview.value;
+    final progress = (preview ?? timeline.position).clamp(Duration.zero, total);
     final buffered = timeline.buffered.clamp(Duration.zero, total);
     final fontSize = isWideScreen ? 14.0 : 12.0;
+    void previewAt(double microseconds) =>
+        controller.previewSeek(Duration(microseconds: microseconds.round()));
 
     return Row(
       children: [
         Text(
           progress.toTimeString(reference: total, includeDays: true),
           style: TextStyle(
-            color: timeline.seeking ? colorTheme : Colors.white,
+            color: preview != null ? colorTheme : Colors.white,
             fontSize: fontSize,
             fontWeight: FontWeight.w600,
             fontFeatures: const [FontFeature.tabularFigures()],
@@ -194,25 +184,36 @@ class BottomControl extends StatelessWidget {
                   barHeight: isWideScreen ? 8 : 6,
                   thumbRadius: isWideScreen ? 9 : 7,
                   trackInset: isWideScreen ? 4 : 3,
-                  child: ProgressBar(
-                    progress: progress,
-                    buffered: buffered,
-                    total: total,
-                    progressBarColor: colorTheme,
-                    baseBarColor: Colors.white.withValues(alpha: 0.25),
-                    bufferedBarColor: colorTheme.withValues(alpha: 0.4),
-                    timeLabelLocation: TimeLabelLocation.none,
-                    thumbColor: colorTheme,
-                    barHeight: isWideScreen ? 8 : 6,
-                    thumbRadius: isWideScreen ? 9 : 7,
-                    thumbGlowRadius: isWideScreen ? 20 : 16,
-                    onDragStart: (_) => controller.beginSeekPreview(),
-                    onDragUpdate: (details) =>
-                        controller.updateSeekPreview(details.timeStamp),
-                    onSeek: (duration) {
-                      controller.endSeekPreview();
-                      controller.seek(duration);
-                    },
+                  child: Listener(
+                    onPointerCancel: (_) => controller.previewSeek(null),
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: isWideScreen ? 8 : 6,
+                        trackShape: const RoundedRectSliderTrackShape(),
+                        thumbShape: RoundSliderThumbShape(
+                          enabledThumbRadius: isWideScreen ? 9 : 7,
+                        ),
+                      ),
+                      child: Slider(
+                        value: progress.inMicroseconds.toDouble(),
+                        secondaryTrackValue: buffered.inMicroseconds.toDouble(),
+                        max: total.inMicroseconds.toDouble(),
+                        activeColor: colorTheme,
+                        inactiveColor: Colors.white.withValues(alpha: 0.25),
+                        secondaryActiveColor: colorTheme.withValues(alpha: 0.4),
+                        thumbColor: Colors.white,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: isWideScreen ? 4 : 3,
+                          vertical: 6,
+                        ),
+                        semanticFormatterCallback: (value) => Duration(
+                          microseconds: value.round(),
+                        ).toTimeString(),
+                        onChangeStart: previewAt,
+                        onChanged: previewAt,
+                        onChangeEnd: (_) => controller.commitSeekPreview(),
+                      ),
+                    ),
                   ),
                 )
               : Container(
@@ -243,7 +244,7 @@ class _PlayerIconButton extends StatelessWidget {
     required this.icon,
     required this.onTap,
     required this.isWide,
-    this.tooltip,
+    required this.tooltip,
     this.color = Colors.white,
     this.size = 22,
   });
@@ -251,29 +252,26 @@ class _PlayerIconButton extends StatelessWidget {
   final IconData icon;
   final VoidCallback onTap;
   final bool isWide;
-  final String? tooltip;
+  final String tooltip;
   final Color color;
   final double size;
 
   @override
   Widget build(BuildContext context) {
     final buttonSize = isWide ? 42.0 : 36.0;
-    return SizedBox(
-      width: buttonSize,
-      height: buttonSize,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkResponse(
-          radius: buttonSize / 2,
-          onTap: () {
-            HapticFeedback.lightImpact();
-            onTap();
-          },
-          child: Center(
-            child: Icon(icon, color: color, size: isWide ? size * 1.15 : size),
-          ),
-        ),
+    return IconButton(
+      tooltip: tooltip,
+      style: IconButton.styleFrom(
+        fixedSize: Size.square(buttonSize),
+        minimumSize: Size.zero,
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
+      onPressed: () {
+        HapticFeedback.lightImpact();
+        onTap();
+      },
+      icon: Icon(icon, color: color, size: isWide ? size * 1.15 : size),
     );
   }
 }

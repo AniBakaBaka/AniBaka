@@ -43,53 +43,39 @@ class WatchPartyMedia {
 }
 
 class WatchPartyPlayback {
-  const WatchPartyPlayback({
-    this.position = 0,
-    this.paused = true,
-    this.setBy = '',
-    this.doSeek = false,
-  });
-
-  factory WatchPartyPlayback.fromJson(Map<String, dynamic> json) =>
-      WatchPartyPlayback(
-        position: (json['position'] as num).toDouble(),
-        paused: json['paused'] as bool,
-        setBy: json['setBy'] as String? ?? '',
-        doSeek: json['doSeek'] as bool? ?? false,
-      );
+  WatchPartyPlayback.fromJson(Map<String, dynamic> json)
+    : position = (json['position'] as num).toDouble(),
+      paused = json['paused'] as bool,
+      setBy = json['setBy'] as String? ?? '',
+      doSeek = json['doSeek'] as bool? ?? false;
 
   final double position;
   final bool paused;
   final String setBy;
   final bool doSeek;
+
+  // The gateway sends the position at snapshot time. Advance it by the time
+  // spent on this device, including any wait for an episode switch.
+  static final _clock = Stopwatch()..start();
+  final int _receivedAt = _clock.elapsedMicroseconds;
+  double get currentPosition => paused
+      ? position
+      : position + (_clock.elapsedMicroseconds - _receivedAt) / 1e6;
 }
 
 class WatchPartyMember {
-  const WatchPartyMember({
-    required this.id,
-    required this.name,
-    required this.protocol,
-    required this.verified,
-    required this.controller,
-    required this.ready,
-  });
-
-  factory WatchPartyMember.fromJson(Map<String, dynamic> json) =>
-      WatchPartyMember(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        protocol: json['protocol'] as String,
-        verified: json['verified'] as bool,
-        controller: json['controller'] as bool,
-        ready: json['ready'] as bool,
-      );
+  WatchPartyMember.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as String,
+      name = json['name'] as String,
+      protocol = json['protocol'] as String,
+      verified = json['verified'] as bool,
+      controller = json['controller'] as bool;
 
   final String id;
   final String name;
   final String protocol;
   final bool verified;
   final bool controller;
-  final bool ready;
 }
 
 class WatchPartyChatMessage {
@@ -118,56 +104,62 @@ class WatchPartySnapshot {
   static const _chatLimit = 100;
   const WatchPartySnapshot._({
     required this.roomId,
-    required this.inviteCode,
-    required this.syncplayRoom,
     required this.ownerId,
     required this.selfId,
     required this.self,
     required this.revision,
-    required this.serverTime,
     required this.playback,
     required this.media,
     required this.members,
     required this.chat,
   });
 
-  factory WatchPartySnapshot.fromJson(Map<String, dynamic> json) {
+  factory WatchPartySnapshot.fromJson(
+    Map<String, dynamic> json, {
+    WatchPartySnapshot? previous,
+    String event = 'room.snapshot',
+  }) {
+    final revision = json['revision'] as int;
+    if (event == 'room.snapshot' || previous?.revision != revision - 1) {
+      previous = null;
+    }
+    final roster = event == 'member.updated' ? null : previous;
     final selfId = json['selfId'] as String? ?? '';
-    WatchPartyMember? self;
-    final members = parseList(json['members'], (item) {
-      final member = WatchPartyMember.fromJson(item);
-      if (member.id == selfId) self ??= member;
-      return member;
-    });
+    WatchPartyMember? self = roster?.self;
+    final members =
+        roster?.members ??
+        parseList(json['members'], (item) {
+          final member = WatchPartyMember.fromJson(item);
+          if (member.id == selfId) self = member;
+          return member;
+        });
     final chat = json['chat'] as List? ?? const [];
     return WatchPartySnapshot._(
       roomId: json['roomId'] as String,
-      inviteCode: json['inviteCode'] as String,
-      syncplayRoom: json['syncplayRoom'] as String,
       ownerId: json['ownerId'] as String? ?? '',
       selfId: selfId,
       self: self,
-      revision: (json['revision'] as num).toInt(),
-      serverTime: (json['serverTime'] as num).toInt(),
+      revision: revision,
       playback: WatchPartyPlayback.fromJson(
         json['playback'] as Map<String, dynamic>,
       ),
-      media: WatchPartyMedia.fromJson(json['media'] as Map<String, dynamic>),
+      media:
+          (event == 'media.updated' ? null : previous?.media) ??
+          WatchPartyMedia.fromJson(json['media'] as Map<String, dynamic>),
       members: members,
-      chat: [
-        for (var i = max(0, chat.length - _chatLimit); i < chat.length; i++)
-          WatchPartyChatMessage.fromJson(chat[i] as Map<String, dynamic>),
-      ],
+      chat:
+          previous?.chat ??
+          [
+            for (var i = max(0, chat.length - _chatLimit); i < chat.length; i++)
+              WatchPartyChatMessage.fromJson(chat[i] as Map<String, dynamic>),
+          ],
     );
   }
 
   final String roomId;
-  final String inviteCode;
-  final String syncplayRoom;
   final String ownerId;
   final String selfId;
   final int revision;
-  final int serverTime;
   final WatchPartyPlayback playback;
   final WatchPartyMedia media;
   final List<WatchPartyMember> members;
@@ -178,29 +170,23 @@ class WatchPartySnapshot {
   bool get canControl => self?.controller ?? false;
   bool get isOwner => selfId.isNotEmpty && selfId == ownerId;
 
-  WatchPartySnapshot appendChat(WatchPartyChatMessage message, int? revision) =>
-      WatchPartySnapshot._(
-        roomId: roomId,
-        inviteCode: inviteCode,
-        syncplayRoom: syncplayRoom,
-        ownerId: ownerId,
-        selfId: selfId,
-        self: self,
-        revision: revision ?? this.revision,
-        serverTime: serverTime,
-        playback: playback,
-        media: media,
-        members: members,
-        chat: [
-          for (
-            var i = max(0, chat.length + 1 - _chatLimit);
-            i < chat.length;
-            i++
-          )
-            chat[i],
-          message,
-        ],
-      );
+  WatchPartySnapshot appendChat(WatchPartyChatMessage message, int revision) {
+    final start = chat.length == _chatLimit ? 1 : 0;
+    final kept = chat.length - start;
+    final messages = List.filled(kept + 1, message)
+      ..setRange(0, kept, chat, start);
+    return WatchPartySnapshot._(
+      roomId: roomId,
+      ownerId: ownerId,
+      selfId: selfId,
+      self: self,
+      revision: revision,
+      playback: playback,
+      media: media,
+      members: members,
+      chat: messages,
+    );
+  }
 }
 
 class WatchPartyInvite {

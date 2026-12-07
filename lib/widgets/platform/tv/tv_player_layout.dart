@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:baka/models/playback_state.dart';
 import 'package:baka/services/playback/playback_content.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/core/app_logger.dart';
+import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/baka_player/index.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
@@ -15,7 +15,7 @@ import 'package:baka/widgets/platform/tv/tv_settings_panel.dart';
 import 'package:baka/widgets/common/value_selector.dart';
 import 'package:baka/widgets/player/skip_segment_track.dart';
 
-enum _Panel { none, episodes, settings }
+enum _View { video, controls, episodes, settings }
 
 class TvPlayerLayout extends StatefulWidget {
   final PlaybackContent content;
@@ -46,13 +46,12 @@ class TvPlayerLayout extends StatefulWidget {
 }
 
 class _TvPlayerLayoutState extends State<TvPlayerLayout> {
-  bool _showOverlay = false;
-  bool _editingSkip = false;
-  _Panel _panel = _Panel.none;
+  _View _view = _View.video;
+  late bool _editingSkip = ctr.skipSelection.value != null;
+  bool get _panelOpen => _view == _View.episodes || _view == _View.settings;
   Timer? _overlayTimer;
   Timer? _clockTimer;
   final FocusNode _playerFocusNode = FocusNode();
-  String? _lastDisplaySignature;
   late final ValueNotifier<String> _clock = ValueNotifier<String>(
     _fmtClock(DateTime.now()),
   );
@@ -63,33 +62,23 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
   void initState() {
     super.initState();
     ctr.skipSelection.addListener(_onSkipSelectionChanged);
-    _log('TV player layout created');
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _playerFocusNode.requestFocus();
-    });
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final mediaQuery = MediaQuery.of(context);
-    final signature =
-        '${mediaQuery.size.width.toStringAsFixed(1)}x'
-        '${mediaQuery.size.height.toStringAsFixed(1)}@'
-        '${mediaQuery.devicePixelRatio.toStringAsFixed(2)} '
-        'animationsDisabled=${mediaQuery.disableAnimations}';
-    if (_lastDisplaySignature != signature) {
-      _lastDisplaySignature = signature;
-      _log('Flutter viewport changed: $signature');
+  void didUpdateWidget(covariant TvPlayerLayout oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != ctr) {
+      oldWidget.controller.skipSelection.removeListener(
+        _onSkipSelectionChanged,
+      );
+      ctr.skipSelection.addListener(_onSkipSelectionChanged);
+      _onSkipSelectionChanged();
     }
   }
 
   @override
   void dispose() {
     ctr.skipSelection.removeListener(_onSkipSelectionChanged);
-    _log(
-      'TV player layout disposed: overlay=$_showOverlay panel=${_panel.name}',
-    );
     _overlayTimer?.cancel();
     _clockTimer?.cancel();
     _clock.dispose();
@@ -100,49 +89,34 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
     super.dispose();
   }
 
-  void _showControls() {
-    if (_editingSkip) return;
-    if (!_showOverlay) {
-      _log('Control overlay shown');
-      setState(() => _showOverlay = true);
+  void _display(_View next) {
+    _overlayTimer?.cancel();
+    if (next == _View.controls) {
+      _overlayTimer = Timer(
+        const Duration(seconds: 5),
+        () => _display(_View.video),
+      );
+    }
+    if (_view == next) return;
+    if (next == _View.video) {
+      _clockTimer?.cancel();
+    } else if (_view == _View.video) {
       _clock.value = _fmtClock(DateTime.now());
       _scheduleClockTick();
     }
-    _resetOverlayTimer();
-  }
-
-  void _hideControls() {
-    if (_editingSkip) return;
-    if (!_showOverlay && _panel == _Panel.none) return;
-    _log('Control overlay hidden: previousPanel=${_panel.name}');
-    _overlayTimer?.cancel();
-    _clockTimer?.cancel();
-    setState(() {
-      _showOverlay = false;
-      _panel = _Panel.none;
-    });
+    if (next == _View.settings || next == _View.episodes) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    } else if (_panelOpen && !_editingSkip) {
+      _playerFocusNode.requestFocus();
+    }
+    setState(() => _view = next);
   }
 
   void _onSkipSelectionChanged() {
     final editing = ctr.skipSelection.value != null;
-    if (editing == _editingSkip || !mounted) return;
-    _overlayTimer?.cancel();
-    _clockTimer?.cancel();
-    setState(() {
-      _editingSkip = editing;
-      _showOverlay = false;
-      _panel = _Panel.none;
-    });
-  }
-
-  void _resetOverlayTimer() {
-    _overlayTimer?.cancel();
-    _overlayTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted && _panel == _Panel.none) {
-        _clockTimer?.cancel();
-        setState(() => _showOverlay = false);
-      }
-    });
+    if (editing == _editingSkip) return;
+    setState(() => _editingSkip = editing);
+    _display(_View.video);
   }
 
   void _scheduleClockTick() {
@@ -155,7 +129,6 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
         microseconds: -now.microsecond,
       ),
       () {
-        if (!mounted || !_showOverlay) return;
         _clock.value = _fmtClock(DateTime.now());
         _scheduleClockTick();
       },
@@ -165,119 +138,59 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
   static String _fmtClock(DateTime t) =>
       '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
-  void _log(String message) {
-    Log.i('TvPlayer', message);
-  }
-
-  void _togglePlayPause() {
-    ctr.togglePlayback();
-    _showControls();
-  }
-
-  void _seek(Duration delta) {
-    final target = ctr.timeline.value.position + delta;
-    ctr.seek(
-      delta.isNegative ? (target.isNegative ? Duration.zero : target) : target,
-    );
-    _showControls();
-  }
-
-  void _openPanel(_Panel p) {
-    if (_panel == p) return;
-    _log(
-      'Panel opened: ${p.name}, playing=${ctr.core.value.playing}, '
-      'buffering=${ctr.core.value.buffering}',
-    );
-    FocusManager.instance.primaryFocus?.unfocus();
-    setState(() {
-      _showOverlay = true;
-      _panel = p;
-    });
-    _overlayTimer?.cancel();
-    _clock.value = _fmtClock(DateTime.now());
-    _scheduleClockTick();
-  }
-
-  void _closePanel() {
-    if (_panel == _Panel.none) return;
-    _log('Panel closed: ${_panel.name}');
-    FocusManager.instance.primaryFocus?.unfocus();
-    setState(() => _panel = _Panel.none);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _playerFocusNode.requestFocus();
-    });
-    _resetOverlayTimer();
-  }
-
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (_editingSkip) return KeyEventResult.ignored;
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
-
-    if (_panel != _Panel.none) {
-      if (key == LogicalKeyboardKey.escape ||
-          key == LogicalKeyboardKey.goBack) {
-        _closePanel();
-        return KeyEventResult.handled;
-      }
-      return KeyEventResult.ignored;
-    }
-
-    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
-      if (_showOverlay) {
-        _hideControls();
-        return KeyEventResult.handled;
-      }
-      Navigator.of(context).pop();
+    if (event is KeyDownEvent &&
+        (key == LogicalKeyboardKey.escape ||
+            key == LogicalKeyboardKey.goBack)) {
+      Navigator.of(context).maybePop();
       return KeyEventResult.handled;
+    }
+    if (_panelOpen || _editingSkip) return KeyEventResult.ignored;
+    final seek =
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight;
+    if (event is! KeyDownEvent && !(event is KeyRepeatEvent && seek)) {
+      return KeyEventResult.ignored;
     }
 
     if (key == LogicalKeyboardKey.select ||
         key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.space ||
         key == LogicalKeyboardKey.mediaPlayPause) {
-      _togglePlayPause();
+      ctr.togglePlayback();
+      _display(_View.controls);
       return KeyEventResult.handled;
     }
 
-    if (key == LogicalKeyboardKey.arrowLeft) {
-      _seek(-const Duration(seconds: 10));
+    if (seek) {
+      final seconds = key == LogicalKeyboardKey.arrowLeft ? -10 : 10;
+      ctr.seek(ctr.timeline.value.position + Duration(seconds: seconds));
+      _display(_View.controls);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowRight) {
-      _seek(const Duration(seconds: 10));
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      _display(
+        _view == _View.video
+            ? _View.controls
+            : key == LogicalKeyboardKey.arrowUp
+            ? _View.episodes
+            : _View.settings,
+      );
       return KeyEventResult.handled;
     }
-
-    if (key == LogicalKeyboardKey.arrowUp) {
-      _showOverlay ? _openPanel(_Panel.episodes) : _showControls();
-      return KeyEventResult.handled;
-    }
-
-    if (key == LogicalKeyboardKey.arrowDown) {
-      _showOverlay ? _openPanel(_Panel.settings) : _showControls();
-      return KeyEventResult.handled;
-    }
-
     if (key == LogicalKeyboardKey.contextMenu || key == LogicalKeyboardKey.f1) {
-      _openPanel(_Panel.episodes);
+      _display(_View.episodes);
       return KeyEventResult.handled;
     }
-
-    if (key == LogicalKeyboardKey.audioVolumeUp ||
-        key == LogicalKeyboardKey.audioVolumeDown ||
-        key == LogicalKeyboardKey.audioVolumeMute) {
-      return KeyEventResult.handled;
-    }
-
     return KeyEventResult.ignored;
   }
 
   @override
   Widget build(BuildContext context) {
-    final canPop = !_editingSkip && !_showOverlay && _panel == _Panel.none;
     return PopScope(
-      canPop: canPop,
+      canPop: !_editingSkip && _view == _View.video,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_editingSkip) {
@@ -286,26 +199,30 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
           }
           return;
         }
-        if (_panel != _Panel.none) {
-          _closePanel();
-        } else if (_showOverlay) {
-          _hideControls();
-        }
+        _display(_panelOpen ? _View.controls : _View.video);
       },
       child: Scaffold(
         backgroundColor: context.tvShadowColor(1.0),
         body: Focus(
-          canRequestFocus: false,
+          focusNode: _playerFocusNode,
+          autofocus: true,
           onKeyEvent: _handleKeyEvent,
           child: GestureDetector(
-            onTap: () => _showOverlay ? _hideControls() : _showControls(),
+            onTap: _editingSkip
+                ? null
+                : () => _display(
+                    _view == _View.video ? _View.controls : _View.video,
+                  ),
             child: Stack(
               fit: StackFit.expand,
               children: [
-                _buildPlayer(),
-                if (_showOverlay)
-                  RepaintBoundary(child: _buildControlOverlay()),
-                RepaintBoundary(child: _buildPanel()),
+                ExcludeFocus(excluding: _panelOpen, child: _buildPlayer()),
+                if (_view != _View.video)
+                  ExcludeFocus(
+                    excluding: _panelOpen,
+                    child: RepaintBoundary(child: _buildControlOverlay()),
+                  ),
+                if (_panelOpen) _buildPanel(),
               ],
             ),
           ),
@@ -316,51 +233,27 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
 
   Widget _buildPanel() {
     final content = widget.content;
-    final panel = _panel;
-    final Widget child = switch (panel) {
-      _Panel.settings => TvSettingsPanel(
+    if (_view == _View.settings) {
+      return TvSettingsPanel(
         controller: ctr,
         danmakuController: widget.danmakuController,
-        onClose: _closePanel,
-      ),
-      _Panel.episodes => TvEpisodeSelector(
-        videoList: content.videoList,
-        currentIndex: content.currPlayIndex,
-        currUrl: content.currUrl,
-        sourceNames: content.sourceNames,
-        bgmId: content.bgmInfo.subjectId,
-        tmdbId: toInt(content.data['tmdbId']),
-        tvdbId: content.data['tvdbId']?.toString(),
-        onEpisodeSelected: (index) {
-          widget.onEpisodeChanged(index);
-          _closePanel();
-        },
-        onUrlChanged: (index) {
-          widget.onUrlChanged(index);
-          _closePanel();
-        },
-        onClose: _closePanel,
-      ),
-      _Panel.none => const SizedBox.shrink(),
-    };
-
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 250),
-      transitionBuilder: (child, animation) {
-        final childPanel = (child.key! as ValueKey<_Panel>).value;
-        if (childPanel == _Panel.none) return child;
-        return SlideTransition(
-          position:
-              Tween<Offset>(
-                begin: Offset(childPanel == _Panel.settings ? -1 : 1, 0),
-                end: Offset.zero,
-              ).animate(
-                CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-              ),
-          child: child,
-        );
+        onClose: () => _display(_View.controls),
+      );
+    }
+    return TvEpisodeSelector(
+      request: content.request,
+      bgmId: content.bgmInfo.subjectId,
+      tmdbId: toInt(content.data['tmdbId']),
+      tvdbId: content.data['tvdbId']?.toString(),
+      onEpisodeSelected: (index) {
+        widget.onEpisodeChanged(index);
+        _display(_View.controls);
       },
-      child: KeyedSubtree(key: ValueKey(panel), child: child),
+      onUrlChanged: (index) {
+        widget.onUrlChanged(index);
+        _display(_View.controls);
+      },
+      onClose: () => _display(_View.controls),
     );
   }
 
@@ -382,8 +275,7 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
           danmakuEnabled: true,
           controller: ctr,
           full: true,
-          focusNode: _playerFocusNode,
-          showPrompts: _panel == _Panel.none,
+          showPrompts: !_panelOpen,
           hasNextEpisode: hasNextEpisode,
           // 目标集在点击时再计算。
           onNextEpisode: hasNextEpisode
@@ -415,7 +307,7 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
           const SizedBox(height: 24),
           TvFocusable(
             autofocus: true,
-            onPressed: () => _openPanel(_Panel.episodes),
+            onPressed: () => _display(_View.episodes),
             borderRadius: BorderRadius.circular(8),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
@@ -584,7 +476,7 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
                   Row(
                     children: [
                       Text(
-                        _fmtDuration(pos),
+                        pos.toTimeString(reference: dur),
                         style: TextStyle(
                           color: context.tvTextSecondaryColor,
                           fontSize: 14,
@@ -592,7 +484,7 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
                       ),
                       const Spacer(),
                       Text(
-                        _fmtDuration(dur),
+                        dur.toTimeString(),
                         style: TextStyle(
                           color: context.tvTextSecondaryColor,
                           fontSize: 14,
@@ -638,14 +530,5 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
         ),
       ],
     );
-  }
-
-  static String _fmtDuration(Duration d) {
-    final h = d.inHours;
-    final m = d.inMinutes.remainder(60);
-    final s = d.inSeconds.remainder(60);
-    final mm = m.toString().padLeft(2, '0');
-    final ss = s.toString().padLeft(2, '0');
-    return h > 0 ? '${h.toString().padLeft(2, '0')}:$mm:$ss' : '$mm:$ss';
   }
 }

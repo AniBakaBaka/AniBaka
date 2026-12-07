@@ -4,34 +4,24 @@ import 'package:flutter/services.dart';
 
 class TvFocusable extends StatefulWidget {
   final Widget child;
-  final VoidCallback? onPressed;
-  final VoidCallback? onLongPress;
+  final VoidCallback onPressed;
   final bool autofocus;
   final FocusNode? focusNode;
   final BorderRadius borderRadius;
   final double focusScale;
-  final Color? focusBorderColor;
   final double focusBorderWidth;
-  final EdgeInsets focusPadding;
-  final bool enableScale;
-  final bool enableBorder;
   final bool enableGlow;
   final KeyEventResult Function(KeyEvent event)? customKeyHandler;
   final ValueChanged<bool>? onFocusChange;
 
   const TvFocusable({
     required this.child,
-    this.onPressed,
-    this.onLongPress,
+    required this.onPressed,
     this.autofocus = false,
     this.focusNode,
     this.borderRadius = const BorderRadius.all(Radius.circular(12)),
     this.focusScale = 1.05,
-    this.focusBorderColor,
     this.focusBorderWidth = 3.0,
-    this.focusPadding = EdgeInsets.zero,
-    this.enableScale = true,
-    this.enableBorder = true,
     this.enableGlow = true,
     this.customKeyHandler,
     this.onFocusChange,
@@ -54,15 +44,16 @@ class _TvFocusableState extends State<TvFocusable> {
   }
 
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    if (!node.hasPrimaryFocus) return KeyEventResult.ignored;
     final custom = widget.customKeyHandler;
     if (custom != null) {
       final result = custom(event);
-      if (result == KeyEventResult.handled) return result;
+      if (result != KeyEventResult.ignored) return result;
     }
     if (event is KeyDownEvent &&
         (event.logicalKey == LogicalKeyboardKey.select ||
             event.logicalKey == LogicalKeyboardKey.enter)) {
-      widget.onPressed?.call();
+      widget.onPressed();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -70,9 +61,8 @@ class _TvFocusableState extends State<TvFocusable> {
 
   @override
   Widget build(BuildContext context) {
-    final focusColor =
-        widget.focusBorderColor ?? Theme.of(context).colorScheme.primary;
-    final scale = widget.enableScale && _isFocused ? widget.focusScale : 1.0;
+    final focusColor = Theme.of(context).colorScheme.primary;
+    final scale = _isFocused ? widget.focusScale : 1.0;
 
     return Focus(
       focusNode: widget.focusNode,
@@ -81,23 +71,19 @@ class _TvFocusableState extends State<TvFocusable> {
       onKeyEvent: _onKeyEvent,
       child: GestureDetector(
         onTap: widget.onPressed,
-        onLongPress: widget.onLongPress,
         child: AnimatedContainer(
           duration: _focusAnimDuration,
           curve: Curves.easeOutCubic,
-          padding: widget.focusPadding,
-          transform: widget.enableScale
+          transform: widget.focusScale != 1
               ? Matrix4.diagonal3Values(scale, scale, 1)
               : null,
           transformAlignment: Alignment.center,
           decoration: BoxDecoration(
             borderRadius: widget.borderRadius,
-            border: widget.enableBorder
-                ? Border.all(
-                    color: _isFocused ? focusColor : Colors.transparent,
-                    width: widget.focusBorderWidth,
-                  )
-                : null,
+            border: Border.all(
+              color: _isFocused ? focusColor : Colors.transparent,
+              width: widget.focusBorderWidth,
+            ),
             boxShadow: widget.enableGlow && _isFocused
                 ? [
                     BoxShadow(
@@ -118,18 +104,14 @@ class _TvFocusableState extends State<TvFocusable> {
 class TvFocusableChip extends StatelessWidget {
   final String label;
   final bool isSelected;
-  final VoidCallback? onPressed;
-  final bool autofocus;
-  final FocusNode? focusNode;
+  final VoidCallback onPressed;
   final IconData? icon;
   final double fontSize;
 
   const TvFocusableChip({
     required this.label,
+    required this.onPressed,
     this.isSelected = false,
-    this.onPressed,
-    this.autofocus = false,
-    this.focusNode,
     this.icon,
     this.fontSize = 18,
     super.key,
@@ -142,8 +124,6 @@ class TvFocusableChip extends StatelessWidget {
 
     return TvFocusable(
       onPressed: onPressed,
-      autofocus: autofocus,
-      focusNode: focusNode,
       borderRadius: BorderRadius.circular(24),
       focusScale: 1.08,
       enableGlow: false,

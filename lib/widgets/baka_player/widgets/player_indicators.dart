@@ -51,74 +51,71 @@ class PlayerToastIndicators extends StatelessWidget {
     return ValueSelector<PlayerOverlayState, double?>(
       valueListenable: controller.overlay,
       select: (state) => state.doubleSpeed ? state.longPressRate : null,
-      builder: (context, rate) =>
-          ValueSelector<PlaybackTimelineState, (Duration, Duration)?>(
-            valueListenable: controller.timeline,
-            select: (state) =>
-                state.seeking ? (state.previewPosition, state.duration) : null,
-            builder: (context, preview) {
-              final longPressRate = rate ?? 0;
-              final showSpeed = rate != null;
-              final showProgress = preview != null;
-              final showBoth = showSpeed && showProgress;
+      builder: (context, rate) => ValueListenableBuilder<Duration?>(
+        valueListenable: controller.seekPreview,
+        builder: (context, preview, _) {
+          final longPressRate = rate ?? 0;
+          final showSpeed = rate != null;
+          final showProgress = preview != null;
+          final showBoth = showSpeed && showProgress;
 
-              return IgnorePointer(
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: FractionalTranslation(
-                    translation: const Offset(0, 0.3),
-                    child: SizedBox(
-                      width: _toastIndicatorWidth * 2 + _toastIndicatorGap,
-                      height: 36,
-                      child: Stack(
-                        children: [
-                          _AnimatedIndicator(
-                            condition: showSpeed,
-                            alignment: Alignment(showBoth ? -1 : 0, 0),
-                            child: _PlayerToastIndicator(
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    longPressRate < 0
-                                        ? Icons.fast_rewind_rounded
-                                        : longPressRate == 0
-                                        ? Icons.pause_rounded
-                                        : Icons.fast_forward_rounded,
-                                    color: Colors.white,
-                                    size: 16,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    _formatLongPressRate(longPressRate),
-                                    style: _whiteTextStyle.copyWith(
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ],
+          return IgnorePointer(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: FractionalTranslation(
+                translation: const Offset(0, 0.3),
+                child: SizedBox(
+                  width: _toastIndicatorWidth * 2 + _toastIndicatorGap,
+                  height: 36,
+                  child: Stack(
+                    children: [
+                      _AnimatedIndicator(
+                        condition: showSpeed,
+                        alignment: Alignment(showBoth ? -1 : 0, 0),
+                        child: _PlayerToastIndicator(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                longPressRate < 0
+                                    ? Icons.fast_rewind_rounded
+                                    : longPressRate == 0
+                                    ? Icons.pause_rounded
+                                    : Icons.fast_forward_rounded,
+                                color: Colors.white,
+                                size: 16,
                               ),
-                            ),
+                              const SizedBox(width: 4),
+                              Text(
+                                _formatLongPressRate(longPressRate),
+                                style: _whiteTextStyle.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
                           ),
-                          _AnimatedIndicator(
-                            condition: showProgress,
-                            alignment: Alignment(showBoth ? 1 : 0, 0),
-                            child: _PlayerToastIndicator(
-                              child: preview == null
-                                  ? const SizedBox.shrink()
-                                  : _TimeProgressLabel(
-                                      position: preview.$1,
-                                      total: preview.$2,
-                                    ),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
+                      _AnimatedIndicator(
+                        condition: showProgress,
+                        alignment: Alignment(showBoth ? 1 : 0, 0),
+                        child: _PlayerToastIndicator(
+                          child: preview == null
+                              ? const SizedBox.shrink()
+                              : _TimeProgressLabel(
+                                  position: preview,
+                                  total: controller.timeline.value.duration,
+                                ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              );
-            },
-          ),
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }

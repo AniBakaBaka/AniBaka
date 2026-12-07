@@ -188,7 +188,7 @@ class SettingsTile extends StatelessWidget {
   }
 }
 
-class SettingsSelectTile<T> extends StatelessWidget {
+class SettingsSelectTile<T> extends StatefulWidget {
   const SettingsSelectTile({
     required this.icon,
     required this.title,
@@ -204,12 +204,18 @@ class SettingsSelectTile<T> extends StatelessWidget {
   final Map<T, String> options;
   final ValueChanged<T>? onChanged;
 
-  Future<void> _pick(BuildContext context) async {
+  @override
+  State<SettingsSelectTile<T>> createState() => _SettingsSelectTileState<T>();
+}
+
+class _SettingsSelectTileState<T> extends State<SettingsSelectTile<T>> {
+  Future<void> _pick() async {
+    final tile = widget;
     final selected = await showModalBottomSheet<T>(
       context: context,
       showDragHandle: true,
       builder: (context) => RadioGroup<T>(
-        groupValue: value,
+        groupValue: tile.value,
         onChanged: (next) => Navigator.pop(context, next),
         child: ListView(
           shrinkWrap: true,
@@ -218,27 +224,32 @@ class SettingsSelectTile<T> extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
               child: Text(
-                title,
+                tile.title,
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
-            for (final MapEntry(:key, value: label) in options.entries)
+            for (final MapEntry(:key, value: label) in tile.options.entries)
               RadioListTile<T>(value: key, title: Text(label)),
           ],
         ),
       ),
     );
-    if (selected != null && selected != value) onChanged?.call(selected);
+    if (mounted &&
+        selected != null &&
+        selected != widget.value &&
+        widget.options.containsKey(selected)) {
+      widget.onChanged?.call(selected);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return SettingsTile(
-      enabled: onChanged != null,
-      icon: icon,
-      title: title,
-      value: options[value] ?? '$value',
-      onTap: onChanged == null ? null : () => _pick(context),
+      enabled: widget.onChanged != null,
+      icon: widget.icon,
+      title: widget.title,
+      value: widget.options[widget.value] ?? '${widget.value}',
+      onTap: widget.onChanged == null ? null : _pick,
     );
   }
 }

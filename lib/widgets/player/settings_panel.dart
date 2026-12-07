@@ -201,7 +201,9 @@ class _PlayerSettingsPanelState extends State<_PlayerSettingsPanel>
     super.dispose();
   }
 
-  void close() => Navigator.of(context).pop();
+  void close() {
+    if (ModalRoute.isCurrentOf(context) == true) Navigator.of(context).pop();
+  }
 
   void startDrag(DragStartDetails details) => _dragOffset.stop();
 

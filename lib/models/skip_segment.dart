@@ -50,6 +50,24 @@ class SkipContext {
 }
 
 class SkipSegment {
+  SkipSegment.local({
+    required String type,
+    required int startMs,
+    required int endMs,
+    required int durationMs,
+    bool allEpisodes = false,
+  }) : this(
+         id: 'local:$type',
+         type: type,
+         startMs: startMs,
+         endMs: endMs,
+         durationMs: durationMs,
+         origin: 'local',
+         automatic: true,
+         status: 'personal',
+         scope: allEpisodes ? 'series' : 'episode',
+       );
+
   const SkipSegment({
     required this.id,
     required this.type,
@@ -101,7 +119,7 @@ class SkipSegment {
     scope: json['scope'] as String? ?? 'episode',
   );
 
-  Map<String, dynamic> toJson({String? scope}) => {
+  Map<String, dynamic> toJson() => {
     'id': id,
     'type': type,
     'start_ms': startMs,
@@ -112,7 +130,7 @@ class SkipSegment {
     'status': status,
     'confirms': confirms,
     'reports': reports,
-    'scope': scope ?? this.scope,
+    'scope': scope,
   };
 }
 
@@ -130,6 +148,13 @@ class SkipData {
   final List<SkipSegment> editableSegments;
   final ({bool op, bool ed}) disabled;
   final String message;
+
+  SkipSegment? editableFor(String type) {
+    for (final segment in editableSegments) {
+      if (segment.type == type) return segment;
+    }
+    return null;
+  }
 }
 
 /// Per-open playback decisions, independent of the native player and HTTP.
@@ -181,17 +206,12 @@ class SkipSession {
 
   ({SkipSegment segment, bool automatic})? observe(
     int position, {
-    required int duration,
     required bool canAuto,
-    double? episodeNumber,
   }) {
     final previous = _previous;
     _previous = position;
-    if (episodeNumber == 1) return null;
     for (final segment in segments) {
-      if (_dismissed.contains(segment.type) ||
-          !segment.fits(duration) ||
-          !segment.contains(position)) {
+      if (_dismissed.contains(segment.type) || !segment.contains(position)) {
         continue;
       }
       if (previous != null && position < previous) suppress(segment);
@@ -202,7 +222,6 @@ class SkipSession {
           segment.automatic &&
           !_suppressed.contains(segment.type) &&
           previous != null;
-      if (auto) suppress(segment);
       return (segment: segment, automatic: auto);
     }
     return null;

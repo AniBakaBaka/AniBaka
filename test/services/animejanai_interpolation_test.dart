@@ -169,6 +169,33 @@ void main() {
     },
   );
 
+  test(
+    'an oversized response fails integrity checks and leaves the installer reusable',
+    () async {
+      final original = package;
+      package = AnimeJaNaiPackage(
+        'oversized',
+        original.url,
+        original.bytes - 1,
+        original.sha256sum,
+      );
+      await expectLater(install(), throwsStateError);
+      expect(await Directory(runtime.rifeModels).exists(), isFalse);
+      package = original;
+      await install();
+      expect(download.requests, 2);
+    },
+  );
+
+  test('cancelling an offline cache check does not start a download', () async {
+    await install();
+    final pending = install(allowInstall: false);
+    installer.cancel();
+    await expectLater(pending, throwsA(isA<AnimeJaNaiInstallCancelled>()));
+    await install(allowInstall: false);
+    expect(download.requests, 1);
+  });
+
   test('cancelling download leaves no ready model and allows retry', () async {
     void cancel() {
       if ((installer.progress ?? 0) > 0) installer.cancel();

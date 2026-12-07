@@ -1,185 +1,113 @@
 import 'dart:convert';
 
 import 'package:baka/instance.dart';
-
+import 'package:baka/source/models/series.dart';
+import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/utils/title_matcher.dart';
 
-class MatchMemoryEntry {
-  const MatchMemoryEntry({
-    required this.source,
-    required this.seriesId,
-    required this.updatedAtMs,
-    this.title,
-    this.sourceDisplayName,
-  });
+abstract final class MatchMemoryService {
+  static const _ttl = Duration(days: 14);
+  static const _maxEntries = 200;
+  static const _storageKey = 'match_memory_v1';
+  static const _aliasesKey = 'video_source_search_aliases';
 
-  factory MatchMemoryEntry.fromJson(Map<String, dynamic> raw) {
-    return MatchMemoryEntry(
-      source: raw['source'] as String,
-      seriesId: raw['seriesId'] as String,
-      updatedAtMs: raw['updatedAtMs'] as int,
-      title: raw['title'] as String?,
-      sourceDisplayName: raw['sourceDisplayName'] as String?,
-    );
-  }
+  // Old files can have arbitrary insertion order. Restore oldest-first once.
+  static final _entries = _loadEntries();
+  static final _aliases =
+      (jsonDecode(Instances.sp.getString(_aliasesKey) ?? '{}')
+              as Map<String, dynamic>)
+          .cast<String, List<dynamic>>();
 
-  final String source;
-  final String seriesId;
-  final int updatedAtMs;
-  final String? title;
-  final String? sourceDisplayName;
-
-  bool get isValid => source.isNotEmpty && seriesId.isNotEmpty;
-
-  bool isFreshAt(int nowMs) {
-    final ageMs = nowMs - updatedAtMs;
-    return ageMs >= 0 && ageMs < MatchMemoryService.ttl.inMilliseconds;
-  }
-
-  Map<String, dynamic> toJson() => {
-    'source': source,
-    'seriesId': seriesId,
-    'updatedAtMs': updatedAtMs,
-    if (title?.isNotEmpty ?? false) 'title': title,
-    if (sourceDisplayName?.isNotEmpty ?? false)
-      'sourceDisplayName': sourceDisplayName,
-  };
-}
-
-/// 记住某部番剧上次自动匹配成功的源，下次直接优先探测。
-class MatchMemoryService {
-  MatchMemoryService._();
-
-  static const Duration ttl = Duration(days: 14);
-  static const int maxEntries = 200;
-  static const String _storageKey = 'match_memory_v1';
-  static const String _aliasesKey = 'video_source_search_aliases';
-
-  static Map<String, MatchMemoryEntry>? _cache;
-  static Map<String, List<String>>? _aliases;
-
-  static List<String> readAliases(String key, {String? fallbackKey}) {
-    final aliases = _readAliases();
-    return aliases[key] ??
-        (fallbackKey == null ? null : aliases[fallbackKey]) ??
-        const [];
-  }
+  static List<String> readAliases(String key, {required String fallbackKey}) =>
+      (_aliases[key] ?? _aliases[fallbackKey])?.cast<String>() ?? const [];
 
   static Future<void> saveAliases(String key, List<String> values) async {
-    final aliases = _readAliases();
-    if (values.isEmpty) {
-      aliases.remove(key);
-    } else {
-      aliases[key] = values;
-    }
-    await Instances.sp.setString(_aliasesKey, jsonEncode(aliases));
+    // An explicit empty list overrides any aliases inherited from the title.
+    _aliases[key] = values;
+    await Instances.sp.setString(_aliasesKey, jsonEncode(_aliases));
   }
 
-  static MatchMemoryEntry? read({required String title, int? bgmId}) {
-    final map = _readAll();
-    final key = keyFor(bgmId: bgmId, title: title);
-    final entry = map[key];
+  static String _key(String title, int? bgmId) => bgmId != null && bgmId > 0
+      ? 'bgm:$bgmId'
+      : 'title:${TitleFingerprint.normalize(title)}';
+
+  static SourceSearchResult? read({required String title, int? bgmId}) {
+    final key = _key(title, bgmId);
+    final entry = _entries[key];
     if (entry == null) return null;
-    if (entry.isFreshAt(DateTime.now().millisecondsSinceEpoch) &&
-        entry.isValid) {
-      return entry;
+    final age =
+        DateTime.now().millisecondsSinceEpoch - (entry['updatedAtMs'] as int);
+    if (age < 0 || age >= _ttl.inMilliseconds) {
+      _entries.remove(key);
+      return null;
     }
-    map.remove(key);
-    return null;
+    final source = entry['source'] as String;
+    return SourceSearchResult(
+      Series(entry['seriesId'] as String, entry['title'] as String? ?? ''),
+      source: source,
+      displayName: entry['sourceDisplayName'] as String? ?? source,
+    );
   }
 
-  static Future<void> writeSuccess({
+  static Future<void> writeSuccess(
+    SourceSearchResult item, {
     required String title,
-    required String source,
-    required String seriesId,
     int? bgmId,
-    String? candidateTitle,
-    String? sourceDisplayName,
   }) async {
-    if (source.isEmpty || seriesId.isEmpty || source == 'internal') return;
-
-    final map = _readAll();
-    map[keyFor(bgmId: bgmId, title: title)] = MatchMemoryEntry(
-      source: source,
-      seriesId: seriesId,
-      title: candidateTitle,
-      sourceDisplayName: sourceDisplayName,
-      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-    );
-    _prune(map);
-    await Instances.sp.setString(_storageKey, jsonEncode(map));
+    if (item.source == 'internal' || item.source.isEmpty || item.id.isEmpty) {
+      return;
+    }
+    final key = _key(title, bgmId);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _entries.remove(key);
+    _entries[key] = {
+      'source': item.source,
+      'seriesId': item.id,
+      'title': item.title,
+      'sourceDisplayName': item.displayName,
+      'updatedAtMs': now,
+    };
+    final cutoff = now - _ttl.inMilliseconds;
+    while (_entries.length > _maxEntries ||
+        (_entries.values.first['updatedAtMs'] as int) <= cutoff) {
+      _entries.remove(_entries.keys.first);
+    }
+    await Instances.sp.setString(_storageKey, jsonEncode(_entries));
   }
 
   static Future<void> remove({required String title, int? bgmId}) async {
-    final map = _readAll();
-    if (map.remove(keyFor(bgmId: bgmId, title: title)) != null) {
-      await Instances.sp.setString(_storageKey, jsonEncode(map));
+    if (_entries.remove(_key(title, bgmId)) != null) {
+      await Instances.sp.setString(_storageKey, jsonEncode(_entries));
     }
   }
 
-  static String keyFor({required String title, int? bgmId}) {
-    if (bgmId != null && bgmId > 0) return 'bgm:$bgmId';
-    return 'title:${TitleFingerprint.normalize(title)}';
-  }
-
-  static Map<String, MatchMemoryEntry> _readAll() {
-    final cached = _cache;
-    if (cached != null) return cached;
-
+  static Map<String, Map<String, dynamic>> _loadEntries() {
     final raw = Instances.sp.getString(_storageKey);
-    if (raw == null || raw.isEmpty) return _cache = {};
-
+    if (raw == null || raw.isEmpty) return {};
     try {
-      final decoded = jsonDecode(raw);
-      final map = (decoded as Map<String, dynamic>).map(
-        (key, value) => MapEntry(
-          key,
-          MatchMemoryEntry.fromJson(value as Map<String, dynamic>),
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      final entries =
+          decoded.cast<String, Map<String, dynamic>>().entries.where((e) {
+            final time = e.value['updatedAtMs'] as int;
+            return time <= now &&
+                now - time < _ttl.inMilliseconds &&
+                (e.value['source'] as String).isNotEmpty &&
+                (e.value['seriesId'] as String).isNotEmpty;
+          }).toList()..sort(
+            (a, b) => (a.value['updatedAtMs'] as int).compareTo(
+              b.value['updatedAtMs'] as int,
+            ),
+          );
+      return Map.fromEntries(
+        entries.skip(
+          entries.length > _maxEntries ? entries.length - _maxEntries : 0,
         ),
       );
-      // Old persisted data is bounded once on load. Each subsequent write
-      // adds at most one entry, so eviction needs only one minimum scan.
-      if (map.length > maxEntries) {
-        final now = DateTime.now().millisecondsSinceEpoch;
-        map.removeWhere((_, entry) => !entry.isFreshAt(now) || !entry.isValid);
-        final entries = map.entries.toList();
-        entries.sort(
-          (a, b) => b.value.updatedAtMs.compareTo(a.value.updatedAtMs),
-        );
-        map
-          ..clear()
-          ..addEntries(entries.take(maxEntries));
-      }
-      return _cache = map;
-    } catch (_) {
-      return _cache = {};
+    } on FormatException {
+      return {};
+    } on TypeError {
+      return {};
     }
-  }
-
-  static Map<String, List<String>> _readAliases() {
-    final cached = _aliases;
-    if (cached != null) return cached;
-    final raw = Instances.sp.getString(_aliasesKey);
-    if (raw == null || raw.isEmpty) return _aliases = {};
-    final decoded = jsonDecode(raw) as Map<String, dynamic>;
-    return _aliases = {
-      for (final entry in decoded.entries)
-        entry.key: (entry.value as List<dynamic>).cast<String>(),
-    };
-  }
-
-  static void _prune(Map<String, MatchMemoryEntry> map) {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    String? oldestKey;
-    var oldestTime = now + 1;
-    map.removeWhere((key, entry) {
-      if (!entry.isFreshAt(now) || !entry.isValid) return true;
-      if (entry.updatedAtMs < oldestTime) {
-        oldestKey = key;
-        oldestTime = entry.updatedAtMs;
-      }
-      return false;
-    });
-    if (map.length > maxEntries) map.remove(oldestKey);
   }
 }

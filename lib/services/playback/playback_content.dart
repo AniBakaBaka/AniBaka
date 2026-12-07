@@ -1,20 +1,17 @@
-import 'package:baka/core/app_logger.dart';
-import 'package:baka/core/content_filter.dart';
-import 'package:baka/models/skip_segment.dart';
-import 'package:baka/source/runtime/source_operation.dart';
 import 'dart:async';
-import 'package:baka/utils/title_matcher.dart';
-import 'package:baka/models/bgm.dart';
-import 'package:baka/utils/json_values.dart';
 
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/api/bgm.dart';
 import 'package:baka/api/post.dart';
+import 'package:baka/core/app_logger.dart';
+import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/anime_detail_view_data.dart';
+import 'package:baka/models/bgm.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/models/playback_episode.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/models/playback_state.dart';
+import 'package:baka/models/skip_segment.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
 import 'package:baka/services/playback/episode_numbering.dart';
@@ -22,8 +19,11 @@ import 'package:baka/services/playback/history_repository.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/services/torrent/torrent_service.dart';
 import 'package:baka/services/torrent/torrent_model.dart';
+import 'package:baka/source/runtime/request_scheduler.dart';
+import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
+import 'package:baka/utils/json_values.dart';
 
 /// 播放器业务逻辑服务
 ///
@@ -52,8 +52,8 @@ class PlaybackContent {
       }
       _request.episodeIndex = _request.episodeIndex ?? remembered?.episodeIndex;
       _request.lineIndex = request.lineIndex ?? remembered?.lineIndex;
-      if (videoList.isNotEmpty) _selectFromCatalog(currPlayIndex, currUrl);
     }
+    if (videoList.isNotEmpty) _selectFromCatalog();
   }
 
   final TorrentService torrent = TorrentService();
@@ -74,7 +74,7 @@ class PlaybackContent {
   int? _resumeNumber;
   bool _advanceOnResume = false;
 
-  int? get targetEpisodeNumber =>
+  int? get currentEpisodeNumber =>
       _resumeNumber ?? episodeNumbering.numberAt(currPlayIndex);
 
   /// 源分集标题里的集号。
@@ -179,16 +179,18 @@ class PlaybackContent {
     return currentVideoItem?.title ?? '';
   }
 
-  String? get bgmEpisodeTitle {
+  ({int? bgmEpisodeId, String title}) get currentEpisodeInfo {
     final ep = bgmEpisodeForSource(currPlayIndex);
-    if (ep == null) return null;
-    return (ep['name_cn']?.toString().isNotEmpty == true
-            ? ep['name_cn']
-            : ep['name'])
-        ?.toString();
+    return (
+      bgmEpisodeId: ep?['id'] as int?,
+      title:
+          trimmed(ep?['name_cn']) ??
+          trimmed(ep?['name']) ??
+          currentEpisodeTitle,
+    );
   }
 
-  String get title => data['title']?.toString() ?? '';
+  String get title => request.title;
 
   bool get isNsfw =>
       ContentFilter.isNsfw(data) || bgmDetailData?['nsfw'] == true;
@@ -198,12 +200,7 @@ class PlaybackContent {
       ? '选择播放源'
       : trimmed(data['sourceDisplayName']) ?? trimmed(request.source) ?? '播放源';
 
-  String? get lineName {
-    final names = sourceNames;
-    return names != null && currUrl <= names.length
-        ? trimmed(names[currUrl - 1])
-        : null;
-  }
+  String? get lineName => request.lineNameAt(currUrl);
 
   /// External sources share one comment thread per Bangumi subject.
   int? get commentPostId {
@@ -263,18 +260,6 @@ class PlaybackContent {
     );
   }
 
-  String? _searchTitle;
-  List<String> _searchTitles = const [];
-
-  List<String> get searchTitles {
-    final current = title;
-    if (_searchTitle != current) {
-      _searchTitle = current;
-      _searchTitles = buildSearchTitles([current]);
-    }
-    return _searchTitles;
-  }
-
   String? get coverImageUrl => resolveCoverImage(data, bgmInfo: bgmInfo);
 
   String? _logoUrl;
@@ -314,15 +299,12 @@ class PlaybackContent {
   }
 
   PlaybackMediaInfo get currentMediaInfo {
-    final episodeTitle = bgmEpisodeTitle;
     return PlaybackMediaInfo(
       title: title,
-      episode: episodeTitle?.isNotEmpty == true
-          ? episodeTitle!
-          : currentEpisodeTitle,
+      episode: currentEpisodeInfo.title,
       imageUrl: coverImageUrl ?? '',
       logoUrl: logoUrl,
-      episodeIndex: currPlayIndex,
+      episodeNumber: currentEpisodeNumber,
       totalEpisodes: videoList.length,
     );
   }
@@ -369,10 +351,11 @@ class PlaybackContent {
       sourceNames: sourceNames,
       metadataUpdates: metadata,
     );
-    _selectFromCatalog(currPlayIndex, currUrl);
+    _selectFromCatalog();
   }
 
-  void _selectFromCatalog(int index, int line) {
+  void _selectFromCatalog() {
+    var index = currPlayIndex;
     if (videoList.isNotEmpty) {
       final number = _resumeNumber;
       final mapped = number == null
@@ -385,15 +368,16 @@ class PlaybackContent {
       _resumeNumber = null;
       _advanceOnResume = false;
     }
-    applySelection(normalizeSelection(index, line));
+    applySelection(normalizeSelection(index));
   }
 
   /// A source name alone is not ready to play. Reload its catalog on this
   /// device, then require an actual line for the selected episode.
   Future<bool> prepareInitialPlayback() async {
     if (needsSourceMatch) return false;
+    if (currentEpisodeId.trim().isNotEmpty) return true;
     if (isAdapter) {
-      if (currentEpisodeId.isEmpty) await prepareAdapterSource();
+      await prepareAdapterSource();
     } else if (isLocalSource) {
       if (videoList.isEmpty && localFilePath != null) {
         _request = request.copyWith(
@@ -407,32 +391,21 @@ class PlaybackContent {
       }
       applySelection(normalizeSelection(currPlayIndex));
     } else if (request.source.isEmpty || request.source == 'internal') {
-      final postId = int.tryParse(data['id']?.toString() ?? '');
-      if (postId != null && postId > 0) {
+      final postId = validPostId;
+      if (postId != null) {
         await _withSource(() async {
           final token = SourceOperation.current!.token;
-          final abort = Completer<void>();
-          final detach = token.onCancel(abort.complete);
-          try {
-            final response = await getPostDetail(
-              postId,
-              abortTrigger: abort.future,
-            );
-            token.throwIfCancelled();
-            if (response.isNotEmpty) {
-              final detail = PlaybackRequest.fromMap(response);
-              _replaceCatalog(
-                detail.episodes,
-                sourceNames: detail.sourceNames,
-                metadata: detail.metadata,
-              );
-            }
-          } catch (e) {
-            if (token.isCancelled || videoList.isEmpty) rethrow;
-            Log.w('Playback', 'Failed to load post detail: $e');
-          } finally {
-            detach();
-          }
+          final response = await getPostDetail(
+            postId,
+            abortTrigger: token.whenCancelled,
+          );
+          token.throwIfCancelled();
+          final detail = PlaybackRequest.fromMap(response);
+          _replaceCatalog(
+            detail.episodes,
+            sourceNames: detail.sourceNames,
+            metadata: detail.metadata,
+          );
         });
       }
     }
@@ -527,7 +500,7 @@ class PlaybackContent {
     stopAdapterPlaybackKeepAlive();
     sources.releasePlayback(this);
     _request = next.copyWith();
-    _selectFromCatalog(currPlayIndex, currUrl);
+    _selectFromCatalog();
   }
 
   Future<String?> resolveEpisodeUrl(int index) =>
@@ -563,7 +536,9 @@ class PlaybackContent {
       final detailFuture = bgmDetailData == null
           ? getBgmSubject(subjectId)
           : Future.value(bgmDetailData!);
-      final episodesFuture = getBgmEpisodes(subjectId);
+      final episodesFuture = getBgmEpisodes(subjectId).then((episodes) {
+        bgmEpisodes = episodes;
+      });
       final animeDetailFuture = logoUrl.isEmpty
           ? AniBakaApi.getAnimeDetail(subjectId).catchError((_) => null)
           : Future<Map<String, dynamic>?>.value(null);
@@ -574,7 +549,6 @@ class PlaybackContent {
         animeDetailFuture,
       ).wait;
       final detail = result.$1;
-      bgmEpisodes = result.$2;
       final animeDetail = result.$3;
       bgmDetailData = detail;
       final resolvedLogo = AnimeDetailViewData.resolveLogoUrl(animeDetail);
@@ -585,40 +559,29 @@ class PlaybackContent {
     }
   }
 
-  Future<List<DanmakuItem>> fetchDanmakuData(
-    int episodeIndex, {
-    Future<void>? abortTrigger,
-  }) async {
-    final lifetime = _lifetime;
+  Future<List<DanmakuItem>> fetchDanmakuData([
+    RequestCancelToken? cancelToken,
+  ]) async {
     if (isLocalSource) {
       return DanmakuController.loadLocal(
         localFilePath,
         danmakuPath: danmakuPath,
       );
     }
-    final info = await ensureBgmInfo();
-    lifetime.token.throwIfCancelled();
-    final bgmId = info.subjectId;
-    if (bgmId == null) return const [];
-
-    final abort = Completer<void>();
-    void cancel() {
-      if (!abort.isCompleted) abort.complete();
-    }
-
-    final detach = lifetime.token.onCancel(cancel);
-    final detachOuter = SourceOperation.current?.token.onCancel(cancel);
+    final episodeNumber = currentEpisodeNumber;
+    if (episodeNumber == null) return const [];
+    final token = cancelToken ?? RequestCancelToken();
+    final detach = _lifetime.token.onCancel(token.cancel);
+    final detachOuter = SourceOperation.current?.token.onCancel(token.cancel);
     try {
-      // `p` 是集号，不是源分集的数组下标。
-      final episodeNumber =
-          episodeNumbering.numberAt(episodeIndex) ?? episodeIndex + 1;
+      final bgmId = (await ensureBgmInfo()).subjectId;
+      token.throwIfCancelled();
+      if (bgmId == null) return const [];
       return await DanmakuController.fetchDanmaku(
         subjectId: bgmId,
-        episodeIndex: episodeNumber,
-        titles: searchTitles,
-        abortTrigger: abortTrigger == null
-            ? abort.future
-            : Future.any([abort.future, abortTrigger]),
+        episodeNumber: episodeNumber,
+        title: title,
+        abortTrigger: token.whenCancelled,
       );
     } finally {
       detach();

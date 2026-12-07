@@ -1,4 +1,5 @@
 import 'package:baka/utils/format_utils.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/utils/json_values.dart';
@@ -6,8 +7,6 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import 'package:baka/source/source_registry.dart';
-import 'package:baka/app/navigation.dart';
-import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/widgets/anime_detail/controller/video_source_search_controller.dart';
 
 /// 视频源搜索与线路切换底部滑栏
@@ -16,24 +15,24 @@ class VideoSourceSearchSheet extends StatefulWidget {
   final int currentEpisodeIndex;
   final int currentLineIndex;
   final String? currentSource;
-  final VideoSourceSearchController? searchController;
+  final VideoSourceSearchController searchController;
 
   const VideoSourceSearchSheet({
     required this.seedData,
+    required this.searchController,
     this.currentEpisodeIndex = 0,
     this.currentLineIndex = 1,
     this.currentSource,
-    this.searchController,
     super.key,
   });
 
   static Future<PlaybackRequest?> show(
     BuildContext context, {
     required Map<String, dynamic> seedData,
+    required VideoSourceSearchController searchController,
     int currentEpisodeIndex = 0,
     int currentLineIndex = 1,
     String? currentSource,
-    VideoSourceSearchController? searchController,
   }) => showModalBottomSheet<PlaybackRequest>(
     context: context,
     isScrollControlled: true,
@@ -55,9 +54,8 @@ class VideoSourceSearchSheet extends StatefulWidget {
 }
 
 class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
-  late final VideoSourceSearchController _controller;
-  late final bool _ownsController;
-  String _selectedFilter = 'all';
+  VideoSourceSearchController get _controller => widget.searchController;
+  String? _selectedFilter;
 
   late final String? _currentId;
   late final String _title;
@@ -66,15 +64,13 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
   late final int? _scoreCount;
 
   List<DirectSourceGroup> _routes = const [];
-  List<DirectSourceGroup> _visibleRoutes = const [];
   int _readyRouteCount = 0;
   bool _probeScheduled = false;
+  bool _probesPaused = false;
   late int _coverCacheWidth;
   String? _selectingKey;
 
   bool get _isSelecting => _selectingKey != null;
-  bool get _isFromPlayer =>
-      widget.currentSource != null || widget.searchController != null;
 
   @override
   void initState() {
@@ -91,39 +87,9 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
           ?.toString(),
     );
 
-    _ownsController = widget.searchController == null;
-    _controller =
-        widget.searchController ??
-        VideoSourceSearchController(
-          seedData: seed,
-          targetEpisodeIndex: widget.currentEpisodeIndex,
-        );
-
     if (_controller.results.isEmpty && !_controller.isSearching) {
       _controller.startSearch();
     }
-  }
-
-  List<({String key, String label, IconData icon})> _readSources() => [
-    (key: 'all', label: '全部', icon: Icons.all_inclusive_rounded),
-    (key: 'internal', label: '站内', icon: Icons.shield_moon_rounded),
-    for (final s in sourceCatalog.quickSearchSources)
-      (key: s.key, label: s.displayName, icon: s.icon),
-    for (final s in sourceCatalog.enabledCustomSources)
-      (
-        key: AdapterRegistry.customSourceKey(s.id),
-        label: s.name,
-        icon: Icons.extension_rounded,
-      ),
-  ];
-
-  @override
-  void dispose() {
-    if (_ownsController &&
-        !VideoSourceSearchController.isGlobalCached(_controller)) {
-      _controller.dispose();
-    }
-    super.dispose();
   }
 
   void _refreshRoutes() {
@@ -131,6 +97,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
       episodeIndex: widget.currentEpisodeIndex,
       preferredLine: widget.currentLineIndex,
       currentSource: widget.currentSource,
+      sourceFilter: _selectedFilter,
     );
     if (identical(routes, _routes)) return;
     _routes = routes;
@@ -140,40 +107,22 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
       if (group.isInstantPlayable) _readyRouteCount++;
       if (group.status == SourceProbeStatus.pending) hasPending = true;
     }
-    _filterRoutes();
     if (hasPending) _scheduleProbes();
   }
 
   void _scheduleProbes() {
-    if (_probeScheduled || _isSelecting) return;
+    if (_probeScheduled || _isSelecting || _probesPaused) return;
     _probeScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _probeScheduled = false;
       if (mounted &&
           ModalRoute.of(context)?.isActive == true &&
           !_isSelecting &&
+          !_probesPaused &&
           !_controller.isDisposed) {
-        _controller.startSwitchProbes(_routes.expand((group) => group.origins));
+        _controller.startSwitchProbes(sourceFilter: _selectedFilter);
       }
     });
-  }
-
-  void _filterRoutes() {
-    if (_selectedFilter == 'all') {
-      _visibleRoutes = _routes;
-      return;
-    }
-    _visibleRoutes = [
-      for (final group in _routes)
-        if ([
-              for (final origin in group.origins)
-                if (origin.item.source == _selectedFilter) origin,
-            ]
-            case final origins when origins.isNotEmpty)
-          origins.length == group.origins.length
-              ? group
-              : DirectSourceGroup(key: group.key, origins: origins),
-    ];
   }
 
   bool _matchesCurrent(SourceProbeState origin) =>
@@ -183,17 +132,12 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
           widget.currentLineIndex &&
       origin.item.id == _currentId;
 
-  Future<void> _selectBest() async {
-    if (_isSelecting) return;
-    DirectSourceGroup? fallback;
-    for (final g in _routes) {
-      if (g.isReady) return _selectRoute(g);
-      if (fallback == null && g.status != SourceProbeStatus.failed) {
-        fallback = g;
-      }
+  void _selectBest() {
+    if (_routes.isEmpty || _routes.first.status == SourceProbeStatus.failed) {
+      _message('暂时没有可用线路');
+      return;
     }
-    if (fallback != null) return _selectRoute(fallback);
-    _message('暂时没有可用线路');
+    _selectRoute(_routes.first);
   }
 
   Future<void> _selectRoute(DirectSourceGroup group) async {
@@ -209,32 +153,20 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
         episodeIndex: origin.episodeIndex,
         preferredLine: origin.preferredLine,
       );
-      bool stale() =>
+      if (!mounted ||
           ModalRoute.of(context)?.isCurrent != true ||
-          _controller.isDisposed ||
-          !_controller.results.contains(origin.item);
-      if (!mounted || stale()) return;
+          !_controller.ownsProbe(probe)) {
+        return;
+      }
       final data = probe.data;
       if (!probe.isReady || data == null) {
         _message('线路解析失败，请尝试其他线路');
         return;
       }
-      await _controller.persistMatchMemory(origin.item);
-      if (mounted && !stale()) {
-        _controller.cancelSearch();
-        if (_isFromPlayer) {
-          Navigator.of(context).pop(data);
-        } else {
-          VideoSourceSearchController.cacheGlobal(_controller);
-          NavigationService.toPlayback(
-            context,
-            data,
-            popFirst: true,
-            autoMatch: false,
-          );
-        }
-        selectionTransferred = true;
-      }
+      _controller.rememberMatch(origin.item);
+      _controller.cancelSearch();
+      Navigator.of(context).pop(data);
+      selectionTransferred = true;
     } catch (_) {
       _message('线路解析失败，请尝试其他线路');
     } finally {
@@ -261,40 +193,13 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
 
   Future<void> _showAddAliasDialog() async {
     if (_controller.isSearching) return;
-    final textController = TextEditingController();
-    String? value;
-    try {
-      value = await showDialog<String>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('添加搜索别名'),
-          content: TextField(
-            controller: textController,
-            autofocus: true,
-            textInputAction: TextInputAction.done,
-            decoration: const InputDecoration(hintText: '例如 尖帽子的魔法工坊'),
-            onSubmitted: (text) => Navigator.pop(dialogContext, text),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () =>
-                  Navigator.pop(dialogContext, textController.text),
-              child: const Text('添加'),
-            ),
-          ],
-        ),
-      );
-    } finally {
-      textController.dispose();
-    }
-
-    if (!mounted || value == null) {
-      return;
-    }
+    final value = await showAppInputDialog(
+      context,
+      title: '添加搜索别名',
+      hintText: '例如 尖帽子的魔法工坊',
+      confirmText: '添加',
+    );
+    if (!mounted || value == null || value.trim().isEmpty) return;
     final success = await _controller.addManualAlias(value);
     if (!success && mounted) {
       ScaffoldMessenger.of(
@@ -323,7 +228,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
           child: ListenableBuilder(
             listenable: _controller,
             builder: (context, _) {
-              final sources = _readSources();
+              if (_controller.isSearching) _probesPaused = false;
               _refreshRoutes();
               return CustomScrollView(
                 controller: scrollController,
@@ -350,10 +255,10 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
                           const SizedBox(height: 12),
                           _buildProgressSection(
                             colors.primary,
-                            sources.length - 1,
+                            _controller.sources.length,
                           ),
                           const SizedBox(height: 8),
-                          _buildFilterChips(sources),
+                          _buildFilterChips(),
                           const SizedBox(height: 12),
                         ],
                       ),
@@ -361,13 +266,13 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
                   ),
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                    sliver: _visibleRoutes.isEmpty
+                    sliver: _routes.isEmpty
                         ? SliverToBoxAdapter(child: _buildEmptyState(isDark))
                         : SliverList.builder(
-                            itemCount: _visibleRoutes.length,
+                            itemCount: _routes.length,
                             itemBuilder: (context, index) => _buildRouteTile(
                               index,
-                              _visibleRoutes[index],
+                              _routes[index],
                               isDark,
                               colors,
                             ),
@@ -673,7 +578,10 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
               tooltip: searching ? '停止搜索' : '重新搜索',
               visualDensity: VisualDensity.compact,
               onPressed: searching
-                  ? _controller.cancelSearch
+                  ? () {
+                      _probesPaused = true;
+                      _controller.cancelSearch();
+                    }
                   : _controller.startSearch,
               icon: Icon(
                 searching ? Icons.stop_rounded : Icons.refresh_rounded,
@@ -692,32 +600,39 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
     );
   }
 
-  Widget _buildFilterChips(
-    List<({String key, String label, IconData icon})> sources,
-  ) => SizedBox(
+  Widget _buildFilterChips() => SizedBox(
     height: 40,
     child: ListView.separated(
       scrollDirection: Axis.horizontal,
-      itemCount: sources.length,
+      itemCount: _controller.sources.length + 1,
       separatorBuilder: (_, _) => const SizedBox(width: 6),
       itemBuilder: (context, index) {
-        final source = sources[index];
-        final key = source.key;
-        final count = key == 'all'
+        final source = index == 0 ? null : _controller.sources[index - 1];
+        final key = source?.key;
+        final count = key == null
             ? _controller.results.length
             : _controller.resultCountFor(key);
         final searching = _controller.progressingSources.contains(key);
         return ChoiceChip(
           selected: _selectedFilter == key,
           showCheckmark: false,
-          avatar: Icon(searching ? Icons.sync_rounded : source.icon, size: 15),
-          label: Text('${source.label} $count'),
+          avatar: Icon(
+            searching
+                ? Icons.sync_rounded
+                : switch (key) {
+                    null => Icons.all_inclusive_rounded,
+                    'internal' => Icons.shield_moon_rounded,
+                    _ =>
+                      AdapterRegistry.descriptorFor(key)?.icon ??
+                          Icons.extension_rounded,
+                  },
+            size: 15,
+          ),
+          label: Text('${source?.label ?? '全部'} $count'),
           onSelected: (_) {
-            if (_selectedFilter == key) return;
-            setState(() {
-              _selectedFilter = key;
-              _filterRoutes();
-            });
+            if (_selectedFilter != key) {
+              setState(() => _selectedFilter = key);
+            }
           },
           visualDensity: VisualDensity.compact,
         );

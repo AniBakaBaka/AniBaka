@@ -10,17 +10,13 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class _MembersView extends StatelessWidget {
-  const _MembersView({
-    required this.snapshot,
-    required this.service,
-    required this.connected,
-  });
-  final WatchPartySnapshot snapshot;
+  const _MembersView(this.service);
   final WatchPartyService service;
-  final bool connected;
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final state = service.state.value;
+    final snapshot = state.snapshot!;
     return CustomScrollView(
       slivers: [
         SliverPadding(
@@ -82,7 +78,7 @@ class _MembersView extends StatelessWidget {
                   trailing: snapshot.isOwner && member.id != snapshot.selfId
                       ? Switch(
                           value: member.controller,
-                          onChanged: connected
+                          onChanged: state.connected
                               ? (value) =>
                                     service.setController(member.id, value)
                               : null,
@@ -205,56 +201,17 @@ class _InviteView extends StatelessWidget {
   }
 }
 
-class _PartyHeader extends StatelessWidget {
-  const _PartyHeader({this.title, this.onBack, this.actions = const []});
-  final String? title;
-  final VoidCallback? onBack;
-  final List<Widget> actions;
-  @override
-  Widget build(BuildContext context) {
-    final title = this.title;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(onBack == null ? 4 : 0, 0, 0, 4),
-      child: Row(
-        children: [
-          if (onBack != null)
-            IconButton(
-              tooltip: '返回聊天',
-              onPressed: onBack,
-              icon: const Icon(Icons.arrow_back_rounded),
-            ),
-          Expanded(
-            child: title == null
-                ? const SizedBox.shrink()
-                : Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-          ),
-          ...actions,
-        ],
-      ),
-    );
-  }
-}
-
 class _MediaCard extends StatelessWidget {
   const _MediaCard({
     required this.media,
     required this.caption,
     this.coverUrl,
     this.statusIcon,
-    this.onInvite,
   });
   final WatchPartyMedia? media;
   final String caption;
   final String? coverUrl;
   final IconData? statusIcon;
-  final VoidCallback? onInvite;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -330,18 +287,6 @@ class _MediaCard extends StatelessWidget {
                 ],
               ),
             ),
-            if (onInvite != null) ...[
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                onPressed: onInvite,
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  minimumSize: const Size(48, 40),
-                ),
-                icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                label: const Text('邀请'),
-              ),
-            ],
           ],
         ),
       ),
@@ -409,15 +354,9 @@ String _errorText(Object error) =>
     error is StateError ? error.message : error.toString();
 
 class _RoomView extends StatefulWidget {
-  const _RoomView({
-    required this.service,
-    required this.state,
-    required this.compact,
-    super.key,
-  });
+  const _RoomView({required this.service, required this.state, super.key});
   final WatchPartyService service;
   final WatchPartyViewState state;
-  final bool compact;
   @override
   State<_RoomView> createState() => _RoomViewState();
 }
@@ -471,7 +410,6 @@ class _RoomViewState extends State<_RoomView> {
 
   void _openPage(_RoomPage page) {
     FocusScope.of(context).unfocus();
-    if (_nearBottom) _scrollToLatest();
     setState(() => _page = page);
   }
 
@@ -511,21 +449,7 @@ class _RoomViewState extends State<_RoomView> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final snapshot = widget.state.snapshot!;
-    final canControl = snapshot.canControl;
     final chatPage = _page == _RoomPage.chat;
-    // 聊天页的标题由外层面板给，子页才需要自己的小标题。
-    final title = chatPage
-        ? null
-        : switch (_page) {
-            _RoomPage.chat => null,
-            _RoomPage.members => '房间成员',
-            _RoomPage.invite => '邀请好友',
-          };
-    final error = _error.isNotEmpty
-        ? _error
-        : widget.state.status == WatchPartyConnectionStatus.reconnecting
-        ? ''
-        : widget.state.error;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () {
@@ -541,235 +465,226 @@ class _RoomViewState extends State<_RoomView> {
         onPopInvokedWithResult: (didPop, result) {
           if (!didPop) _openPage(_RoomPage.chat);
         },
-        child: Column(
-          children: [
-            _PartyHeader(
-              title: title,
-              onBack: chatPage ? null : () => _openPage(_RoomPage.chat),
-              actions: chatPage
-                  ? [
-                      Semantics(
-                        label: '房间成员，${snapshot.members.length}人',
-                        button: true,
-                        child: FilledButton.tonalIcon(
-                          key: const ValueKey('party-members'),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(56, 40),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                          ),
-                          onPressed: () => _openPage(_RoomPage.members),
-                          icon: const Icon(Icons.group_rounded, size: 18),
-                          label: Text('${snapshot.members.length}'),
-                        ),
-                      ),
-                      PopupMenuButton<String>(
-                        tooltip: '房间选项',
-                        style: IconButton.styleFrom(
-                          backgroundColor: colors.surfaceContainerHigh,
-                        ),
-                        enabled: !_leaving,
-                        onSelected: (value) => _leave(close: value == 'close'),
-                        itemBuilder: (_) => [
-                          const PopupMenuItem(
-                            value: 'leave',
-                            child: Text('离开房间'),
-                          ),
-                          if (snapshot.isOwner)
-                            PopupMenuItem(
-                              value: 'close',
-                              child: Text(
-                                '结束房间',
-                                style: TextStyle(color: colors.error),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ]
-                  : const [],
-            ),
+        child: PanelContainer(
+          title: switch (_page) {
+            _RoomPage.chat => '一起看',
+            _RoomPage.members => '房间成员',
+            _RoomPage.invite => '邀请好友',
+          },
+          actions: [
             if (!chatPage)
-              Expanded(
-                child: _page == _RoomPage.members
-                    ? _MembersView(
-                        snapshot: snapshot,
-                        service: widget.service,
-                        connected: widget.state.connected,
-                      )
-                    : _InviteView(
-                        invite: widget.state.invite!,
-                        isOwner: snapshot.isOwner,
-                      ),
+              IconButton(
+                tooltip: '返回聊天',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: () => _openPage(_RoomPage.chat),
               )
             else ...[
-              if (!widget.compact)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: _MediaCard(
-                    media: snapshot.media,
-                    coverUrl:
-                        widget.service.matchesAttachedMedia(snapshot.media)
-                        ? widget.service.currentCoverImageUrl
-                        : null,
-                    caption: switch (widget.state.status) {
-                      WatchPartyConnectionStatus.connected =>
-                        canControl ? '你可以控制播放' : '观众模式',
-                      WatchPartyConnectionStatus.reconnecting => '连接已断开，正在重连…',
-                      WatchPartyConnectionStatus.connecting => '正在连接…',
-                      _ => '连接已断开',
-                    },
-                    statusIcon: widget.state.connected
-                        ? canControl
-                              ? Icons.verified_user_rounded
-                              : Icons.visibility_outlined
-                        : Icons.sync_rounded,
-                    onInvite: () => _openPage(_RoomPage.invite),
+              IconButton(
+                tooltip: '邀请好友',
+                icon: const Icon(Icons.person_add_alt_1_rounded),
+                onPressed: () => _openPage(_RoomPage.invite),
+              ),
+              Semantics(
+                label: '房间成员，${snapshot.members.length}人',
+                button: true,
+                child: FilledButton.tonalIcon(
+                  key: const ValueKey('party-members'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(56, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                   ),
-                ),
-              if (widget.compact && !widget.state.connected)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Text(
-                    '连接已断开，正在重连…',
-                    style: TextStyle(color: colors.primary),
-                  ),
-                ),
-              if (error.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 4,
-                  ),
-                  child: _Notice(message: error),
-                ),
-              Expanded(
-                child: Stack(
-                  children: [
-                    if (snapshot.chat.isEmpty)
-                      Center(
-                        child: Text(
-                          '邀请好友，聊聊正在看的这一集',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: colors.onSurfaceVariant),
-                        ),
-                      )
-                    else
-                      ListView.builder(
-                        key: PageStorageKey(snapshot.roomId),
-                        controller: _scroll,
-                        // Read the shared history backwards so the newest row
-                        // stays at offset zero, including keyboard resizes.
-                        reverse: true,
-                        keyboardDismissBehavior:
-                            ScrollViewKeyboardDismissBehavior.onDrag,
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                        itemCount: snapshot.chat.length,
-                        itemBuilder: (_, reverseIndex) {
-                          final index = snapshot.chat.length - 1 - reverseIndex;
-                          final message = snapshot.chat[index];
-                          bool sameAuthor(WatchPartyChatMessage other) =>
-                              other.memberId == message.memberId &&
-                              other.username == message.username;
-                          return _MessageBubble(
-                            key: ValueKey(message.id),
-                            message: message,
-                            isSelf: message.memberId == snapshot.selfId,
-                            first:
-                                index == 0 ||
-                                !sameAuthor(snapshot.chat[index - 1]),
-                            last:
-                                index == snapshot.chat.length - 1 ||
-                                !sameAuthor(snapshot.chat[index + 1]),
-                          );
-                        },
-                      ),
-                    if (_unread)
-                      Positioned(
-                        bottom: 8,
-                        right: 16,
-                        child: FilledButton.tonalIcon(
-                          onPressed: () {
-                            setState(_scrollToLatest);
-                          },
-                          icon: const Icon(
-                            Icons.arrow_downward_rounded,
-                            size: 18,
-                          ),
-                          label: const Text('新消息'),
-                        ),
-                      ),
-                  ],
+                  onPressed: () => _openPage(_RoomPage.members),
+                  icon: const Icon(Icons.group_rounded, size: 18),
+                  label: Text('${snapshot.members.length}'),
                 ),
               ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  8,
-                  16,
-                  widget.compact ? 12 : 24,
+              PopupMenuButton<String>(
+                tooltip: '房间选项',
+                style: IconButton.styleFrom(
+                  backgroundColor: colors.surfaceContainerHigh,
                 ),
-                child: Material(
-                  key: const ValueKey('party-composer-island'),
-                  color: colors.surfaceContainerHigh,
-                  elevation: 2,
-                  shadowColor: Colors.black26,
-                  borderRadius: BorderRadius.circular(32),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 8, 8),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            key: const ValueKey('party-message-input'),
-                            controller: _chat,
-                            minLines: 1,
-                            maxLines: widget.compact ? 2 : 3,
-                            maxLength: 150,
-                            textInputAction: TextInputAction.send,
-                            style: Theme.of(context).textTheme.bodyLarge,
-                            decoration: InputDecoration(
-                              hintText: widget.state.connected
-                                  ? '聊点什么…'
-                                  : '重连中，草稿会保留',
-                              counterText: '',
-                              border: InputBorder.none,
-                              enabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              filled: false,
-                              isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(
-                                vertical: 12,
-                              ),
-                            ),
-                            onSubmitted: (_) => _send(),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: _chat,
-                          builder: (_, _, _) => IconButton.filled(
-                            tooltip: '发送消息',
-                            onPressed: _canSend ? _send : null,
-                            style: IconButton.styleFrom(
-                              minimumSize: const Size(48, 48),
-                              backgroundColor: colors.primary,
-                              foregroundColor: colors.onPrimary,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(18),
-                              ),
-                            ),
-                            icon: const Icon(Icons.send_rounded),
-                          ),
-                        ),
-                      ],
+                enabled: !_leaving,
+                onSelected: (value) => _leave(close: value == 'close'),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'leave', child: Text('离开房间')),
+                  if (snapshot.isOwner)
+                    PopupMenuItem(
+                      value: 'close',
+                      child: Text(
+                        '结束房间',
+                        style: TextStyle(color: colors.error),
+                      ),
                     ),
-                  ),
-                ),
+                ],
               ),
             ],
           ],
+          child: switch (_page) {
+            _RoomPage.members => _MembersView(widget.service),
+            _RoomPage.invite => _InviteView(
+              invite: widget.state.invite!,
+              isOwner: snapshot.isOwner,
+            ),
+            _RoomPage.chat => LayoutBuilder(
+              builder: (_, constraints) =>
+                  _buildChat(constraints.maxHeight < 360),
+            ),
+          },
         ),
       ),
+    );
+  }
+
+  Widget _buildChat(bool compact) {
+    final colors = Theme.of(context).colorScheme;
+    final snapshot = widget.state.snapshot!;
+    final connected = widget.state.connected;
+    final error = _error.isEmpty ? widget.state.error : _error;
+    final caption = connected
+        ? (snapshot.canControl ? '你可以控制播放' : '观众模式')
+        : '连接已断开，正在重连…';
+    return Column(
+      children: [
+        if (!compact)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: _MediaCard(
+              media: snapshot.media,
+              coverUrl: widget.service.matchesAttachedMedia(snapshot.media)
+                  ? widget.service.currentCoverImageUrl
+                  : null,
+              caption: caption,
+              statusIcon: !connected
+                  ? Icons.sync_rounded
+                  : snapshot.canControl
+                  ? Icons.verified_user_rounded
+                  : Icons.visibility_outlined,
+            ),
+          )
+        else if (!connected)
+          Text(caption, style: TextStyle(color: colors.primary)),
+        if (error.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: _Notice(message: error),
+          ),
+        Expanded(
+          child: Stack(
+            children: [
+              if (snapshot.chat.isEmpty)
+                Center(
+                  child: Text(
+                    '邀请好友，聊聊正在看的这一集',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: colors.onSurfaceVariant),
+                  ),
+                )
+              else
+                ListView.builder(
+                  key: PageStorageKey(snapshot.roomId),
+                  controller: _scroll,
+                  // Read the shared history backwards so the newest row
+                  // stays at offset zero, including keyboard resizes.
+                  reverse: true,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  itemCount: snapshot.chat.length,
+                  itemBuilder: (_, reverseIndex) {
+                    final index = snapshot.chat.length - 1 - reverseIndex;
+                    final message = snapshot.chat[index];
+                    bool sameAuthor(WatchPartyChatMessage other) =>
+                        other.memberId == message.memberId &&
+                        other.username == message.username;
+                    return _MessageBubble(
+                      key: ValueKey(message.id),
+                      message: message,
+                      isSelf: message.memberId == snapshot.selfId,
+                      first:
+                          index == 0 || !sameAuthor(snapshot.chat[index - 1]),
+                      last:
+                          index == snapshot.chat.length - 1 ||
+                          !sameAuthor(snapshot.chat[index + 1]),
+                    );
+                  },
+                ),
+              if (_unread)
+                Positioned(
+                  bottom: 8,
+                  right: 16,
+                  child: FilledButton.tonalIcon(
+                    onPressed: () {
+                      setState(_scrollToLatest);
+                    },
+                    icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+                    label: const Text('新消息'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(16, 8, 16, compact ? 12 : 24),
+          child: Material(
+            key: const ValueKey('party-composer-island'),
+            color: colors.surfaceContainerHigh,
+            elevation: 2,
+            shadowColor: Colors.black26,
+            borderRadius: BorderRadius.circular(32),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 8, 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const ValueKey('party-message-input'),
+                      controller: _chat,
+                      minLines: 1,
+                      maxLines: compact ? 2 : 3,
+                      maxLength: 150,
+                      textInputAction: TextInputAction.send,
+                      style: Theme.of(context).textTheme.bodyLarge,
+                      decoration: InputDecoration(
+                        hintText: widget.state.connected
+                            ? '聊点什么…'
+                            : '重连中，草稿会保留',
+                        counterText: '',
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        filled: false,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 12,
+                        ),
+                      ),
+                      onSubmitted: (_) => _send(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _chat,
+                    builder: (_, _, _) => IconButton.filled(
+                      tooltip: '发送消息',
+                      onPressed: _canSend ? _send : null,
+                      style: IconButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                        backgroundColor: colors.primary,
+                        foregroundColor: colors.onPrimary,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                      ),
+                      icon: const Icon(Icons.send_rounded),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -879,33 +794,20 @@ class WatchPartySheet extends StatelessWidget {
       showPlayerSettingsPanel(context, WatchPartySheet(service: service));
 
   @override
-  Widget build(BuildContext context) {
-    final panel = PanelContainer(
-      title: '一起看',
-      child: ValueListenableBuilder<WatchPartyViewState>(
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<WatchPartyViewState>(
         valueListenable: service.state,
-        builder: (context, state, _) {
-          final snapshot = state.snapshot;
-          if (snapshot == null) return _EntryView(service: service);
-          return LayoutBuilder(
-            builder: (context, constraints) => _RoomView(
-              key: ValueKey(snapshot.roomId),
-              service: service,
-              state: state,
-              compact: constraints.maxHeight < 360,
-            ),
-          );
-        },
-      ),
-    );
-    // 底部面板形态下按软键盘高度上移。
-    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    if (keyboard <= 0) return panel;
-    return Padding(
-      padding: EdgeInsets.only(bottom: keyboard),
-      child: panel,
-    );
-  }
+        builder: (context, state, _) => state.snapshot == null
+            ? PanelContainer(
+                title: '一起看',
+                child: _EntryView(service: service),
+              )
+            : _RoomView(
+                key: ValueKey(state.snapshot!.roomId),
+                service: service,
+                state: state,
+              ),
+      );
 }
 
 enum _EntryMode { create, join }
@@ -940,12 +842,9 @@ class _EntryViewState extends State<_EntryView> {
     super.dispose();
   }
 
-  bool get _busy => switch (widget.service.state.value.status) {
-    WatchPartyConnectionStatus.connecting ||
-    WatchPartyConnectionStatus.reconnecting ||
-    WatchPartyConnectionStatus.connected => true,
-    _ => false,
-  };
+  bool get _busy =>
+      widget.service.state.value.status ==
+      WatchPartyConnectionStatus.connecting;
   Future<void> _connect() async {
     if (_busy) return;
     final mode = _mode;
@@ -965,9 +864,7 @@ class _EntryViewState extends State<_EntryView> {
         await widget.service.joinInvite(code!, nickname: _nickname.text);
       }
     } catch (error) {
-      if (mounted && widget.service.state.value.error.isEmpty) {
-        setState(() => _error = _errorText(error));
-      }
+      if (mounted) setState(() => _error = _errorText(error));
     }
   }
 
@@ -997,271 +894,207 @@ class _EntryViewState extends State<_EntryView> {
     final colors = theme.colorScheme;
     final joining = _mode == _EntryMode.join;
     final error = _error.isNotEmpty ? _error : state.error;
-    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final current = widget.service.currentMedia;
-    return Column(
+    final current = joining ? null : widget.service.currentMedia;
+    return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
-        Expanded(
-          child: ListView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-            children: [
-              Material(
-                color: colors.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(32),
-                child: Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: Row(
-                    children: [
-                      for (final mode in _EntryMode.values)
-                        Expanded(
-                          child: Semantics(
-                            selected: _mode == mode,
-                            inMutuallyExclusiveGroup: true,
-                            child: TextButton(
-                              onPressed: _busy
-                                  ? null
-                                  : () {
-                                      FocusScope.of(context).unfocus();
-                                      setState(() {
-                                        _mode = mode;
-                                        _error = '';
-                                      });
-                                    },
-                              style: TextButton.styleFrom(
-                                minimumSize: const Size(0, 48),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                ),
-                                backgroundColor: _mode == mode
-                                    ? colors.primary
-                                    : Colors.transparent,
-                                foregroundColor: _mode == mode
-                                    ? colors.onPrimary
-                                    : colors.onSurfaceVariant,
-                                shape: const StadiumBorder(),
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  if (_mode == mode) ...[
-                                    const Icon(
-                                      Icons.check_circle_rounded,
-                                      size: 20,
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  Flexible(
-                                    child: Text(
-                                      mode == _EntryMode.create
-                                          ? '创建房间'
-                                          : '加入房间',
-                                      textAlign: TextAlign.center,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              if (!keyboard) ...[
-                const SizedBox(height: 16),
-                ExcludeSemantics(
-                  child: Image.asset(
-                    joining
-                        ? 'assets/watch_party_join.png'
-                        : 'assets/watch_party_create.png',
-                    height: 108,
-                    fit: BoxFit.contain,
-                  ),
-                ),
-                const SizedBox(height: 20),
-              ] else
-                const SizedBox(height: 16),
-              Text(
-                joining ? '输入邀请，加入好友' : '和朋友，同步看',
-                textAlign: joining ? TextAlign.start : TextAlign.center,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                joining ? '支持邀请链接或邀请码' : '播放、暂停与进度一起同步',
-                textAlign: joining ? TextAlign.start : TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 20),
-              if (joining) ...[
-                TextField(
-                  key: const ValueKey('party-invite-input'),
-                  controller: _invite,
-                  enabled: !_busy,
-                  autocorrect: false,
-                  textInputAction: TextInputAction.done,
-                  decoration: InputDecoration(
-                    labelText: '邀请链接或邀请码',
-                    hintText: '粘贴好友发来的邀请',
-                    filled: true,
-                    fillColor: colors.surfaceContainerHigh,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide.none,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide.none,
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide(color: colors.primary, width: 2),
-                    ),
-                    contentPadding: const EdgeInsets.all(20),
-                    suffixIcon: Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: IconButton(
-                        tooltip: '粘贴邀请',
-                        onPressed: _busy ? null : _pasteInvite,
-                        icon: const Icon(Icons.content_paste_rounded),
-                      ),
-                    ),
-                  ),
-                  onSubmitted: (_) => _connect(),
-                ),
-                const SizedBox(height: 12),
-              ] else ...[
-                _MediaCard(
-                  media: current,
-                  coverUrl: widget.service.currentCoverImageUrl,
-                  caption: current == null ? '请先打开要观看的视频' : '当前视频',
-                ),
-                const SizedBox(height: 16),
-              ],
-              Material(
-                color: colors.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(24),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    children: [
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: _nickname,
-                        builder: (_, value, _) => _Avatar(
-                          imageUrl: widget.service.session.avatarUrl,
-                          name: joining
-                              ? value.text
-                              : widget.service.currentNickname(),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: joining
-                            ? TextField(
-                                key: const ValueKey('party-nickname-input'),
-                                controller: _nickname,
-                                focusNode: _nicknameFocus,
-                                readOnly: _busy,
-                                maxLength: 16,
-                                textInputAction: TextInputAction.done,
-                                decoration: const InputDecoration(
-                                  labelText: '昵称',
-                                  counterText: '',
-                                  border: InputBorder.none,
-                                  enabledBorder: InputBorder.none,
-                                  focusedBorder: InputBorder.none,
-                                  isDense: true,
-                                ),
-                                onSubmitted: (_) => _nicknameFocus.unfocus(),
-                              )
-                            : Text(
-                                '以 ${widget.service.currentNickname()} 的身份加入',
-                                style: theme.textTheme.bodyMedium,
-                              ),
-                      ),
-                      if (joining)
-                        IconButton(
-                          tooltip: '编辑昵称',
-                          onPressed: _busy ? null : _nicknameFocus.requestFocus,
-                          icon: const Icon(Icons.edit_rounded),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              if (joining)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-                  child: Text(
-                    '这个名字会显示在房间里',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              if (error.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 16),
-                  child: _Notice(message: error),
-                ),
-              const SizedBox(height: 20),
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _invite,
-                builder: (_, value, _) => FilledButton.icon(
-                  key: const ValueKey('party-connect'),
-                  onPressed:
-                      _busy ||
-                          (joining
-                              ? value.text.trim().isEmpty
-                              : current == null)
-                      ? null
-                      : _connect,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(52),
-                    backgroundColor: colors.primary,
-                    foregroundColor: colors.onPrimary,
-                  ),
-                  icon: _busy
-                      ? const SizedBox.square(
-                          dimension: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Icon(
-                          joining
-                              ? Icons.arrow_forward_rounded
-                              : Icons.add_rounded,
-                        ),
-                  label: Text(
-                    _busy
-                        ? (joining ? '正在加入…' : '正在创建…')
-                        : joining
-                        ? '加入房间'
-                        : '创建房间',
-                  ),
-                ),
-              ),
-              if (!joining)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Text(
-                    '创建后分享邀请，好友即可加入',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-            ],
+        SegmentedButton<_EntryMode>(
+          segments: const [
+            ButtonSegment(value: _EntryMode.create, label: Text('创建房间')),
+            ButtonSegment(value: _EntryMode.join, label: Text('加入房间')),
+          ],
+          selected: {_mode},
+          onSelectionChanged: _busy
+              ? null
+              : (selection) {
+                  FocusScope.of(context).unfocus();
+                  setState(() {
+                    _mode = selection.single;
+                    _error = '';
+                  });
+                },
+        ),
+        const SizedBox(height: 16),
+        Image.asset(
+          joining
+              ? 'assets/watch_party_join.png'
+              : 'assets/watch_party_create.png',
+          height: 108,
+          cacheHeight: (108 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+          excludeFromSemantics: true,
+          fit: BoxFit.contain,
+        ),
+        const SizedBox(height: 20),
+        Text(
+          joining ? '输入邀请，加入好友' : '和朋友，同步看',
+          textAlign: joining ? TextAlign.start : TextAlign.center,
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w600,
           ),
         ),
+        const SizedBox(height: 8),
+        Text(
+          joining ? '支持邀请链接或邀请码' : '播放、暂停与进度一起同步',
+          textAlign: joining ? TextAlign.start : TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 20),
+        if (joining) ...[
+          TextField(
+            key: const ValueKey('party-invite-input'),
+            controller: _invite,
+            enabled: !_busy,
+            autocorrect: false,
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              labelText: '邀请链接或邀请码',
+              hintText: '粘贴好友发来的邀请',
+              filled: true,
+              fillColor: colors.surfaceContainerHigh,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: BorderSide.none,
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: BorderSide.none,
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: BorderSide(color: colors.primary, width: 2),
+              ),
+              contentPadding: const EdgeInsets.all(20),
+              suffixIcon: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: IconButton(
+                  tooltip: '粘贴邀请',
+                  onPressed: _busy ? null : _pasteInvite,
+                  icon: const Icon(Icons.content_paste_rounded),
+                ),
+              ),
+            ),
+            onSubmitted: (_) => _connect(),
+          ),
+          const SizedBox(height: 12),
+        ] else ...[
+          _MediaCard(
+            media: current,
+            coverUrl: widget.service.currentCoverImageUrl,
+            caption: current == null ? '请先打开要观看的视频' : '当前视频',
+          ),
+          const SizedBox(height: 16),
+        ],
+        Material(
+          color: colors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(24),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _nickname,
+                  builder: (_, value, _) => _Avatar(
+                    imageUrl: widget.service.session.avatarUrl,
+                    name: joining
+                        ? value.text
+                        : widget.service.currentNickname(),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: joining
+                      ? TextField(
+                          key: const ValueKey('party-nickname-input'),
+                          controller: _nickname,
+                          focusNode: _nicknameFocus,
+                          readOnly: _busy,
+                          maxLength: 16,
+                          textInputAction: TextInputAction.done,
+                          decoration: const InputDecoration(
+                            labelText: '昵称',
+                            counterText: '',
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            isDense: true,
+                          ),
+                          onSubmitted: (_) => _nicknameFocus.unfocus(),
+                        )
+                      : Text(
+                          '以 ${widget.service.currentNickname()} 的身份加入',
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                ),
+                if (joining)
+                  IconButton(
+                    tooltip: '编辑昵称',
+                    onPressed: _busy ? null : _nicknameFocus.requestFocus,
+                    icon: const Icon(Icons.edit_rounded),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (joining)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+            child: Text(
+              '这个名字会显示在房间里',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        if (error.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: _Notice(message: error),
+          ),
+        const SizedBox(height: 20),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _invite,
+          builder: (_, value, _) => FilledButton.icon(
+            key: const ValueKey('party-connect'),
+            onPressed:
+                _busy || (joining ? value.text.trim().isEmpty : current == null)
+                ? null
+                : _connect,
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(52),
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
+            ),
+            icon: _busy
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    joining ? Icons.arrow_forward_rounded : Icons.add_rounded,
+                  ),
+            label: Text(
+              _busy
+                  ? (joining ? '正在加入…' : '正在创建…')
+                  : joining
+                  ? '加入房间'
+                  : '创建房间',
+            ),
+          ),
+        ),
+        if (!joining)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(
+              '创建后分享邀请，好友即可加入',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ),
       ],
     );
   }

@@ -17,7 +17,6 @@ import 'package:baka/widgets/common/refresh.dart';
 import 'package:baka/widgets/common/retained_tab.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher_string.dart';
 
 class ThreadPage extends StatefulWidget {
   const ThreadPage({super.key});
@@ -28,7 +27,6 @@ class ThreadPage extends StatefulWidget {
 
 class _ThreadPageState extends State<ThreadPage>
     with SingleTickerProviderStateMixin {
-  static final _gvRegex = RegExp(r'^gv(\d+)$');
   final _tabs = [
     (name: '#茶馆', feed: ThreadController(6)),
     (name: '#baka', feed: ThreadController(8)),
@@ -88,19 +86,19 @@ class _ThreadPageState extends State<ThreadPage>
       showSnackBar('一起看房间页不支持发帖');
       return;
     }
-    final result = await CommentInputWidget.show(context);
-    if (result != null && mounted) await _reply(tab, result, 0, '');
+    await CommentInputWidget.show(context, (text) => _reply(tab, text, 0, ''));
   }
 
-  Future<void> _reply(
+  Future<bool> _reply(
     ThreadController tab,
     String text,
     int rid,
     String runame,
   ) async {
-    if (await sendComment(tab.pid, text, rid: rid, runame: runame)) {
-      await tab.load(refresh: true);
-    }
+    if (!mounted) return false;
+    final sent = await sendComment(tab.pid, text, rid: rid, runame: runame);
+    if (sent && mounted) unawaited(tab.load(refresh: true));
+    return sent;
   }
 
   Future<void> _refreshWatchRooms() async {
@@ -127,15 +125,9 @@ class _ThreadPageState extends State<ThreadPage>
     }
   }
 
-  Future<void> _onLink(String text, String? url, String title) async {
-    if (url == null) return;
-    final match = _gvRegex.firstMatch(url);
-    if (match == null) {
-      launchUrlString(url, mode: LaunchMode.externalApplication);
-      return;
-    }
+  Future<void> _openPost(int id) async {
     try {
-      final data = await getPostDetail(int.parse(match.group(1)!));
+      final data = await getPostDetail(id);
       if (mounted) {
         NavigationService.toPlayback(
           context,
@@ -230,7 +222,7 @@ class _ThreadPageState extends State<ThreadPage>
                       ? null
                       : tab.comments,
                   onReply: (text, rid, name) => _reply(tab, text, rid, name),
-                  onTapLink: _onLink,
+                  onOpenPost: _openPost,
                 ),
               ),
             if (tab.error != null)

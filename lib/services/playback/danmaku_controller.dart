@@ -1,16 +1,16 @@
-import 'package:baka/core/app_logger.dart';
-import 'dart:async';
-import 'dart:io';
-import 'package:http/http.dart' as http;
-import 'package:baka/api/playback.dart';
-import 'package:baka/utils/json_values.dart';
-import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
+import 'package:baka/api/playback.dart';
+import 'package:baka/core/app_logger.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/source/runtime/request_scheduler.dart';
 import 'package:baka/theme.dart';
+import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/substring_matcher.dart';
 
 /// 弹幕控制器：负责整集弹幕数据获取、高效解码、缓存管理、配置持久化与视图驱动。
@@ -20,9 +20,9 @@ class DanmakuController extends ChangeNotifier {
   static const String _blockRepeatKey = 'danmaku_block_repeat';
   static const String _blockColorKey = 'danmaku_block_color';
 
-  static const int _maxCachedEpisodes = 5;
-  static final LinkedHashMap<String, List<DanmakuItem>> _cache =
-      LinkedHashMap<String, List<DanmakuItem>>();
+  static const int maxCachedEpisodes = 5;
+  static const int maxCachedItems = 50000;
+  static final _cache = <String, List<DanmakuItem>>{};
 
   Future<void> saveOption() => Instances.sp.setString(
     _settingsKey,
@@ -55,19 +55,19 @@ class DanmakuController extends ChangeNotifier {
     ]);
   }
 
-  static void loadSettings(DanmakuController controller) {
+  void loadSettings() {
     final preferences = Instances.sp;
     final rawSettings = preferences.getString(_settingsKey);
     final settings = rawSettings == null
         ? const <String, dynamic>{}
         : jsonDecode(rawSettings) as Map<String, dynamic>;
     final rawWords = preferences.getString(_blockWordsKey);
-    controller.blockWords = rawWords == null
+    blockWords = rawWords == null
         ? const <String>[]
         : (jsonDecode(rawWords) as List).cast<String>();
-    controller.blockRepeat = preferences.getBool(_blockRepeatKey) ?? false;
-    controller.blockColor = preferences.getBool(_blockColorKey) ?? false;
-    controller.updateOption(
+    blockRepeat = preferences.getBool(_blockRepeatKey) ?? false;
+    blockColor = preferences.getBool(_blockColorKey) ?? false;
+    updateOption(
       DanmakuOption(
         fontSize:
             toDouble(settings['fontSize']) ?? DanmakuOption.defaultFontSize,
@@ -88,11 +88,10 @@ class DanmakuController extends ChangeNotifier {
     String? danmakuPath,
   }) async {
     if (path == null) return const [];
-    final videoFile = File(path);
     final candidates = [
       ?danmakuPath,
       if (!path.startsWith('http://') && !path.startsWith('https://'))
-        '${videoFile.parent.path}${Platform.pathSeparator}${videoFile.uri.pathSegments.last}_danmaku.json',
+        '${path}_danmaku.json',
     ];
     for (final path in candidates) {
       final file = File(path);
@@ -106,28 +105,21 @@ class DanmakuController extends ChangeNotifier {
   /// 获取弹幕数据，内置 LRU 内存缓存
   static Future<List<DanmakuItem>> fetchDanmaku({
     required int subjectId,
-    required int episodeIndex,
-    required Iterable<String> titles,
+    required int episodeNumber,
+    String? title,
     Future<void>? abortTrigger,
   }) async {
-    final cacheKey = '$subjectId-$episodeIndex';
+    final cacheKey = '$subjectId-$episodeNumber';
     final cached = _cache.remove(cacheKey);
     if (cached != null) {
       _cache[cacheKey] = cached;
       return cached;
     }
 
-    // The service resolves this Bangumi identity and tries its aliases itself.
-    // Repeating the entire lookup per client alias multiplies its latency.
-    final title = titles
-        .map((title) => title.trim())
-        .where((title) => title.isNotEmpty)
-        .firstOrNull;
-    if (title == null) return const [];
     final raw = await getDanmu(
       subjectId,
-      episodeIndex,
-      title,
+      episodeNumber,
+      title?.trim(),
       abortTrigger: abortTrigger,
     );
     final items = _decodeItems(raw);
@@ -230,16 +222,13 @@ class DanmakuController extends ChangeNotifier {
     return buffer.toString();
   }
 
-  static const int maxCachedEpisodes = _maxCachedEpisodes;
-  static const int maxCachedItems = 50000;
-
   static void clearCache() => _cache.clear();
 
   static void cacheItems(String key, List<DanmakuItem> items) {
     if (items.length > maxCachedItems) return;
     _cache.remove(key);
     _cache[key] = items;
-    while (_cache.length > _maxCachedEpisodes ||
+    while (_cache.length > maxCachedEpisodes ||
         cacheSize.items > maxCachedItems) {
       _cache.remove(_cache.keys.first);
     }
@@ -251,8 +240,6 @@ class DanmakuController extends ChangeNotifier {
   );
 
   static Iterable<String> get cachedKeys => _cache.keys;
-
-  DanmakuController();
 
   // Copy only when views attach/detach. Dispatch keeps its snapshot even if a
   // listener changes membership during a callback.
@@ -281,53 +268,47 @@ class DanmakuController extends ChangeNotifier {
   }
 
   List<DanmakuItem> _items = const [];
-  int _loadRevision = 0;
   bool _disposed = false;
-  bool _loading = false;
-  Completer<void>? _loadAbort;
+  RequestCancelToken? _load;
 
-  bool get loading => _loading;
+  bool get loading => _load != null;
   String get loadStatus => loading ? '正在加载弹幕…' : '${items.length} 条弹幕';
 
   /// Discard results after a media replacement, manual association or disposal.
   /// Background failures stay quiet and do not interrupt playback.
   Future<bool> load(
-    Future<List<DanmakuItem>> Function(Future<void> abortTrigger) fetch,
-  ) async {
+    Future<List<DanmakuItem>> Function(RequestCancelToken token) fetch, {
+    RequestCancelToken? cancelToken,
+  }) async {
     if (_disposed) return false;
-    _loadAbort?.complete();
-    final abort = _loadAbort = Completer<void>();
-    final revision = ++_loadRevision;
-    _loading = true;
-    notifyListeners();
+    final wasLoading = loading;
+    _load?.cancel();
+    final token = _load = cancelToken ?? RequestCancelToken();
+    if (!wasLoading) notifyListeners();
     try {
-      final items = await fetch(abort.future);
-      if (_disposed || revision != _loadRevision) return false;
-      _loadAbort = null;
-      _loading = false;
-      _publishItems(items);
+      if (token.isCancelled) return false;
+      final items = await fetch(token);
+      if (token.isCancelled) return false;
+      _items = items;
+      for (final listener in _listeners) {
+        listener.onDanmakuItemsChanged();
+      }
       return true;
     } catch (error) {
-      if (_disposed || revision != _loadRevision) return false;
-      _loadAbort = null;
-      _loading = false;
-      if (error is! http.RequestAbortedException) {
+      if (!token.isCancelled && error is! http.RequestAbortedException) {
         Log.w('Danmaku', '获取弹幕失败: $error');
       }
-      notifyListeners();
       return false;
+    } finally {
+      if (identical(_load, token)) {
+        _load = null;
+        notifyListeners();
+      }
     }
   }
 
-  void _clearLoad() {
-    _loadAbort?.complete();
-    _loadAbort = null;
-    _loadRevision++;
-    _loading = false;
-  }
-
-  DanmakuOption _option = DanmakuOption(
-    fontSize: DanmakuOption.defaultFontSize,
+  final _options = ValueNotifier(
+    DanmakuOption(fontSize: DanmakuOption.defaultFontSize),
   );
 
   double timeOffset = 0.0;
@@ -335,7 +316,8 @@ class DanmakuController extends ChangeNotifier {
 
   bool get running => _running;
   double get playbackRate => _playbackRate;
-  DanmakuOption get option => _option;
+  ValueListenable<DanmakuOption> get options => _options;
+  DanmakuOption get option => _options.value;
   List<DanmakuItem> get items => _items;
 
   void setTimeOffset(double offsetInSeconds) {
@@ -354,19 +336,6 @@ class DanmakuController extends ChangeNotifier {
     for (final listener in _listeners) {
       listener.onDanmakuPlaybackRateChanged(rate);
     }
-  }
-
-  void setItems(List<DanmakuItem> items) {
-    _clearLoad();
-    _publishItems(items);
-  }
-
-  void _publishItems(List<DanmakuItem> items) {
-    _items = items;
-    for (final listener in _listeners) {
-      listener.onDanmakuItemsChanged();
-    }
-    notifyListeners();
   }
 
   void syncTime(Duration position) {
@@ -408,7 +377,8 @@ class DanmakuController extends ChangeNotifier {
   }
 
   void reset() {
-    _clearLoad();
+    _load?.cancel();
+    _load = null;
     _items = const [];
     final position = _lastPosition;
     final adjustedPosition = position == null
@@ -424,8 +394,8 @@ class DanmakuController extends ChangeNotifier {
   }
 
   void updateOption(DanmakuOption option) {
-    final old = _option;
-    _option = option;
+    final old = _options.value;
+    _options.value = option;
     for (final listener in _listeners) {
       listener.onDanmakuOptionChanged(option, old);
     }
@@ -460,11 +430,13 @@ class DanmakuController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _clearLoad();
+    _load?.cancel();
+    _load = null;
     _listeners = const [];
     _items = const [];
     _blockWords = const [];
     _blockMatcher = null;
+    _options.dispose();
     super.dispose();
   }
 }

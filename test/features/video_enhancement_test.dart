@@ -7,6 +7,7 @@ import 'package:baka/services/playback/animejanai_playback.dart';
 import 'package:baka/services/playback/animejanai_runtime.dart';
 import 'package:baka/services/playback/dlss_global_playback.dart';
 import 'package:baka/services/playback/video_enhancement_bridge.dart';
+import 'package:baka/widgets/settings/settings_widgets.dart';
 import 'package:baka/widgets/settings/video_enhancement_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -107,6 +108,9 @@ class _Player extends AnimeJaNaiPlayer {
     } else if (args[0] == 'seek') {
       values['playback-restart'] =
           '${int.parse(values['playback-restart']!) + 1}';
+    } else if (args[0] == 'vf-command' && args[2] == 'poll') {
+      notifyListeners();
+      return;
     } else {
       return;
     }
@@ -162,6 +166,11 @@ Future<void> _send(String method, dynamic value) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory logs;
+  setUpAll(() async {
+    logs = await Directory.systemTemp.createTemp('baka-enhancement-');
+  });
+  tearDownAll(() => logs.delete(recursive: true));
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     Instances.sp = await SharedPreferences.getInstance();
@@ -243,29 +252,75 @@ void main() {
     );
   });
 
+  test(
+    'DLSS keeps the renderer status delivered during configuration',
+    () async {
+      final root = await Directory.systemTemp.createTemp('baka-dlss-config-');
+      addTearDown(() => root.delete(recursive: true));
+      for (final name in [
+        'nvngx_dlssnr.dll',
+        'nvngx_dlss.dll',
+        'nvngx.dll_dlssnr.dll',
+      ]) {
+        await File('${root.path}/$name').create();
+      }
+      await Instances.sp.setString('dlss5_runtime_directory', root.path);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      messenger.setMockMethodCallHandler(paths, (_) async => root.path);
+      addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+      final configs = <Map>[];
+      messenger.setMockMethodCallHandler(VideoEnhancementBridge.channel, (
+        call,
+      ) async {
+        expect(call.method, 'Dlss.Configure');
+        configs.add(call.arguments as Map);
+        await _send('Dlss.Status', 'DLSS 超分辨率已生效');
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          VideoEnhancementBridge.channel,
+          null,
+        ),
+      );
+      final service = DlssGlobalPlayback();
+      addTearDown(service.close);
+      await service.initialize();
+      service.effects.frameGeneration = false;
+      await service.setEnabled(true, allowInstall: false);
+      expect(service.error, isNull);
+      expect(service.status, 'DLSS 超分辨率已生效');
+      expect(configs.single['fgRuntime'], '');
+      await service.setEnabled(false);
+      expect(configs.last, {'enabled': false});
+      expect(service.status, '已关闭');
+    },
+    skip: !Platform.isWindows,
+  );
+
   group('event-driven playback', () {
-    late Directory directory;
     late AnimeJaNaiService service;
     late AnimeJaNaiPlayback playback;
     late _Player player;
+    late bool allowPause;
     setUp(() async {
-      directory = await Directory.systemTemp.createTemp('baka-enhancement-');
+      allowPause = true;
       service = AnimeJaNaiService(installer: _ReadyRifeInstaller())
         ..enabled = true
         ..backend = AnimeJaNaiBackend.tensorRT
-        ..runtime = AnimeJaNaiRuntime(directory, AnimeJaNaiBackend.tensorRT);
-      player = _Player(directory);
+        ..runtime = AnimeJaNaiRuntime(logs, AnimeJaNaiBackend.tensorRT);
+      player = _Player(logs);
       playback = AnimeJaNaiPlayback(
         service: service,
-        logDirectory: () async => directory,
+        canPause: () => allowPause,
+        logDirectory: () async => logs,
       )..attach(player);
     });
     tearDown(() async {
-      playback.dispose();
+      await playback.dispose();
       await service.close();
-      // Windows releases directory-watch handles asynchronously after cancel.
-      await Future<void>.delayed(const Duration(milliseconds: 30));
-      await directory.delete(recursive: true);
     });
 
     Future<void> start() async {
@@ -460,6 +515,36 @@ void main() {
     );
 
     test(
+      'playing frames drive compilation and a terminal error wins over the build banner',
+      () async {
+        allowPause = false;
+        player.building = true;
+        await playback.configure();
+        playback.opened();
+        await _until(
+          playback,
+          () => playback.status.phase == AnimeJaNaiPhase.building,
+        );
+        await player.stats!.writeAsString(
+          'Building TensorRT engine\nERROR: build FAILED',
+        );
+        await _until(playback, () => playback.status.failed);
+        expect(player.commands.where((args) => args.contains('poll')), isEmpty);
+        expect(player.resumes, 0);
+      },
+    );
+
+    test(
+      'an active filter notices failures without a player property change',
+      () async {
+        await start();
+        await player.stats!.writeAsString('ERROR: model failed');
+        await _until(playback, () => playback.status.failed);
+        expect(playback.status.details, contains('model failed'));
+      },
+    );
+
+    test(
       'compilation respects a manual pause and stops its polling afterwards',
       () async {
         player.building = true;
@@ -470,6 +555,12 @@ void main() {
           () => playback.status.phase == AnimeJaNaiPhase.building,
         );
         playback.userPaused();
+        await _until(
+          player,
+          () =>
+              player.commands.where((args) => args.contains('poll')).length >=
+              2,
+        );
         await player.completeBuild();
         await _until(playback, () => playback.status.active);
         expect(player.playing, isFalse);
@@ -521,6 +612,86 @@ void main() {
       expect(player.values['brightness'], '8.0');
       await comparison.close();
     });
+  });
+
+  test(
+    'reset commits every picture adjustment in one playback revision',
+    () async {
+      final service = AnimeJaNaiService();
+      addTearDown(service.close);
+      await service.adjustPicture(AnimeJaNaiAdjustment.brightness, 4);
+      await service.adjustPicture(AnimeJaNaiAdjustment.contrast, 6);
+      final revision = service.revision;
+      await service.resetPicture();
+      await service.resetPicture();
+      expect(service.revision, revision + 1);
+      final stored = AnimeJaNaiPicture.fromStorage(
+        Instances.sp.getString('animejanai_picture'),
+      );
+      expect(
+        AnimeJaNaiAdjustment.values.map((key) => stored[key]),
+        everyElement(0),
+      );
+    },
+  );
+
+  testWidgets('a disabled setting ignores an already open picker', (
+    tester,
+  ) async {
+    final enabled = ValueNotifier(true);
+    addTearDown(enabled.dispose);
+    int? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: enabled,
+            builder: (_, active, _) => SettingsSelectTile<int>(
+              icon: Icons.tune,
+              title: '分辨率',
+              value: 720,
+              options: const {720: '720p', 1080: '1080p'},
+              onChanged: active ? (v) => selected = v : null,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('分辨率'));
+    await tester.pumpAndSettle();
+    enabled.value = false;
+    await tester.pump();
+    await tester.tap(find.text('1080p'));
+    await tester.pumpAndSettle();
+    expect(selected, isNull);
+  });
+
+  testWidgets('settings follow the replacement player', (tester) async {
+    final service = AnimeJaNaiService()..profile = AnimeJaNaiProfile.quality;
+    addTearDown(service.close);
+    final first = AnimeJaNaiPlayback(),
+        second = AnimeJaNaiPlayback(service: service);
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+    for (final playback in [first, second]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: VideoEnhancementSettings(playback: playback),
+            ),
+          ),
+        ),
+      );
+    }
+    expect(find.text(AnimeJaNaiProfile.quality.label), findsOneWidget);
+    first.beginMedia();
+    await tester.pump();
+    expect(find.text('等待视频'), findsNothing);
+    second.beginMedia();
+    await tester.pump();
+    expect(find.text('等待视频'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('one settings panel retains all custom effect controls', (
