@@ -1477,7 +1477,7 @@ void main() {
       var attempts = 0;
       useClient(
         MockClient(
-          (_) async => ++attempts == 1
+          (_) async => ++attempts <= 2
               ? http.Response('offline', 503)
               : http.Response('{"data":[]}', 200),
         ),
@@ -1487,9 +1487,87 @@ void main() {
         throwsA(isA<ApiException>()),
       );
       expect(await searchBgmSubjects('retry-regression'), isEmpty);
-      expect(attempts, 2);
+      expect(attempts, 3);
     },
   );
+
+  test('Bangumi 搜索代理超时后匿名重试同一查询，成功时不提示断网', () async {
+    final requests = <http.Request>[];
+    final errors = <Object>[];
+    useClient(
+      MockClient((request) async {
+        requests.add(request);
+        if (requests.length == 1) throw TimeoutException('proxy timeout');
+        return http.Response('{"data":[{"id":123}]}', 200);
+      }),
+      onError: errors.add,
+    );
+    final rows = await searchBgm(keyword: '动画', limit: 12, offset: 4);
+    expect(rows.single['id'], 123);
+    expect(requests.map((r) => r.url.host), ['bgm.anibaka.com', 'api.bgm.tv']);
+    expect(requests.last.url, requests.first.url.replace(host: 'api.bgm.tv'));
+    expect(requests.last.method, 'POST');
+    expect(requests.last.bodyBytes, requests.first.bodyBytes);
+    expect(requests.last.headers['token'], isNull);
+    expect(errors, isEmpty);
+  });
+
+  test('备用社区线路返回网页时从主站读取公开详情，账号写入只发一次', () async {
+    await Instances.sp.setString('host', ApiConfig.alternateHost);
+    await apiTransport.session.login(
+      const TokenResponse('private'),
+      const AppUser(id: 7, name: 'test', qq: '', sign: '', level: 0),
+    );
+    final requests = <http.Request>[];
+    useClient(
+      MockClient((r) async {
+        requests.add(r);
+        if (r.method == 'POST') throw http.ClientException('reset', r.url);
+        if (r.url.host == ApiConfig.alternateHost) {
+          return http.Response('<!DOCTYPE html>', 200);
+        }
+        return http.Response('{"code":0,"data":{"id":9881}}', 200);
+      }),
+    );
+    expect((await AniBakaApi.getAnimeDetail(9881))?['id'], 9881);
+    expect(requests.map((r) => r.url.host), [
+      ApiConfig.alternateHost,
+      ApiConfig.defaultHost,
+    ]);
+    expect(requests.last.headers['token'], isNull);
+    expect(ApiConfig.server.value, ApiConfig.alternateHost);
+    await expectLater(
+      apiTransport.postData<Map>('$host/api/v1/play-history', {'id': 1}),
+      throwsA(isA<http.ClientException>()),
+    );
+    expect(requests.length, 3);
+    expect(requests.last.headers['token'], 'private');
+  });
+
+  test('取消、限流与资源不存在均不切换公开数据线路', () async {
+    final responses = <int>[429, 404];
+    var requests = 0;
+    useClient(
+      MockClient((r) async {
+        requests++;
+        if (responses.isEmpty) throw http.RequestAbortedException(r.url);
+        return http.Response('', responses.removeAt(0));
+      }),
+    );
+    for (final status in [429, 404]) {
+      await expectLater(
+        getBgmEpisode(34),
+        throwsA(
+          isA<ApiException>().having((e) => e.statusCode, 'status', status),
+        ),
+      );
+    }
+    await expectLater(
+      getBgmEpisode(34),
+      throwsA(isA<http.RequestAbortedException>()),
+    );
+    expect(requests, 3);
+  });
 
   test(
     'cached Bangumi matches retain titles and the adult-content flag',

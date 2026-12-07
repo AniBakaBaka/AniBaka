@@ -6,6 +6,7 @@ import 'package:baka/api/auth_api.dart';
 import 'package:baka/api/bangumi_account_api.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app/platform_setup.dart';
+import 'package:baka/app/update_presenter.dart';
 import 'package:baka/app/usage_tracker.dart';
 import 'package:baka/app/watch_party_links.dart';
 import 'package:baka/app_state.dart';
@@ -39,27 +40,24 @@ import 'package:hive_flutter/hive_flutter.dart';
 
 /// Composition root and owner of application-lifetime resources.
 class AppRuntime {
-  AppRuntime({this.platformSetup = configurePlatform, this.incomingLinks});
-  final Future<void> Function() platformSetup;
-  final Stream<Uri>? incomingLinks;
+  AppRuntime._();
   final _cleanup = <FutureOr<void> Function()>[];
   bool _ready = false;
-  Map<String, int> _notifiedSourceUpdates = const {};
-  Future<void>? _initializing, _closing;
+  List<RuleHubEntry> _notifiedSourceUpdates = const [];
+  Future<void>? _closing;
   final playbacks = <PlaybackController>{};
-  late AccountSession account;
-  late WatchPartyService party;
-  late WatchPartyLinks links;
-  final mediaSession = MediaSessionService();
+  WatchPartyLinks? _links;
 
-  Future<void> initialize() => _initializing ??= _initialize().catchError((
-    Object error,
-    StackTrace stack,
-  ) async {
-    await _releaseResources();
-    _initializing = null;
-    Error.throwWithStackTrace(error, stack);
-  });
+  static Future<AppRuntime> start() async {
+    final runtime = AppRuntime._();
+    try {
+      await runtime._initialize();
+      return runtime;
+    } catch (_) {
+      await runtime._releaseResources();
+      rethrow;
+    }
+  }
 
   Future<void> _initialize() async {
     WidgetsFlutterBinding.ensureInitialized();
@@ -90,16 +88,16 @@ class AppRuntime {
       },
     );
     final previousImageCache = CachedNetworkImageProvider.defaultCacheManager;
-    final imageClient = NetworkService.createClient();
+    final client = NetworkService.createClient();
+    _cleanup.add(client.close);
     final imageCache = MonitoredImageCache(
       Config(
         DefaultCacheManager.key,
-        fileService: HttpFileService(httpClient: imageClient),
+        fileService: HttpFileService(httpClient: client),
       ),
       networkNotices,
     );
     CachedNetworkImageProvider.defaultCacheManager = imageCache;
-    _cleanup.add(imageClient.close);
     _cleanup.add(imageCache.dispose);
     _cleanup.add(() async {
       networkNotices.dispose();
@@ -113,10 +111,9 @@ class AppRuntime {
         CachedNetworkImageProvider.defaultCacheManager = previousImageCache;
       }
     });
-    final client = NetworkService.createClient();
-    _cleanup.add(client.close);
     final auth = AuthApi(client, () => ApiConfig.host);
-    account = AccountSession(Instances.sp, refreshTokens: auth.refresh);
+    final account = AccountSession(Instances.sp, refreshTokens: auth.refresh);
+    _cleanup.add(account.close);
     apiTransport = ApiTransport(
       session: account,
       client: client,
@@ -127,47 +124,43 @@ class AppRuntime {
       },
     );
     bangumiSession = BangumiSession(account, BangumiApi());
-    historyRepository = HistoryRepository(account, bangumiSession);
-    collections = CollectionRepository(account, bangumiSession);
-    sourceCatalog = SourceCatalog(Instances.sp);
-    sourceRepository = SourceAdapterService(sourceCatalog);
-    ruleRepository = RuleRepositoryService(sourceCatalog);
-    downloads = DownloadService();
-    party = WatchPartyService(session: account);
-    links = WatchPartyLinks(party, incoming: incomingLinks);
-    _cleanup.addAll([
-      account.close,
-      bangumiSession.api.close,
-      bangumiSession.cancelLogin,
-      sourceCatalog.dispose,
-      ruleRepository.dispose,
-      sourceRepository.dispose,
-      mediaSession.close,
-      party.dispose,
-      downloads.dispose,
-      DanmakuController.clearCache,
-      links.close,
-    ]);
+    _cleanup.addAll([bangumiSession.api.close, bangumiSession.cancelLogin]);
+    final party = WatchPartyService(session: account);
+    _cleanup.add(party.dispose);
+    final links = _links = WatchPartyLinks(party);
 
     Directory? directory;
     if (Instances.isDesktopPlatform) {
-      await Instances.prepareDesktopWorkspace(
-        legacyHiveBoxes: const [...AppStorage.boxNames, 'storage_configs'],
-      );
-      directory = await Instances.desktopDataDirectory('hive');
+      directory = await Instances.desktopHiveDirectory(const [
+        ...AppStorage.boxNames,
+        'storage_configs',
+      ]);
       Hive.init(directory.path);
     } else {
       await Hive.initFlutter();
     }
+    _cleanup.add(Hive.close);
     await AppStorage.init(
       hiveDirectory: directory,
       boxes: AppStorage.startupBoxes,
     );
-    await platformSetup();
-    await DlssGlobalPlayback.instance.initialize();
+    historyRepository = HistoryRepository(account, bangumiSession);
+    collections = CollectionRepository(account, bangumiSession);
+    sourceCatalog = SourceCatalog(Instances.sp);
+    _cleanup.add(sourceCatalog.dispose);
+    sourceRepository = SourceAdapterService(sourceCatalog);
+    _cleanup.add(sourceRepository.dispose);
+    ruleRepository = RuleRepositoryService(sourceCatalog);
+    _cleanup.add(ruleRepository.dispose);
+    final mediaSession = MediaSessionService();
+    _cleanup.add(mediaSession.close);
+    downloads = DownloadService();
+    _cleanup.addAll([downloads.dispose, DanmakuController.clearCache]);
+    await configurePlatform();
     _cleanup.add(DlssGlobalPlayback.instance.close);
-    await AnimeJaNaiService.instance.initialize();
+    await DlssGlobalPlayback.instance.initialize();
     _cleanup.add(AnimeJaNaiService.instance.close);
+    await AnimeJaNaiService.instance.initialize();
     try {
       await AppFonts.restoreImportedFont();
     } catch (error, stack) {
@@ -175,7 +168,6 @@ class AppRuntime {
     }
     Get.put(this, permanent: true);
     Get.put(account, permanent: true);
-    Get.put(apiTransport, permanent: true);
     Get.put(AppState(), permanent: true);
     Get.put(party, permanent: true);
     Get.put(links, permanent: true);
@@ -195,27 +187,33 @@ class AppRuntime {
   void markReady() {
     if (_ready || _closing != null) return;
     _ready = true;
-    links.markReady();
+    _links!.markReady();
+    unawaited(VersionService.checkAndShowUpdate());
     unawaited(trackDailyUsage());
     unawaited(checkSourceUpdates());
   }
 
   Future<void> checkSourceUpdates() async {
-    if (!_ready || _closing != null) return;
+    if (!_ready) return;
     await ruleRepository.checkForUpdates();
-    if (!_ready || _closing != null || ruleRepository.updateCount == 0) return;
+    if (!_ready) return;
     final updates = ruleRepository.hubCatalog.updates;
-    if (updates.length == _notifiedSourceUpdates.length &&
-        updates.every(
-          (rule) => _notifiedSourceUpdates[rule.item.id] == rule.item.version,
-        )) {
-      return;
+    final previous = _notifiedSourceUpdates;
+    if (identical(updates, previous)) return;
+    _notifiedSourceUpdates = updates;
+    if (updates.isEmpty) return;
+    if (updates.length == previous.length) {
+      final versions = {
+        for (final rule in previous) rule.item.id: rule.item.version,
+      };
+      if (updates.every(
+        (rule) => versions[rule.item.id] == rule.item.version,
+      )) {
+        return;
+      }
     }
-    _notifiedSourceUpdates = {
-      for (final rule in updates) rule.item.id: rule.item.version,
-    };
     showSnackBar(
-      '${ruleRepository.updateCount} 个源有更新，可修复搜索或播放问题',
+      '${updates.length} 个源有更新，可修复搜索或播放问题',
       action: SnackBarAction(
         label: '查看更新',
         onPressed: () {
@@ -228,29 +226,25 @@ class AppRuntime {
 
   Future<void> close() => _closing ??= _close();
   Future<void> _releaseResources() async {
-    for (final release in _cleanup.reversed) {
+    final releases = <FutureOr<void> Function()>[
+      if (_links case final links?) links.close,
+      for (final player in playbacks) player.dispose,
+      ..._cleanup.reversed,
+    ];
+    playbacks.clear();
+    _cleanup.clear();
+    for (final release in releases) {
       try {
         await release();
       } catch (error, stack) {
         Log.w('Lifecycle', 'Resource shutdown failed', error, stack);
       }
     }
-    _cleanup.clear();
   }
 
   Future<void> _close() async {
     _ready = false;
-    await links.close();
-    for (final playback in playbacks.toList()) {
-      try {
-        await playback.dispose();
-      } catch (error, stack) {
-        Log.w('Lifecycle', 'Playback shutdown failed', error, stack);
-      }
-    }
-    playbacks.clear();
     await _releaseResources();
-    await Hive.close();
     Log.i('App', 'Closed');
     await Log.flush();
   }
@@ -270,21 +264,14 @@ class MonitoredImageCache extends CacheManager with ImageCacheManager {
     int? maxHeight,
     int? maxWidth,
   }) {
-    final responses = maxHeight == null && maxWidth == null
-        ? getFileStream(
-            url,
-            key: key,
-            headers: headers,
-            withProgress: withProgress,
-          )
-        : super.getImageFile(
-            url,
-            key: key,
-            headers: headers,
-            withProgress: withProgress,
-            maxHeight: maxHeight,
-            maxWidth: maxWidth,
-          );
+    final responses = super.getImageFile(
+      url,
+      key: key,
+      headers: headers,
+      withProgress: withProgress,
+      maxHeight: maxHeight,
+      maxWidth: maxWidth,
+    );
     notices.reportImageStarted(url);
     var hasImage = false;
     return responses.transform(

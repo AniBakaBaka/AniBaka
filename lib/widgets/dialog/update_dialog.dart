@@ -76,12 +76,6 @@ Future<void> _downloadAndInstall(
     await launchUrlString(downloadUrl, mode: LaunchMode.externalApplication);
     return;
   }
-  if (Platform.isAndroid) {
-    final status = await Permission.requestInstallPackages.request();
-    if (!status.isGranted) return;
-  }
-  if (!context.mounted) return;
-
   await showDialog<void>(
     context: context,
     barrierDismissible: false,
@@ -118,6 +112,14 @@ class _DownloadDialogState extends State<_DownloadDialog> {
 
   Future<void> _startDownload() async {
     try {
+      if (Platform.isAndroid) {
+        final status = await Permission.requestInstallPackages.request();
+        if (!mounted) return;
+        if (!status.isGranted) {
+          setState(() => _error = '需要允许安装应用才能继续更新');
+          return;
+        }
+      }
       final dir = Platform.isAndroid
           ? await getTemporaryDirectory()
           : await Instances.desktopDataDirectory('updates');
@@ -301,7 +303,14 @@ Future<bool> showAnnouncementDialog({
               installing = true;
               try {
                 if (!forceUpdate) Navigator.pop(dialogContext);
-                await _downloadAndInstall(context, updateInfo.downloadUrl);
+                if (updateInfo.openExternally) {
+                  await launchUrlString(
+                    updateInfo.downloadUrl,
+                    mode: LaunchMode.externalApplication,
+                  );
+                } else {
+                  await _downloadAndInstall(context, updateInfo.downloadUrl);
+                }
               } finally {
                 installing = false;
               }

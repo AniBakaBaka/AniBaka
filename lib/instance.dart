@@ -6,13 +6,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 class Instances {
-  static const String desktopDataFolderName = 'baka';
   static const String _workspaceVersionKey = 'desktop_workspace_version';
   static const int _workspaceVersion = 1;
 
   static final navigatorKey = GlobalKey<NavigatorState>();
-  static final Map<String, Future<Directory>> _desktopDirectories = {};
-  static Future<Directory>? _documentsDirectory;
+  static Directory? _documentsDirectory;
 
   static late SharedPreferences sp;
 
@@ -33,65 +31,60 @@ class Instances {
     appVersion = await version;
   }
 
-  static Future<Directory> desktopDataDirectory([String child = '']) {
-    return _desktopDirectories.putIfAbsent(child, () async {
-      final documents = await (_documentsDirectory ??=
-          getApplicationDocumentsDirectory());
-      final separator = Platform.pathSeparator;
-      final root = '${documents.path}$separator$desktopDataFolderName';
-      final path = child.isEmpty ? root : '$root$separator$child';
-      return Directory(path).create(recursive: true);
-    });
+  static Future<Directory> desktopDataDirectory(String child) async {
+    final documents = _documentsDirectory ??=
+        await getApplicationDocumentsDirectory();
+    return Directory.fromUri(
+      documents.uri.resolve('baka/$child'),
+    ).create(recursive: true);
   }
 
-  static Future<void> prepareDesktopWorkspace({
-    List<String> legacyHiveBoxes = const <String>[],
-  }) async {
-    if (!isDesktopPlatform ||
-        sp.getInt(_workspaceVersionKey) == _workspaceVersion) {
-      return;
-    }
-
-    final rootDir = await desktopDataDirectory();
+  static Future<Directory> desktopHiveDirectory(
+    List<String> legacyBoxes,
+  ) async {
+    final hive = await desktopDataDirectory('hive');
+    if (sp.getInt(_workspaceVersionKey) == _workspaceVersion) return hive;
+    final rootDir = hive.parent;
     final documentsDir = rootDir.parent;
     final separator = Platform.pathSeparator;
-    final moves = <(FileSystemEntity, String)>[
-      (
+    final movedDirectories = await Future.wait([
+      _moveLegacyDirectory(
         Directory('${documentsDir.path}$separator.cookies'),
         '${rootDir.path}${separator}cookies',
       ),
-      (
+      _moveLegacyDirectory(
         Directory('${documentsDir.path}${separator}shaders'),
         '${rootDir.path}${separator}shaders',
       ),
-    ];
-
-    if (legacyHiveBoxes.isNotEmpty) {
-      final hiveDir = await desktopDataDirectory('hive');
-      for (final boxName in legacyHiveBoxes) {
-        moves.addAll([
-          (
-            File('${documentsDir.path}$separator$boxName.hive'),
-            '${hiveDir.path}$separator$boxName.hive',
-          ),
-          (
-            File('${documentsDir.path}$separator$boxName.lock'),
-            '${hiveDir.path}$separator$boxName.lock',
-          ),
-        ]);
-      }
-    }
-
-    final results = await Future.wait(
-      moves.map((move) => _moveLegacyPath(move.$1, move.$2)),
+    ]);
+    await Future.wait(
+      legacyBoxes.map((name) async {
+        final target = File.fromUri(hive.uri.resolve('$name.hive'));
+        if (await target.exists() ||
+            await File.fromUri(hive.uri.resolve('$name.hivec')).exists()) {
+          return;
+        }
+        // Hive prefers .hive, then recovers .hivec after interrupted compaction.
+        // Let a failed rename surface before opening an empty replacement box.
+        for (final extension in const ['hive', 'hivec']) {
+          final source = File.fromUri(
+            documentsDir.uri.resolve('$name.$extension'),
+          );
+          if (await source.exists()) {
+            await source.rename(target.path);
+            break;
+          }
+        }
+      }),
     );
-    if (results.every((moved) => moved)) {
+    if (movedDirectories.every((moved) => moved)) {
       await sp.setInt(_workspaceVersionKey, _workspaceVersion);
     }
+    return hive;
   }
 
-  static Future<bool> _moveLegacyPath(
-    FileSystemEntity source,
+  static Future<bool> _moveLegacyDirectory(
+    Directory source,
     String targetPath,
   ) async {
     if (!await source.exists() ||
@@ -103,7 +96,7 @@ class Instances {
     try {
       await source.rename(targetPath);
       return true;
-    } catch (_) {
+    } on FileSystemException {
       return false;
     }
   }

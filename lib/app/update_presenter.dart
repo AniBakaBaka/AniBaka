@@ -9,8 +9,6 @@ import 'package:baka/instance.dart';
 import 'package:baka/models/update_info.dart';
 import 'package:baka/widgets/dialog/update_dialog.dart';
 
-const _kAnnouncementContentKey = 'last_announcement_content';
-
 bool _isVersionNewer(String remote, String local) {
   if (remote == local) return false;
   final latest = remote.split('.');
@@ -24,80 +22,105 @@ bool _isVersionNewer(String remote, String local) {
 }
 
 abstract final class VersionService {
-  static Future<void>? _checkTask;
-
   static Future<UpdateInfo> checkUpdateInfo() async {
-    final appInfo = await apiTransport.getJson<Map<String, dynamic>>(
-      'https://version.anibaka.com/',
-    );
     final localVersion = Instances.appVersion;
-
-    final appUpdate = appInfo['app_update'] as Map<String, dynamic>;
-    final platforms = appUpdate['platforms'] as Map<String, dynamic>;
-    final platformConfig =
-        platforms[Platform.operatingSystem] as Map<String, dynamic>?;
-    if (platformConfig == null) {
-      return UpdateInfo(
-        hasUpdate: false,
-        downloadUrl: '',
-        latestVersion: localVersion,
+    try {
+      final manifest = await apiTransport.getJson<Map<String, dynamic>>(
+        'https://version.anibaka.com/manifest.json',
+        timeout: const Duration(seconds: 8),
+        notifyOnError: false,
       );
+      if (manifest case {'app_update': {'platforms': final Map platforms}}) {
+        final config = platforms[Platform.operatingSystem];
+        if (config == null) {
+          return UpdateInfo(hasUpdate: false, latestVersion: localVersion);
+        }
+        if (config case {
+          'latest_version': final String latest,
+          'force': final bool force,
+          'changelog': final String changelog,
+          'download_url': final String url,
+        }) {
+          final newer = _isVersionNewer(latest, localVersion);
+          return UpdateInfo(
+            hasUpdate: newer,
+            forceUpdate: newer && force,
+            latestVersion: latest,
+            changelog: changelog,
+            downloadUrl: url,
+          );
+        }
+      }
+      throw const FormatException('版本清单缺少平台更新配置');
+    } catch (error) {
+      if (!isTransientApiFailure(error) &&
+          error is! FormatException &&
+          !(error is ApiException && error.statusCode == 404))
+        rethrow;
     }
-    final latestVersion = platformConfig['latest_version'] as String;
 
+    const repo = 'AniBakaBaka/AniBaka';
+    final release = await apiTransport.getJson<Map<String, dynamic>>(
+      'https://api.github.com/repos/$repo/releases/latest',
+      timeout: const Duration(seconds: 12),
+      notifyOnError: false,
+    );
+    final tag = release['tag_name'];
+    final match = tag is String
+        ? RegExp(r'^v?(\d+(?:\.\d+)+)(?:\+[\w.-]+)?$').firstMatch(tag)
+        : null;
+    if (match == null || release['assets'] is! List) {
+      throw const FormatException('无法识别官方发布版本');
+    }
+    final available = (release['assets'] as List).whereType<Map>().any(
+      (asset) =>
+          asset['name'] is String &&
+          (asset['name'] as String).contains('-${Platform.operatingSystem}-'),
+    );
+    if (!available) {
+      return UpdateInfo(hasUpdate: false, latestVersion: localVersion);
+    }
+    final latestVersion = match[1]!;
     return UpdateInfo(
       hasUpdate: _isVersionNewer(latestVersion, localVersion),
-      forceUpdate: platformConfig['force'] as bool,
-      changelog: platformConfig['changelog'] as String,
-      downloadUrl: platformConfig['download_url'] as String,
       latestVersion: latestVersion,
+      downloadUrl:
+          'https://github.com/$repo/releases/tag/${Uri.encodeComponent(tag as String)}',
+      openExternally: true,
     );
   }
 
-  static Future<void> checkAndShowUpdate([UpdateInfo? info]) => _checkTask ??=
-      _checkAndShowUpdate(info).whenComplete(() => _checkTask = null);
-
-  static Future<void> _checkAndShowUpdate(UpdateInfo? updateInfo) async {
-    try {
-      updateInfo ??= await checkUpdateInfo();
-    } catch (e) {
-      Log.w('Update', '版本检查失败: $e');
-    }
-
-    final cached = Instances.sp.getString(_kAnnouncementContentKey) ?? '';
-    var announcementContent = cached;
-    try {
-      final announcement = await getPostDetail(1);
-      announcementContent = announcement['content'] as String? ?? '';
-      if (announcementContent != cached) {
-        await Instances.sp.setString(
-          _kAnnouncementContentKey,
-          announcementContent,
+  static Future<void> checkAndShowUpdate() async {
+    final origin = host;
+    final (update, announcement) = await (
+      checkUpdateInfo().onError<Object>((error, stack) {
+        Log.w('Update', '版本检查失败', error, stack);
+        return UpdateInfo(
+          hasUpdate: false,
+          latestVersion: Instances.appVersion,
         );
-      }
-    } catch (e) {
-      Log.w('Update', '公告获取失败: $e');
-    }
-
-    final hasUpdate = updateInfo?.hasUpdate ?? false;
-    final forceUpdate = updateInfo?.forceUpdate ?? false;
-    final announcementId = 'announcement_$host';
-    if (contentVisibility.isDismissed(announcementId, announcementContent)) {
-      announcementContent = '';
-    }
-
-    if (!forceUpdate && !hasUpdate && announcementContent.isEmpty) {
-      return;
-    }
-
+      }),
+      getPostDetail(1)
+          .then((post) => post['content'] as String? ?? '')
+          .onError<Object>((error, stack) {
+            Log.w('Update', '公告获取失败', error, stack);
+            return '';
+          }),
+    ).wait;
+    final id = 'announcement_$origin';
+    final content =
+        origin == host &&
+            announcement.isNotEmpty &&
+            !contentVisibility.isDismissed(id, announcement)
+        ? announcement
+        : '';
+    if (!update.hasUpdate && content.isEmpty) return;
     final shown = await showAnnouncementDialog(
-      content: announcementContent,
-      updateInfo:
-          updateInfo ??
-          UpdateInfo(hasUpdate: false, latestVersion: Instances.appVersion),
+      content: content,
+      updateInfo: update,
     );
-    if (shown && announcementContent.isNotEmpty) {
-      await contentVisibility.dismiss(announcementId, announcementContent);
+    if (shown && content.isNotEmpty) {
+      await contentVisibility.dismiss(id, content);
     }
   }
 }

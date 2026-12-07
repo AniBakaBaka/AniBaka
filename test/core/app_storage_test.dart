@@ -1,11 +1,13 @@
 import 'dart:io';
 import 'package:baka/core/app_storage.dart';
+import 'package:baka/instance.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _ImageCache extends Fake implements BaseCacheManager {
   int clears = 0;
@@ -36,6 +38,52 @@ class _LegacyValueAdapter extends TypeAdapter<_LegacyValue> {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'desktop migration preserves existing boxes and recreates missing directories',
+    () async {
+      final docs = await Directory.systemTemp.createTemp('baka-workspace-');
+      addTearDown(() => docs.delete(recursive: true));
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => docs.path);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      SharedPreferences.setMockInitialValues({});
+      Instances.sp = await SharedPreferences.getInstance();
+      final hive = await Instances.desktopDataDirectory('hive');
+      final existing = await File(
+        '${hive.path}/a.hive',
+      ).writeAsString('current');
+      await File('${docs.path}/a.hive').writeAsString('old');
+      await File('${docs.path}/b.hive').writeAsString('history');
+      await File('${docs.path}/c.hivec').writeAsString('compacted');
+      final blocked = await Directory('${hive.path}/c.hive').create();
+      await expectLater(
+        Instances.desktopHiveDirectory(['c']),
+        throwsA(isA<FileSystemException>()),
+      );
+      await blocked.delete();
+      await File('${docs.path}/d.hive').writeAsString('old');
+      await File('${hive.path}/d.hivec').writeAsString('recoverable');
+      final migrated = await Instances.desktopHiveDirectory([
+        'a',
+        'b',
+        'c',
+        'd',
+      ]);
+      expect(await existing.readAsString(), 'current');
+      expect(await File('${migrated.path}/b.hive').readAsString(), 'history');
+      expect(await File('${migrated.path}/c.hive').readAsString(), 'compacted');
+      expect(await File('${migrated.path}/d.hive').exists(), isFalse);
+      final cache = await Instances.desktopDataDirectory('cache');
+      await cache.delete();
+      expect(
+        await (await Instances.desktopDataDirectory('cache')).exists(),
+        isTrue,
+      );
+    },
+  );
 
   test(
     'cache maintenance uses the active manager and excludes shared temp files',

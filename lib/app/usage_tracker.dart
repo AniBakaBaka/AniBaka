@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'dart:math';
 
-import 'package:baka/core/network_service.dart';
+import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 
 Future<void> trackDailyUsage() async {
@@ -17,14 +17,13 @@ Future<void> trackDailyUsage() async {
       id = buffer.toString();
       await Instances.sp.setString(key, id);
     }
-    final client = NetworkService.createClient();
-    try {
-      await client
-          .get(Uri.https('dau.anibaka.com', '/track', {'id': id}))
-          .timeout(const Duration(seconds: 10));
-    } finally {
-      client.close();
-    }
+    await sendHttp(
+      apiTransport.client,
+      'GET',
+      Uri.https('dau.anibaka.com', '/track', {'id': id}),
+      timeout: const Duration(seconds: 10),
+      followRedirects: true,
+    );
   } catch (_) {
     // Usage reporting is best effort.
   }

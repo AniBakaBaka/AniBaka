@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:baka/api/api_config.dart';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:http/http.dart' as http;
@@ -39,6 +41,14 @@ class ApiException implements Exception {
   @override
   String toString() => message;
 }
+
+bool isTransientApiFailure(Object error) =>
+    error is TimeoutException ||
+    error is SocketException ||
+    error is HandshakeException ||
+    (error is http.ClientException && error is! http.RequestAbortedException) ||
+    (error is ApiException &&
+        (error.statusCode == 408 || (error.statusCode ?? 0) >= 500));
 
 /// Sends one request, without session handling or retries. [timeout] covers
 /// the response body too, and aborts the underlying request.
@@ -123,6 +133,89 @@ class ApiTransport {
     '/user/password/reset',
   };
 
+  // Only these anonymous reads have equivalent responses on another server.
+  // Bangumi search is read-only even though its filters are sent as JSON.
+  static Uri? _publicMirror(String method, Uri uri) {
+    if (uri.userInfo.isNotEmpty) return null;
+    final parts = uri.pathSegments;
+    final host = switch (uri.origin) {
+      'https://bgm.anibaka.com'
+          when (method == 'GET' &&
+                  parts.length >= 2 &&
+                  parts[0] == 'v0' &&
+                  const {'episodes', 'subjects'}.contains(parts[1])) ||
+              (method == 'POST' && uri.path == '/v0/search/subjects') =>
+        'api.bgm.tv',
+      'https://p1.anibaka.com'
+          when method == 'GET' &&
+              parts.length >= 2 &&
+              parts[0] == 'p1' &&
+              const {
+                'calendar',
+                'trending',
+                'subjects',
+                'episodes',
+                'characters',
+              }.contains(parts[1]) =>
+        'next.bgm.tv',
+      'https://${ApiConfig.defaultHost}' || 'https://${ApiConfig.alternateHost}'
+          when method == 'GET' &&
+              const {
+                '/api/v1/anime/detail',
+                '/api/v1/anime/schedule',
+                '/api/v1/anime/episode/stills',
+              }.contains(uri.path) =>
+        uri.host == ApiConfig.defaultHost
+            ? ApiConfig.alternateHost
+            : ApiConfig.defaultHost,
+      _ => null,
+    };
+    return host == null ? null : uri.replace(host: host);
+  }
+
+  Future<http.Response> _sendPublicRead(
+    String method,
+    Uri uri,
+    Uri mirror,
+    Object? data,
+    Duration timeout,
+    Future<void>? abortTrigger,
+  ) async {
+    final elapsed = Stopwatch()..start();
+    Future<http.Response> read(Uri target, Duration budget) => sendHttp(
+      client,
+      method,
+      target,
+      data: data,
+      timeout: budget,
+      abortTrigger: abortTrigger,
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent':
+            'AniBakaBaka/AniBaka/$version (https://github.com/AniBakaBaka/AniBaka)',
+        'baka-user-agent': version,
+      },
+      followRedirects: true,
+    );
+    try {
+      final response = await read(uri, timeout ~/ 2);
+      // Some gateways serve an HTML landing page with HTTP 200.
+      final first = response.bodyBytes
+          .skipWhile((byte) => byte <= 0x20)
+          .firstOrNull;
+      if (first == 0x3c) {
+        throw const FormatException('接口返回了网页，预期为 JSON');
+      }
+      return response;
+    } catch (error) {
+      if (!isTransientApiFailure(error) && error is! FormatException) rethrow;
+      final remaining = timeout - elapsed.elapsed;
+      if (remaining <= Duration.zero || session.closed) rethrow;
+      Log.i('Api', '公开数据请求切换线路 ${uri.host} → ${mirror.host}');
+      return read(mirror, remaining);
+    }
+  }
+
   Future<http.Response> _send(
     String method,
     Uri uri,
@@ -160,6 +253,19 @@ class ApiTransport {
       throw const ApiException('登录已过期，请重新登录', statusCode: 401);
     }
 
+    final mirror = _publicMirror(method, uri);
+    if (mirror != null) {
+      final response = await _sendPublicRead(
+        method,
+        uri,
+        mirror,
+        data,
+        timeout ?? const Duration(seconds: 20),
+        abortTrigger,
+      );
+      ensureCurrent();
+      return response;
+    }
     final expiredAtStart = carriesCredentials && session.credentials.isExpired;
     if (expiredAtStart && !await session.refresh()) {
       await expired();

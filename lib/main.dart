@@ -8,8 +8,7 @@ import 'package:flutter/widgets.dart';
 
 Future<void> main() => Log.runZoned(() async {
   if (Platform.isAndroid || Platform.isIOS) MobileRouteBinding();
-  final runtime = AppRuntime();
-  await runtime.initialize();
+  final runtime = await AppRuntime.start();
   runApp(const BakaApp());
   WidgetsBinding.instance.addPostFrameCallback((_) => runtime.markReady());
 });

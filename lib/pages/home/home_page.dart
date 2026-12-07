@@ -6,7 +6,6 @@ import 'package:baka/core/account_session.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/home/miniapp_page.dart';
 import 'package:baka/pages/home/home_controller.dart';
-import 'package:baka/app/update_presenter.dart';
 import 'package:baka/utils/reg_utils.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/common/refresh.dart';
@@ -37,7 +36,6 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _refresh(force: false);
-    VersionService.checkAndShowUpdate().catchError((_) {});
   }
 
   @override
