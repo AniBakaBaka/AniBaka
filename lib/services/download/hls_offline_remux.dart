@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:baka/core/app_logger.dart';
+import 'package:baka/source/hls/hls_playlist.dart';
 import 'package:baka/source/hls/mpeg_ts_fingerprint.dart';
 
 typedef HlsByteRange = ({int length, int offset});
@@ -81,12 +82,11 @@ HlsDownloadPlan planHlsDownload(Uri playlistUrl, String content) {
   HlsAsset? previous;
 
   HlsAsset addAsset(
-    String rawUrl,
+    Uri uri,
     String basename,
     String extension,
     String? rawRange,
   ) {
-    final uri = playlistUrl.resolve(rawUrl);
     final url = uri.toString();
     HlsByteRange? range;
     if (rawRange != null) {
@@ -119,17 +119,23 @@ HlsDownloadPlan planHlsDownload(Uri playlistUrl, String content) {
 
     final isKey = trimmed.startsWith('#EXT-X-KEY:');
     if (isKey || trimmed.startsWith('#EXT-X-MAP:')) {
-      if (isKey && _m3u8Attribute(line, 'METHOD')?.value != 'NONE') {
+      if (isKey && hlsAttribute(line, 'METHOD')?.value != 'NONE') {
         parts = null;
       }
-      final uri = _m3u8Attribute(line, 'URI');
+      final uri = hlsAttribute(line, 'URI');
       if (uri == null || uri.value.isEmpty) {
         rewritten.writeln(line);
         continue;
       }
-      final mapRange = isKey ? null : _m3u8Attribute(line, 'BYTERANGE');
+      final target = playlistUrl.resolve(uri.value);
+      if (target.isScheme('data')) {
+        parts = null;
+        rewritten.writeln(line);
+        continue;
+      }
+      final mapRange = isKey ? null : hlsAttribute(line, 'BYTERANGE');
       final asset = addAsset(
-        uri.value,
+        target,
         isKey
             ? 'key_${(keyIndex++).toString().padLeft(3, '0')}'
             : 'map_${(mapIndex++).toString().padLeft(3, '0')}',
@@ -148,7 +154,7 @@ HlsDownloadPlan planHlsDownload(Uri playlistUrl, String content) {
       // 去掉 MAP 上的 BYTERANGE，URI 换成本地名。
       rewritten.writeln(
         isKey
-            ? line.replaceRange(uri.start, uri.end, 'URI="$localName"')
+            ? line.replaceRange(uri.start, uri.end, localName)
             : '#EXT-X-MAP:URI="$localName"',
       );
     } else if (trimmed.isEmpty || trimmed.startsWith('#')) {
@@ -159,7 +165,7 @@ HlsDownloadPlan planHlsDownload(Uri playlistUrl, String content) {
       final range = pendingByteRange;
       pendingByteRange = null;
       final asset = addAsset(
-        trimmed,
+        playlistUrl.resolve(trimmed),
         'segment_${(segmentIndex++).toString().padLeft(5, '0')}',
         '.ts',
         range,
@@ -180,23 +186,6 @@ HlsDownloadPlan planHlsDownload(Uri playlistUrl, String content) {
     assets: assets.values,
     parts: parts,
   );
-}
-
-final _attribute = RegExp(
-  r'''[:,]\s*([A-Z0-9-]+)=(?:"([^"]*)"|'([^']*)'|([^,]*))''',
-);
-
-({int start, int end, String value})? _m3u8Attribute(String line, String name) {
-  for (final match in _attribute.allMatches(line)) {
-    if (match[1] == name) {
-      return (
-        start: match.start + 1,
-        end: match.end,
-        value: match[2] ?? match[3] ?? match[4]!.trim(),
-      );
-    }
-  }
-  return null;
 }
 
 final _extension = RegExp(r'\.[a-zA-Z0-9]{1,7}$');

@@ -12,11 +12,13 @@ class HlsAdFilterOutcome {
     required this.detail,
     this.removedSegments = 0,
     this.removedSeconds = 0,
+    this.removed,
     this.timelineKey = 'original',
   });
 
   final int removedSegments;
   final double removedSeconds;
+  final Uint8List? removed;
   final String detail;
   final String timelineKey;
   bool get changed => removedSegments > 0;
@@ -34,20 +36,55 @@ abstract final class HlsAdFilter {
   }) async {
     assert(concurrency > 0);
     SourceOperation.check();
-    if (!playlist.canFilter) {
-      return const HlsAdFilterOutcome(detail: '分片时长无效或含加密、初始化段、字节范围，保留原清单');
+    final segments = <({int start, int end, double duration})>[];
+    final groups = <({int first, int end, double seconds})>[];
+    var first = 0;
+    var seconds = 0.0;
+    var totalSeconds = 0.0;
+    var duration = 0.0;
+    for (final match in playlist.lines) {
+      final raw = match.text;
+      final line = raw.trim();
+      if (line.startsWith('#EXTINF:')) {
+        final comma = line.indexOf(',', 8);
+        duration =
+            double.tryParse(line.substring(8, comma < 0 ? null : comma)) ?? 0;
+      } else if (line == '#EXT-X-DISCONTINUITY' && segments.length > first) {
+        groups.add((first: first, end: segments.length, seconds: seconds));
+        first = segments.length;
+        seconds = 0;
+      } else if (line.startsWith('#EXT-X-KEY:') ||
+          line.startsWith('#EXT-X-MAP:') ||
+          line.startsWith('#EXT-X-BYTERANGE:')) {
+        return const HlsAdFilterOutcome(detail: '清单含加密、初始化段或字节范围，保留原清单');
+      } else if (line.isNotEmpty && !line.startsWith('#')) {
+        if (!duration.isFinite || duration <= 0) {
+          return const HlsAdFilterOutcome(detail: '分片时长无效，保留原清单');
+        }
+        segments.add((
+          start: match.start,
+          end: match.start + raw.length,
+          duration: duration,
+        ));
+        seconds += duration;
+        totalSeconds += duration;
+        duration = 0;
+      }
     }
-    final segments = playlist.segments;
-    final groups = playlist.groups;
-    final totalSeconds = playlist.totalSeconds;
-    if (segments.length < 4 || groups.length < 2 || totalSeconds <= 0) {
+    if (segments.length > first) {
+      groups.add((first: first, end: segments.length, seconds: seconds));
+    }
+    if (segments.length < 4 || groups.length < 2) {
       return const HlsAdFilterOutcome(detail: '分片或分组过少，跳过去广告');
     }
 
     final probes = <Uri, Future<HlsVideoFingerprint?>>{};
     Future<HlsVideoFingerprint?> fingerprintAt(int index) {
       SourceOperation.check();
-      final uri = playlist.segmentUri(index);
+      final segment = segments[index];
+      final uri = playlist.uri.resolve(
+        playlist.body.substring(segment.start, segment.end).trim(),
+      );
       return probes.putIfAbsent(uri, () => probe(uri));
     }
 
@@ -77,52 +114,53 @@ abstract final class HlsAdFilter {
     }
 
     final drop = Uint8List(segments.length);
-    // One lazy queue shares the concurrency limit across all suspect groups.
-    Iterable<int> candidates() sync* {
-      for (var g = 0; g < groups.length; g++) {
-        if (heads[g] == null || heads[g] == dominant) continue;
-        final group = groups[g];
-        drop[group.first] = 1;
-        for (var i = group.first + 1; i < group.end; i++) {
-          yield i;
+    const pending = 2;
+    for (var i = 0; i < groups.length; i++) {
+      if (heads[i] == null || heads[i] == dominant) continue;
+      final group = groups[i];
+      drop[group.first] = 1;
+      drop.fillRange(group.first + 1, group.end, pending);
+    }
+    final maxSeconds = totalSeconds * _maxRemovableFraction;
+    var removedSeconds = 0.0;
+    var removedSegments = 0;
+    var runSeconds = 0.0;
+    var checked = 0;
+    String? limit;
+    // Account in playback order even when probes finish out of order.
+    void countConfirmed() {
+      while (checked < drop.length &&
+          drop[checked] != pending &&
+          limit == null) {
+        final i = checked++;
+        if (drop[i] == 0) {
+          runSeconds = 0;
+          continue;
+        }
+        removedSegments++;
+        removedSeconds += segments[i].duration;
+        runSeconds += segments[i].duration;
+        if (runSeconds > _maxRunSeconds) {
+          limit = '连续异编码片段超过 60s 上限，跳过去广告';
+        } else if (removedSeconds > maxSeconds) {
+          limit = '已确认异编码片段超过整条清单的 15% 上限，跳过去广告';
         }
       }
     }
 
-    final pending = candidates().iterator;
+    countConfirmed();
+    var next = drop.indexOf(pending);
     await runConcurrent(concurrency, concurrency, (_) async {
-      while (pending.moveNext()) {
-        final index = pending.current;
-        final fingerprint = await fingerprintAt(index);
-        if (fingerprint != null && fingerprint != dominant) drop[index] = 1;
+      while (next >= 0 && limit == null) {
+        final i = next;
+        next = drop.indexOf(pending, i + 1);
+        final fingerprint = await fingerprintAt(i);
+        drop[i] = fingerprint != null && fingerprint != dominant ? 1 : 0;
+        countConfirmed();
       }
     });
     SourceOperation.check();
-
-    var removedSeconds = 0.0;
-    var removedSegments = 0;
-    var runSeconds = 0.0;
-    for (var i = 0; i < segments.length; i++) {
-      if (drop[i] == 0) {
-        runSeconds = 0;
-        continue;
-      }
-      removedSegments++;
-      removedSeconds += segments[i].duration;
-      runSeconds += segments[i].duration;
-      if (runSeconds > _maxRunSeconds) {
-        return HlsAdFilterOutcome(
-          detail:
-              '存在 ${runSeconds.toStringAsFixed(1)}s 的连续异编码片段，超过 60s 上限，跳过去广告',
-        );
-      }
-    }
-    if (removedSeconds > totalSeconds * _maxRemovableFraction) {
-      return HlsAdFilterOutcome(
-        detail:
-            '待删 ${removedSeconds.toStringAsFixed(1)}s 超过整条清单 ${totalSeconds.toStringAsFixed(1)}s 的 15% 上限，跳过去广告',
-      );
-    }
+    if (limit != null) return HlsAdFilterOutcome(detail: limit!);
 
     // Preserve existing timeline IDs without building a nested JSON list.
     var timelineKey = '';
@@ -139,8 +177,8 @@ abstract final class HlsAdFilter {
     encoded
       ..add(']')
       ..close();
-    playlist.removed = drop;
     return HlsAdFilterOutcome(
+      removed: drop,
       timelineKey: timelineKey,
       removedSegments: removedSegments,
       removedSeconds: removedSeconds,

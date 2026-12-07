@@ -6,13 +6,17 @@ enum RequestPriority { search, play }
 /// 取消令牌。切页 / 换关键词时取消整棵请求树，避免慢源继续占用配额。
 class RequestCancelToken {
   Set<void Function()>? _listeners;
+  Completer<void>? _signal;
   bool _cancelled = false;
 
   bool get isCancelled => _cancelled;
+  Future<void> get whenCancelled =>
+      _cancelled ? Future.value() : (_signal ??= Completer<void>()).future;
 
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;
+    _signal?.complete();
     final listeners = _listeners;
     _listeners = null;
     if (listeners == null) return;

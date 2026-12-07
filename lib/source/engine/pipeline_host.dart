@@ -1,5 +1,12 @@
 import 'package:baka/source/runtime/request_scheduler.dart';
 
+/// The source requires the viewer to verify this search in its own webpage.
+class SourceSearchVerificationRequired implements Exception {
+  const SourceSearchVerificationRequired(this.page);
+
+  final Uri page;
+}
+
 /// The pipeline's I/O boundary. Calls inherit the current source operation.
 abstract class PipelineHost {
   /// 是否允许 WebView 渲染/嗅探。
@@ -28,5 +35,9 @@ abstract class PipelineHost {
   });
 
   /// WebView 嗅探视频直链；未启用返回空串。
-  Future<String> sniffWithWebview(String url);
+  Future<String> sniffWithWebview(
+    String url, {
+    required Duration timeout,
+    String? stopWhenVisible,
+  });
 }

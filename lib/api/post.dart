@@ -43,12 +43,15 @@ Future<Map<String, dynamic>> getPostDetail(
   return detail;
 }
 
-Future<List<Map<String, dynamic>>> getSearch(String? key) async =>
-    (await apiTransport.getData<List<dynamic>>(
-      Uri.parse(
-        '$host/search/posts',
-      ).replace(queryParameters: {'key': ?key}).toString(),
-    )).cast<Map<String, dynamic>>();
+Future<List<Map<String, dynamic>>> getSearch(
+  String? key, {
+  Future<void>? abortTrigger,
+}) async => (await apiTransport.getData<List<dynamic>>(
+  Uri.parse(
+    '$host/search/posts',
+  ).replace(queryParameters: {'key': ?key}).toString(),
+  abortTrigger: abortTrigger,
+)).cast<Map<String, dynamic>>();
 
 Future<List<Map>> getComments(
   int? pid,

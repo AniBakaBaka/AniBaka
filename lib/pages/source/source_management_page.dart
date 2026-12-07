@@ -2,11 +2,11 @@ import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/pages/source/ai_rule_authoring_page.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/widgets/source/source_widgets.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -178,19 +178,11 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     });
 
     var failed = 0;
-    var next = 0;
-    Future<void> installNext() async {
-      while (mounted && next < rules.length) {
-        final result = await _installRule(rules[next++], batch: true);
-        if (result == RuleInstallResult.failed) failed++;
-      }
-    }
-
-    // Keep slow downloads from holding up the entire batch without flooding
-    // the subscription server. The repository serializes catalog writes.
-    await Future.wait([
-      for (var i = 0; i < 4 && i < rules.length; i++) installNext(),
-    ]);
+    await runConcurrent(rules.length, 4, (index) async {
+      if (!mounted) return;
+      final result = await _installRule(rules[index], batch: true);
+      if (result == RuleInstallResult.failed) failed++;
+    });
     if (!mounted) return;
 
     final success = rules.length - failed;
@@ -228,8 +220,8 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
       backgroundColor: Colors.transparent,
       builder: (_) => SourceSubscriptionSheet(repo: _repo),
     );
-    if (mounted && !listEquals(before, _repo.subscriptions)) {
-      await _loadHub(forceRefresh: true);
+    if (mounted && !identical(before, _repo.subscriptions)) {
+      await _loadHub();
     }
   }
 
@@ -446,7 +438,9 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
         ? '${updates.length} 个源有更新'
         : _loadingHub
         ? '正在检查源更新…'
-        : _hubError != null || !_repo.hasIndices || _repo.usingCachedIndices
+        : _hubError != null ||
+              !_repo.hasIndices ||
+              _repo.hasOfflineSubscriptions
         ? '暂时无法确认最新版本'
         : '已安装的源均为最新版本';
     return Padding(
@@ -503,10 +497,10 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                   ),
                 ),
               ],
-              if (_repo.usingCachedIndices) ...[
+              if (_repo.hasOfflineSubscriptions) ...[
                 const SizedBox(height: 8),
                 const Text(
-                  '部分规则库连接失败，当前显示上次检查结果。可下拉重试。',
+                  '规则库连接失败，已有缓存的源会继续显示。可下拉重试。',
                   style: TextStyle(fontSize: 12),
                 ),
               ],
@@ -630,7 +624,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
           : version > 0
           ? '当前 v$version'
           : null,
-      installed: true,
       enabled: enabled,
       hasUpdate: hasUpdate,
       busy: busy,
@@ -727,8 +720,6 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                   ? '未知'
                   : (Uri.tryParse(baseUrl)?.host ?? baseUrl),
               badge: 'v${item.version}',
-              installed: false,
-              enabled: false,
               busy: busy,
               buttonLabel: item.hasResolvableConfig ? '获取' : '不可用',
               onTap: canInstall ? () => _installRule(rule) : null,

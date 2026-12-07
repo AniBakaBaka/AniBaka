@@ -1,84 +1,81 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-/// Source offsets keep filtering and proxy rendering on the same playlist.
+final _attribute = RegExp(
+  r'''[:,]\s*([A-Z0-9-]+)=(?:"([^"]*)"|'([^']*)'|([^,]*))''',
+);
+
+/// Offsets delimit the value so callers can replace it without reserializing the tag.
+({int start, int end, String value})? hlsAttribute(String tag, String name) {
+  for (final match in _attribute.allMatches(tag)) {
+    if (match[1] == name) {
+      final quoted = match[2] ?? match[3];
+      final raw = quoted ?? match[4]!;
+      final end = quoted == null ? match.end : match.end - 1;
+      return (start: end - raw.length, end: end, value: quoted ?? raw.trim());
+    }
+  }
+  return null;
+}
+
 class HlsPlaylist {
   HlsPlaylist.parse(this.body, this.uri) {
-    if (!body.startsWith('#EXTM3U')) {
+    if (!_header.hasMatch(body)) {
       throw const FormatException('invalid HLS manifest');
     }
-    isMaster = masterTag.hasMatch(body);
-    if (isMaster) {
-      if (!_renditionTag.hasMatch(body)) variant = highestVariant(body, uri);
-      return;
-    }
-    int? blockStart;
-    var duration = 0.0;
-    var discontinuity = false;
-    var groupFirst = 0;
-    var groupSeconds = 0.0;
+  }
 
+  final String body;
+  final Uri uri;
+
+  /// A fetched play response must contain a complete media playlist.
+  static HlsPlaylist? tryParseVod(String body, String base) {
+    try {
+      final playlist = HlsPlaylist.parse(body.trim(), Uri.parse(base));
+      if (!playlist.isVod || playlist.isMaster) return null;
+      for (final row in playlist.lines) {
+        final line = row.text.trim();
+        if (line.isNotEmpty && !line.startsWith('#')) return playlist;
+      }
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
+
+  late final isMaster = masterTag.hasMatch(body);
+  late final isVod = _endTag.hasMatch(body);
+  late final variant = isMaster && !_renditionTag.hasMatch(body)
+      ? highestVariant(body, uri)
+      : null;
+
+  static final _header = RegExp(r'^#EXTM3U(?:\r?\n|$)');
+  static final masterTag = RegExp(
+    r'^[ \t]*#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|MEDIA):',
+    multiLine: true,
+  );
+  static final _renditionTag = RegExp(r'^[ \t]*#EXT-X-MEDIA:', multiLine: true);
+  static final _endTag = RegExp(
+    r'^[ \t]*#EXT-X-ENDLIST[ \t]*\r?$',
+    multiLine: true,
+  );
+  static final _resourceTag = RegExp(
+    r'^#EXT-X-(?:KEY|MAP|PART|PRELOAD-HINT|RENDITION-REPORT|MEDIA|I-FRAME-STREAM-INF|SESSION-KEY|SESSION-DATA):',
+  );
+  static final _segmentTag = RegExp(
+    r'^#(?:EXTINF:|EXT-X-(?:PROGRAM-DATE-TIME:|BITRATE:|CUE|GAP$))',
+  );
+
+  Iterable<({int start, int end, String text})> get lines sync* {
     for (var start = 0; start < body.length;) {
-      final newline = body.indexOf('\n', start);
-      final end = newline < 0 ? body.length : newline + 1;
-      final contentEnd = newline < 0 ? body.length : newline;
-      final lineEnd =
-          contentEnd > start && body.codeUnitAt(contentEnd - 1) == 13
-          ? contentEnd - 1
-          : contentEnd;
-      final line = body.substring(start, lineEnd).trim();
-      if (line == '#EXT-X-ENDLIST') {
-        isVod = true;
-      } else if (line.startsWith('#EXTINF:')) {
-        blockStart ??= start;
-        final comma = line.indexOf(',', 8);
-        duration =
-            double.tryParse(line.substring(8, comma < 0 ? null : comma)) ?? 0;
-      } else if (line == '#EXT-X-DISCONTINUITY') {
-        blockStart ??= start;
-        discontinuity = true;
-      } else if (line.startsWith('#EXT-X-KEY:') ||
-          line.startsWith('#EXT-X-MAP:') ||
-          line.startsWith('#EXT-X-BYTERANGE:')) {
-        canFilter = false;
-      } else if (line.startsWith('#EXT-X-PROGRAM-DATE-TIME:') ||
-          line.startsWith('#EXT-X-DATERANGE:') ||
-          line.startsWith('#EXT-X-CUE') ||
-          line.startsWith('#EXT-X-BITRATE:')) {
-        blockStart ??= start;
-      } else if (line.isNotEmpty && !line.startsWith('#')) {
-        if (!duration.isFinite || duration <= 0) canFilter = false;
-        if (discontinuity && segments.length > groupFirst) {
-          groups.add((
-            first: groupFirst,
-            end: segments.length,
-            seconds: groupSeconds,
-          ));
-          groupFirst = segments.length;
-          groupSeconds = 0;
-        }
-        segments.add((
-          start: blockStart ?? start,
-          end: end,
-          uriStart: start,
-          uriEnd: lineEnd,
-          duration: duration,
-          discontinuity: discontinuity,
-        ));
-        groupSeconds += duration;
-        totalSeconds += duration;
-        blockStart = null;
-        duration = 0;
-        discontinuity = false;
+      final lf = body.indexOf('\n', start);
+      final end = lf < 0 ? body.length : lf + 1;
+      var stop = lf < 0 ? end : lf;
+      if (stop > start && body.codeUnitAt(stop - 1) == 13) stop--;
+      if (stop > start) {
+        yield (start: start, end: end, text: body.substring(start, stop));
       }
       start = end;
-    }
-    if (groupFirst < segments.length) {
-      groups.add((
-        first: groupFirst,
-        end: segments.length,
-        seconds: groupSeconds,
-      ));
     }
   }
 
@@ -86,112 +83,107 @@ class HlsPlaylist {
     String body,
     Uri uri,
   ) {
-    String? attributes, selected, resolution;
-    var bandwidth = -1;
+    String? tag;
+    ({Uri uri, int bandwidth, String? resolution})? best;
     for (final raw in LineSplitter.split(body)) {
       final line = raw.trim();
       if (line.startsWith('#EXT-X-STREAM-INF:')) {
-        attributes = line.substring(18);
-      } else if (attributes != null &&
-          line.isNotEmpty &&
-          !line.startsWith('#')) {
-        final rawBandwidth = _bandwidth.firstMatch(attributes)?.group(1);
-        final value = rawBandwidth == null ? null : int.tryParse(rawBandwidth);
-        if (value != null && value > bandwidth) {
-          selected = line;
-          bandwidth = value;
-          resolution = _resolution.firstMatch(attributes)?.group(1);
+        tag = line;
+      } else if (tag != null && line.isNotEmpty && !line.startsWith('#')) {
+        final bandwidth = int.tryParse(
+          hlsAttribute(tag, 'BANDWIDTH')?.value ?? '',
+          radix: 10,
+        );
+        if (bandwidth != null && bandwidth > (best?.bandwidth ?? -1)) {
+          best = (
+            uri: uri.resolve(line),
+            bandwidth: bandwidth,
+            resolution: hlsAttribute(tag, 'RESOLUTION')?.value,
+          );
         }
-        attributes = null;
+        tag = null;
       }
     }
-    return selected == null
-        ? null
-        : (
-            uri: uri.resolve(selected),
-            bandwidth: bandwidth,
-            resolution: resolution,
-          );
+    return best;
   }
 
-  static final masterTag = RegExp(
-    r'^[ \t]*#EXT-X-STREAM-INF:',
-    multiLine: true,
-  );
-  static final _renditionTag = RegExp(r'^[ \t]*#EXT-X-MEDIA:', multiLine: true);
-  static final _bandwidth = RegExp(r'(?:^|,)BANDWIDTH=(\d+)(?=,|$)');
-  static final _resolution = RegExp(
-    r'(?:^|,)RESOLUTION=([0-9]+x[0-9]+)(?=,|$)',
-  );
-  static final _uriAttribute = RegExp(r'URI="([^"]+)"');
-
-  final String body;
-  final Uri uri;
-  final segments =
-      <
-        ({
-          int start,
-          int end,
-          int uriStart,
-          int uriEnd,
-          double duration,
-          bool discontinuity,
-        })
-      >[];
-  final groups = <({int first, int end, double seconds})>[];
-  ({Uri uri, int bandwidth, String? resolution})? variant;
-  bool isMaster = false;
-  bool isVod = false;
-  bool canFilter = true;
-  double totalSeconds = 0;
-  Uint8List? removed;
-
-  Uri segmentUri(int index) {
-    final segment = segments[index];
-    return uri.resolve(body.substring(segment.uriStart, segment.uriEnd).trim());
-  }
-
-  /// Renders once, optionally rewriting resource URIs for the playback proxy.
-  String render({String Function(Uri uri, bool isSegment)? rewrite}) {
+  /// Splices only edited spans; tags, comments and line endings keep their order.
+  String render({
+    Uint8List? removed,
+    String Function(Uri, bool wholeSegment)? rewrite,
+    bool requireHttpResources = false,
+  }) {
     if (removed == null && rewrite == null) return body;
     final output = StringBuffer();
-    void writeTags(int start, int end) {
-      if (start == end) return;
-      final text = body.substring(start, end);
-      output.write(
-        rewrite == null
-            ? text
-            : text.replaceAllMapped(
-                _uriAttribute,
-                (match) =>
-                    'URI="${rewrite(uri.resolve(match.group(1)!), false)}"',
-              ),
-      );
+    var cursor = 0;
+    void replace(int start, int end, String text) {
+      output.write(body.substring(cursor, start));
+      output.write(text);
+      cursor = end;
     }
 
-    var cursor = 0;
-    var boundary = false;
-    for (var i = 0; i < segments.length; i++) {
-      final segment = segments[i];
-      if (removed?[i] == 1) {
-        writeTags(cursor, segment.start);
-        cursor = segment.end;
-        boundary |= segment.discontinuity;
-        continue;
+    var index = 0;
+    var ranged = false;
+    String? boundary;
+    var firstTag = -1;
+    for (final row in lines) {
+      final raw = row.text;
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      final drop =
+          removed != null && index < removed.length && removed[index] != 0;
+      var start = row.start, end = start + raw.length;
+      var resource = line;
+      var wholeSegment = false;
+      if (line.startsWith('#')) {
+        if (line.startsWith('#EXT-X-BYTERANGE:')) ranged = true;
+        if (removed != null) {
+          final discontinuity = line == '#EXT-X-DISCONTINUITY';
+          if (discontinuity || _segmentTag.hasMatch(line)) {
+            if (discontinuity) {
+              boundary = drop ? body.substring(start, row.end) : null;
+            }
+            if (drop) {
+              replace(start, row.end, '');
+            } else if (firstTag < 0) {
+              firstTag = start;
+            }
+            continue;
+          }
+        }
+        if (rewrite == null || !_resourceTag.hasMatch(line)) continue;
+        final attr = hlsAttribute(raw, 'URI');
+        if (attr == null) continue;
+        resource = attr.value;
+        end = start + attr.end;
+        start += attr.start;
+      } else {
+        wholeSegment = !ranged && !isMaster;
+        ranged = false;
+        index++;
+        if (drop) {
+          replace(start, row.end, '');
+          continue;
+        }
+        if (boundary != null) {
+          final at = firstTag >= cursor ? firstTag : start;
+          replace(at, at, boundary);
+          boundary = null;
+        }
+        firstTag = -1;
       }
-      if (boundary && !segment.discontinuity) {
-        writeTags(cursor, segment.start);
-        cursor = segment.start;
-        output.write('#EXT-X-DISCONTINUITY\n');
-      }
-      boundary = false;
       if (rewrite != null) {
-        writeTags(cursor, segment.uriStart);
-        output.write(rewrite(segmentUri(i), true));
-        cursor = segment.uriEnd;
+        final target = uri.resolve(resource);
+        if ((target.isScheme('http') || target.isScheme('https')) &&
+            target.host.isNotEmpty) {
+          replace(start, end, rewrite(target, wholeSegment));
+        } else if (requireHttpResources) {
+          throw const FormatException('Unsupported HLS resource URI');
+        }
       }
     }
-    writeTags(cursor, body.length);
+    if (cursor == 0) return body;
+    output.write(body.substring(cursor));
     return output.toString();
   }
 }

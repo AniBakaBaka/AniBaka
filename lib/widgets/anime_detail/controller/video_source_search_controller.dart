@@ -740,7 +740,9 @@ class VideoSourceSearchController extends ChangeNotifier {
       // The player resolves internal tokens itself.
       final token = episode.lineAt(preferred)!;
       probe.routeKey = _routeKey(source, token);
-      if (MediaReadiness.isAcceptablePlaybackUrl(token)) {
+      final kind = MediaReadiness.classify(token);
+      if (kind == MediaTokenKind.directMedia ||
+          kind == MediaTokenKind.torrent) {
         data.storePrefetched(
           episodeIndex: ep,
           lineIndex: preferred,
@@ -764,7 +766,7 @@ class VideoSourceSearchController extends ChangeNotifier {
           final media = await lineOperation.run(
             () => resolveLineMedia(sourceKey: source, lineToken: token),
           );
-          if (MediaReadiness.isAcceptablePlaybackUrl(media.url)) {
+          if (media.url.isNotEmpty) {
             return (index: index, media: media);
           }
         } catch (_) {

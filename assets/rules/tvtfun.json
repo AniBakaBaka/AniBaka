@@ -4,8 +4,7 @@
   "name": "TvTFun",
   "baseUrl": "https://www.tvtfun.net",
   "iconUrl": "https://www.tvtfun.net/favicon-32x32.png",
-  "description": "TvTFun 动漫视频源。",
-  "directConnection": true,
+  "description": "通过 TvTFun API 搜索和选集。播放优先使用站方返回的媒体地址，部分分集需要站方播放验证。",
   "headers": {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
     "Referer": "https://www.tvtfun.net/"
@@ -41,34 +40,125 @@
       "episodesKey": "episodes",
       "sourceNameKey": "name",
       "episodeNameKey": "title",
-      "episodeIdTemplate": "{id:raw}"
+      "episodeIdTemplate": "{watchPath:raw}#{id:raw}"
     }
   ],
   "play": [
     {
-      "op": "fetch",
-      "url": "/api/client/anime/episodes/{episodeId:raw}/playback"
+      "op": "regex",
+      "pattern": "^(?:(?:/watch/[A-Za-z0-9_-]+/[0-9]+)?#)?([A-Za-z0-9_-]+)$"
     },
     {
-      "op": "json",
-      "path": "data.items[0].id"
+      "op": "setVar",
+      "name": "episodeKey",
+      "value": "{url:raw}"
     },
     {
-      "op": "fetch",
-      "url": "/api/site-auth/playback-resolve",
-      "method": "POST",
-      "contentType": "application/json",
-      "headers": {
-        "Origin": "https://www.tvtfun.net"
-      },
-      "body": {
-        "episodeId": "{episodeId:raw}",
-        "sourceId": "{url:raw}"
-      }
+      "op": "replace",
+      "regex": true,
+      "pattern": "^.+$",
+      "replacement": "/api/client/anime/episodes/{episodeKey:raw}/playback"
     },
     {
-      "op": "json",
-      "path": "data.playback.url"
+      "op": "fetch"
+    },
+    {
+      "op": "first",
+      "branches": [
+        [
+          {
+            "op": "json",
+            "path": "data.items[0].playback.url"
+          },
+          {
+            "op": "videoUrl"
+          }
+        ],
+        [
+          {
+            "op": "json",
+            "path": "data.items[1].playback.url"
+          },
+          {
+            "op": "videoUrl"
+          }
+        ],
+        [
+          {
+            "op": "json",
+            "path": "data.items[0].id"
+          },
+          {
+            "op": "regex",
+            "pattern": "^([A-Za-z0-9_-]+)$"
+          },
+          {
+            "op": "setVar",
+            "name": "sourceId",
+            "value": "{url:raw}"
+          },
+          {
+            "op": "replace",
+            "regex": true,
+            "pattern": "^.+$",
+            "replacement": "/api/site-auth/playback-resolve"
+          },
+          {
+            "op": "fetch",
+            "method": "POST",
+            "contentType": "application/json",
+            "headers": {
+              "Origin": "https://www.tvtfun.net"
+            },
+            "body": {
+              "episodeId": "{episodeKey:raw}",
+              "sourceId": "{sourceId:raw}"
+            }
+          },
+          {
+            "op": "json",
+            "path": "data.playback.url"
+          },
+          {
+            "op": "videoUrl"
+          }
+        ],
+        [
+          {
+            "op": "first",
+            "branches": [
+              [
+                {
+                  "op": "json",
+                  "path": "data.episode.watchPath"
+                },
+                {
+                  "op": "regex",
+                  "pattern": "^(/watch/[A-Za-z0-9_-]+/[0-9]+)$"
+                }
+              ],
+              [
+                {
+                  "op": "template",
+                  "value": "{episodeId:raw}"
+                },
+                {
+                  "op": "regex",
+                  "pattern": "^(/watch/[A-Za-z0-9_-]+/[0-9]+)#[A-Za-z0-9_-]+$"
+                }
+              ]
+            ]
+          },
+          {
+            "op": "sniff",
+            "goal": "video",
+            "timeoutMs": 25000,
+            "stopWhenVisible": "button[aria-label=\"点击完成播放验证\"]:not(:disabled)"
+          }
+        ]
+      ]
     }
-  ]
+  ],
+  "useWebview": true,
+  "stayOnSource": true
 }

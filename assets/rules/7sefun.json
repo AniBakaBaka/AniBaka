@@ -41,7 +41,18 @@
   ],
   "play": [
     {
-      "op": "follow"
+      "op": "regex",
+      "pattern": "/vodplay/(\\d+)-",
+      "group": 1
+    },
+    {
+      "op": "setVar",
+      "name": "vodId",
+      "value": "{url:raw}"
+    },
+    {
+      "op": "fetch",
+      "url": "{episodeId:raw}"
     },
     {
       "op": "setVar",
@@ -60,63 +71,40 @@
     },
     {
       "op": "template",
-      "value": "{episodeId:raw}"
+      "value": "{page:raw}"
     },
     {
-      "op": "regex",
-      "pattern": "/vodplay/(\\d+)-",
-      "group": 1
+      "op": "playerAaaa"
     },
     {
       "op": "setVar",
-      "name": "vodId",
+      "name": "playUrl",
       "value": "{url:raw}"
-    },
-    {
-      "op": "template",
-      "value": "{page:raw}"
     },
     {
       "op": "first",
       "branches": [
         [
           {
-            "op": "playerAaaa",
-            "var": "player_aaaa",
-            "key": "url"
+            "op": "template",
+            "value": "{from:raw} {playUrl:raw}"
           },
           {
-            "op": "setVar",
-            "name": "playUrl",
-            "value": "{url:raw}"
+            "op": "regex",
+            "pattern": "^(?!ndx )[^ ]+ (https?://\\S+\\.(?:m3u8|mp4|flv|mkv)(?:[?#]\\S*)?)$",
+            "group": 1,
+            "ignoreCase": true
+          }
+        ],
+        [
+          {
+            "op": "fetch",
+            "url": "/addons/dp/player/art.php?key=0&from={from}&id={vodId}&uid=0&url={playUrl:raw}&jump="
           },
           {
-            "op": "first",
-            "branches": [
-              [
-                {
-                  "op": "template",
-                  "value": "{playUrl:raw}"
-                },
-                {
-                  "op": "regex",
-                  "pattern": "^(https?://\\S+\\.(?:m3u8|mp4|flv|mkv)(?:[?#]\\S*)?)$",
-                  "group": 1,
-                  "ignoreCase": true
-                }
-              ],
-              [
-                {
-                  "op": "fetch",
-                  "url": "/addons/dp/player/art.php?key=0&uid=0&from={from:raw}&id={vodId:raw}&jump=&url={playUrl:raw}"
-                },
-                {
-                  "op": "regex",
-                  "pattern": "\"url\"\\s*:\\s*\"(https?:[^\"]+)\"",
-                  "group": 1
-                }
-              ]
-            ]
+            "op": "regex",
+            "pattern": "\"url\"\\s*:\\s*\"(https?:[^\"]+)\"",
+            "group": 1
           }
         ],
         [
@@ -125,8 +113,7 @@
             "goal": "video",
             "url": "{episodeId:raw}",
             "followEmbeddedPlayer": true,
-            "timeoutMs": 45000,
-            "settleMs": 1500
+            "timeoutMs": 45000
           }
         ]
       ]

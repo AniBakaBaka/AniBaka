@@ -23,22 +23,10 @@ class MediaReadiness {
     final value = token?.trim() ?? '';
     if (value.isEmpty) return MediaTokenKind.empty;
     if (isTorrentLink(value)) return MediaTokenKind.torrent;
-    if (VideoUrlExtractor.isPlayable(value) ||
-        VideoUrlExtractor.isVideoUrl(value)) {
+    if (VideoUrlExtractor.classify(value)
+        case VideoUrlKind.video || VideoUrlKind.playlist) {
       return MediaTokenKind.directMedia;
     }
     return MediaTokenKind.needsResolve;
-  }
-
-  /// 已解析出的播放地址是否可接受为“可播”。
-  static bool isAcceptablePlaybackUrl(String? url) {
-    final value = url?.trim() ?? '';
-    if (value.isEmpty) return false;
-    if (isTorrentLink(value)) return true;
-    if (VideoUrlExtractor.isPlayable(value) ||
-        VideoUrlExtractor.isVideoUrl(value)) {
-      return true;
-    }
-    return VideoUrlExtractor.looksLikeBareStream(value);
   }
 }

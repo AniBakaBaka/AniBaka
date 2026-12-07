@@ -249,7 +249,10 @@ void main() {
         );
         expect(outcome.changed, isFalse);
         expect(calls, hasLength(3));
-        expect(identical(playlist.render(), playlist.body), isTrue);
+        expect(
+          identical(playlist.render(removed: outcome.removed), playlist.body),
+          isTrue,
+        );
       },
     );
 
@@ -284,7 +287,7 @@ void main() {
         await failed;
         await tester.pump();
         expect(calls, 4);
-        expect(playlist.removed, isNull);
+        expect(playlist.render(), same(playlist.body));
       },
     );
 
@@ -303,7 +306,9 @@ void main() {
       final playlist = HlsPlaylist.parse(manifest, _manifestUri);
 
       final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
+      final rendered = playlist.render(removed: outcome.removed);
 
+      expect(playlist.render(), same(manifest));
       expect(outcome.changed, isTrue);
       expect(outcome.removedSegments, 3);
       expect(outcome.removedSeconds, closeTo(12, 1e-9));
@@ -314,15 +319,15 @@ void main() {
         ])))}',
       );
       expect(outcome.detail, contains('1920x816/L40/P100'));
-      expect(playlist.render(), isNot(contains('ad_')));
-      expect(_segmentsOf(playlist.render()), 25);
+      expect(rendered, isNot(contains('ad_')));
+      expect(_segmentsOf(rendered), 25);
       // 广告组的 discontinuity 标记随整组一起删除，不留空标记。
-      expect(_discontinuitiesOf(playlist.render()), 5);
-      expect(playlist.render(), startsWith('#EXTM3U'));
-      expect(playlist.render(), contains('#EXT-X-ENDLIST'));
+      expect(_discontinuitiesOf(rendered), 5);
+      expect(rendered, startsWith('#EXTM3U'));
+      expect(rendered, contains('#EXT-X-ENDLIST'));
 
       // 剩余的 EXTINF 与 URI 仍一一对应。
-      final lines = playlist.render().split('\n');
+      final lines = rendered.split('\n');
       for (var i = 0; i < lines.length; i++) {
         if (!lines[i].startsWith('#EXTINF:')) continue;
         expect(lines[i + 1].endsWith('.ts'), isTrue);
@@ -341,25 +346,36 @@ void main() {
       final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
 
       expect(outcome.changed, isFalse);
-      expect(identical(playlist.render(), manifest), isTrue);
+      expect(
+        identical(playlist.render(removed: outcome.removed), manifest),
+        isTrue,
+      );
       expect(outcome.detail, contains('未发现异编码片段'));
     });
 
     test('连续异编码片段超过 60s 上限时放弃过滤', () async {
-      // 20 片 x 4s = 80s 的连续异编码片段，更像多段不同编码的正片而不是广告。
       final manifest = _build([
-        ...List.generate(6, (_) => _contentBlock()),
-        _adBlock(20),
-        ...List.generate(6, (_) => _contentBlock()),
+        _contentBlock(100),
+        _adBlock(80),
+        _contentBlock(100),
       ]);
 
       final playlist = HlsPlaylist.parse(manifest, _manifestUri);
 
-      final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
+      final probes = <Uri>[];
+      final outcome = await HlsAdFilter.apply(
+        playlist,
+        probe: (uri) async {
+          probes.add(uri);
+          return uri.pathSegments.last.startsWith('ad') ? _ad : _content;
+        },
+      );
 
       expect(outcome.changed, isFalse);
-      expect(playlist.render(), manifest);
+      expect(playlist.render(removed: outcome.removed), manifest);
       expect(outcome.detail, contains('超过 60s 上限'));
+      // Three heads, fifteen confirmations and up to three already in flight.
+      expect(probes.length, inInclusiveRange(18, 21));
     });
 
     test('异编码片段占多数时不会反过来把正片当广告删掉', () async {
@@ -375,8 +391,11 @@ void main() {
       final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
 
       expect(outcome.changed, isFalse);
-      expect(playlist.render(), manifest);
-      expect(playlist.render(), contains('content_20.ts'));
+      expect(playlist.render(removed: outcome.removed), manifest);
+      expect(
+        playlist.render(removed: outcome.removed),
+        contains('content_20.ts'),
+      );
       expect(outcome.detail, contains('15% 上限'));
     });
 
@@ -389,21 +408,26 @@ void main() {
         _contentBlock(),
       ]);
 
-      final playlist = HlsPlaylist.parse(manifest, _manifestUri);
-
+      final playlist = HlsPlaylist.parse(
+        manifest
+            .replaceFirst('ad_10.ts', '#EXT-X-INDEPENDENT-SEGMENTS\nad_10.ts')
+            .replaceAll('\n', '\r\n'),
+        _manifestUri,
+      );
       final outcome = await HlsAdFilter.apply(
         playlist,
         probe: _probe(nullFor: {'ad_11.ts'}),
       );
+      final rendered = playlist.render(removed: outcome.removed);
 
       expect(outcome.changed, isTrue);
       expect(outcome.removedSegments, 2);
-      expect(playlist.render(), contains('ad_11.ts'));
-      expect(playlist.render(), isNot(contains('ad_10.ts')));
-      expect(playlist.render(), isNot(contains('ad_12.ts')));
+      expect(rendered, contains('#EXT-X-INDEPENDENT-SEGMENTS\r\n'));
+      expect(rendered, isNot(contains('ad_10.ts')));
+      expect(rendered, isNot(contains('ad_12.ts')));
       expect(
-        playlist.render(),
-        contains('#EXT-X-DISCONTINUITY\n#EXTINF:4.000,\nad_11.ts'),
+        rendered,
+        contains('#EXT-X-DISCONTINUITY\r\n#EXTINF:4.000,\r\nad_11.ts'),
       );
     });
 
@@ -444,7 +468,11 @@ void main() {
           probe: (_) => fail('unexpected probe for $tag'),
         );
         expect(outcome.changed, isFalse, reason: tag);
-        expect(playlist.render(), same(body), reason: tag);
+        expect(
+          playlist.render(removed: outcome.removed),
+          same(body),
+          reason: tag,
+        );
       }
     });
   });
@@ -459,16 +487,28 @@ void main() {
     final playlist = HlsPlaylist.parse(manifest, _manifestUri);
     final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
     expect(outcome.changed, isTrue);
-    expect(playlist.render(), contains('#EXT-X-DISCONTINUITY-SEQUENCE:8'));
+    expect(
+      playlist.render(removed: outcome.removed),
+      contains('#EXT-X-DISCONTINUITY-SEQUENCE:8'),
+    );
   });
 
   group('master playlists', () {
+    test('commas in quoted names do not introduce bandwidth attributes', () {
+      const manifest =
+          '#EXTM3U\n'
+          '#EXT-X-STREAM-INF:VIDEO="main,BANDWIDTH=9000,hd",BANDWIDTH=10\nlow\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=20\nhigh\n';
+      expect(
+        HlsPlaylist.parse(manifest, _baseUri).variant!.uri,
+        _baseUri.resolve('high'),
+      );
+    });
     test('选定变体取最高 BANDWIDTH', () {
       final playlist = HlsPlaylist.parse(_multiVariant, _baseUri);
       final selected = playlist.variant;
 
       expect(playlist.isMaster, isTrue);
-      expect(playlist.segments, isEmpty);
       expect(selected, isNotNull);
       expect(
         selected!.uri.toString(),
@@ -525,7 +565,7 @@ void main() {
       final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
       expect(outcome.removedSegments, 3);
       expect(
-        playlist.render(),
+        playlist.render(removed: outcome.removed),
         body.replaceFirst(
           '#EXT-X-DISCONTINUITY\r\n#EXTINF:4.000,\r\nad_20.ts\r\n'
               '#EXTINF:4.000,\r\nad_21.ts\r\n#EXTINF:4.000,\r\nad_22.ts\r\n',
@@ -554,6 +594,24 @@ void main() {
       expect(rendered, contains('http://localhost/3\r\n#EXT-X-ENDLIST'));
     },
   );
+
+  test('rewrites resource fields and preserves inline keys and free text', () {
+    const metadata =
+        '# comment URI="comment"\r\n'
+        '#EXT-X-DATERANGE:ID="event",X-URI="metadata"\r\n'
+        '#EXT-X-KEY:METHOD=AES-128,URI="data:text/plain;base64,YQ=="\r\n'
+        '#EXTINF:4,title URI="title"\r\n';
+    final playlist = HlsPlaylist.parse('#EXTM3U\r\n${metadata}a.ts', _baseUri);
+    final requested = <Uri>[];
+    final text = playlist.render(
+      rewrite: (uri, _) {
+        requested.add(uri);
+        return 'local';
+      },
+    );
+    expect(requested, [_baseUri.resolve('a.ts')]);
+    expect(text, '#EXTM3U\r\n${metadata}local');
+  });
 
   group('TS fingerprints', () {
     test('从分块的实际 TS 样本解出裁剪后的尺寸、level 和 profile', () {

@@ -1,14 +1,15 @@
-import 'package:baka/core/app_logger.dart';
-import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:encrypt/encrypt.dart' as enc;
+import 'package:html/dom.dart' show Element;
 
+import 'package:baka/core/app_logger.dart';
 import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/rule_language_spec.dart';
 import 'package:baka/source/engine/torrent_records.dart';
+import 'package:baka/source/hls/hls_playlist.dart';
 import 'package:baka/source/html_parser.dart';
 import 'package:baka/source/models/series.dart';
 import 'package:baka/source/models/source.dart';
@@ -18,8 +19,27 @@ import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/video_url_extractor.dart';
 import 'package:baka/utils/title_matcher.dart';
 
+typedef _Lookup = String? Function(String);
+typedef _Media = ({
+  Map<String, String> headers,
+  List<String> cookieNames,
+  List<String> cookiePrefixes,
+});
+typedef _FirstFrame = ({
+  List<PipelineStep> resume,
+  int nextStep,
+  int stepCount,
+  Iterator<List<PipelineStep>> alternatives,
+  int mark,
+  bool? matched,
+  Object? value,
+  String? page,
+  _Media media,
+});
+
 typedef PipelinePlayResult = ({
   String url,
+  HlsPlaylist? playlist,
   Map<String, String> mediaHeaders,
   List<String> cookieNames,
   List<String> cookiePrefixes,
@@ -30,20 +50,42 @@ final class _TokenNode {
   String? value;
 }
 
-/// 分支共享输入的解析缓存和按插入顺序收集的结果。
+/// 每次搜索、详情或播放各自持有一份数据和解析缓存。
 class _PipelineRun {
-  _PipelineRun(this.host, this.priority);
+  _PipelineRun(this.host, String base, String inputName, String input)
+    : priority = inputName == 'episodeId'
+          ? RequestPriority.play
+          : RequestPriority.search,
+      entryId = inputName == 'keyword' ? null : input.trim(),
+      entryUrl = inputName == 'keyword'
+          ? ''
+          : VideoUrlExtractor.toAbsolute(input, base),
+      vars = {
+        'baseUrl': base,
+        inputName: input,
+        'timestamp': DateTime.now().millisecondsSinceEpoch.toString(),
+      },
+      value = input;
 
   final PipelineHost host;
   final RequestPriority priority;
+  final String? entryId;
+  final String entryUrl;
+  final Map<String, String> vars;
+  final branches = <_FirstFrame>[];
+  late final undo = <(String, String?)>[];
+  late final _templates = <String, String Function(_Lookup)>{};
+  Object? value;
+  String? loadedUrl;
+  _Media media = const (headers: {}, cookieNames: [], cookiePrefixes: []);
   late final htmlParser = HtmlParser();
-  final seriesById = <String, Series>{};
-  final sources = <Source>[];
-  int get outputCount => seriesById.length + sources.length;
+  late final seriesById = <String, Series>{};
+  late final sources = <Source>[];
 
   String? _jsonText;
   Object? _decoded;
-  Object? json(Object? input) {
+  Object? get json {
+    final input = value;
     if (input is! String) return input;
     if (!identical(input, _jsonText)) {
       _decoded = PipelineInterpreter._asJson(input);
@@ -52,57 +94,29 @@ class _PipelineRun {
     return _decoded;
   }
 
-  void addSeries(Series series) =>
-      seriesById.putIfAbsent(series.seriesId, () => series);
-}
-
-/// Only the selected branch's value, variables and playback metadata survive.
-class _PipelineContext {
-  _PipelineContext({
-    required PipelineHost host,
-    required RequestPriority priority,
-    required String baseUrl,
-    required String inputName,
-    required String input,
-  }) : run = _PipelineRun(host, priority),
-       vars = {
-         'baseUrl': baseUrl,
-         inputName: input,
-         'timestamp': DateTime.now().millisecondsSinceEpoch.toString(),
-       },
-       value = input;
-
-  _PipelineContext._trial(_PipelineContext parent)
-    : run = parent.run,
-      vars = parent.vars,
-      _sharedVars = true,
-      value = parent.value,
-      pageUrl = parent.pageUrl,
-      mediaHeaders = parent.mediaHeaders,
-      cookieNames = parent.cookieNames,
-      cookiePrefixes = parent.cookiePrefixes,
-      sinkRuns = parent.sinkRuns;
-
-  final _PipelineRun run;
-  Map<String, String> vars;
-  bool _sharedVars = false;
-  Object? value;
-  String pageUrl = '';
-  Map<String, String> mediaHeaders = const {};
-  List<String> cookieNames = const [];
-  List<String> cookiePrefixes = const [];
-  int sinkRuns = 0;
-
-  Object? get json => run.json(value);
   String get currentString => value is String ? value as String : '';
   String get baseUrl => vars['baseUrl']!;
+  String get pageUrl => loadedUrl ?? entryUrl;
   String get resolutionBase => pageUrl.isEmpty ? baseUrl : pageUrl;
+  String baseFor(String link) =>
+      loadedUrl == null && link.trim() == entryId ? baseUrl : resolutionBase;
+  String? resolve(String name) => name == 'url' ? currentString : vars[name];
+  String render(String? template) {
+    if (template == null) return currentString;
+    if (!template.contains('{')) return template;
+    final render = _templates[template] ??=
+        PipelineInterpreter._compileTemplate(template);
+    return render(resolve);
+  }
+
+  bool addSources(Iterable<Source> found) {
+    final before = sources.length;
+    sources.addAll(found);
+    return sources.length != before;
+  }
 
   void setVar(String name, String value) {
-    if (_sharedVars) {
-      vars = Map.of(vars);
-      _sharedVars = false;
-    }
+    if (branches.isNotEmpty) undo.add((name, vars[name]));
     vars[name] = value;
   }
 }
@@ -171,15 +185,9 @@ class PipelineInterpreter {
     PipelineHost host,
     String keyword,
   ) async {
-    final ctx = _PipelineContext(
-      host: host,
-      baseUrl: rule.baseUrl,
-      inputName: 'keyword',
-      input: keyword,
-      priority: RequestPriority.search,
-    );
-    final result = await _runSteps(rule.search, ctx);
-    return result.run.seriesById.values.toList(growable: false);
+    final ctx = _PipelineRun(host, rule.baseUrl, 'keyword', keyword);
+    await _runSteps(rule.search, ctx);
+    return ctx.seriesById.values.toList(growable: false);
   }
 
   Future<List<Source>> runDetail(
@@ -187,14 +195,9 @@ class PipelineInterpreter {
     PipelineHost host,
     String seriesId,
   ) async {
-    final ctx = _PipelineContext(
-      host: host,
-      baseUrl: rule.baseUrl,
-      inputName: 'seriesId',
-      input: seriesId,
-      priority: RequestPriority.search,
-    )..pageUrl = VideoUrlExtractor.toAbsolute(seriesId.trim(), rule.baseUrl);
-    return (await _runSteps(rule.detail, ctx)).run.sources;
+    final ctx = _PipelineRun(host, rule.baseUrl, 'seriesId', seriesId);
+    await _runSteps(rule.detail, ctx);
+    return ctx.sources;
   }
 
   Future<PipelinePlayResult> runPlayMedia(
@@ -202,143 +205,190 @@ class PipelineInterpreter {
     PipelineHost host,
     String episodeId,
   ) async {
-    final initial = _PipelineContext(
-      host: host,
-      baseUrl: rule.baseUrl,
-      inputName: 'episodeId',
-      input: episodeId,
-      priority: RequestPriority.play,
-    )..pageUrl = VideoUrlExtractor.toAbsolute(episodeId.trim(), rule.baseUrl);
-    final ctx = await _runSteps(rule.play, initial);
+    final ctx = _PipelineRun(host, rule.baseUrl, 'episodeId', episodeId);
+    await _runSteps(rule.play, ctx);
     final url = ctx.currentString;
-    if (url.isEmpty) {
+    final playlist = ctx.value is HlsPlaylist ? ctx.value as HlsPlaylist : null;
+    if (url.isEmpty && playlist == null) {
       return (
         url: '',
+        playlist: null,
         mediaHeaders: const <String, String>{},
         cookieNames: const <String>[],
         cookiePrefixes: const <String>[],
       );
     }
     return (
-      url: VideoUrlExtractor.normalizeResolvedUrl(
-        url,
-        ctx.resolutionBase,
-        preserveMagnet: true,
-      ),
-      mediaHeaders: ctx.mediaHeaders,
-      cookieNames: ctx.cookieNames,
-      cookiePrefixes: ctx.cookiePrefixes,
+      url: VideoUrlExtractor.normalizeResolvedUrl(url, ctx.baseFor(url)),
+      playlist: playlist,
+      mediaHeaders: ctx.media.headers,
+      cookieNames: ctx.media.cookieNames,
+      cookiePrefixes: ctx.media.cookiePrefixes,
     );
   }
 
-  Future<_PipelineContext> _runSteps(
-    List<PipelineStep> steps,
-    _PipelineContext ctx,
-  ) async {
-    for (final step in steps) {
+  Future<void> _runSteps(List<PipelineStep> steps, _PipelineRun ctx) async {
+    final stack = ctx.branches;
+    var nextStep = 0;
+    var stepCount = steps.length;
+    // 有收集步骤时看是否命中，重复 ID 也算命中。其余分支看当前值。
+    bool? matched;
+    while (true) {
       SourceOperation.check();
-      if (step.op == 'first') {
-        ctx = await _opFirst(step, ctx);
+      if (steps.length != stepCount) throw ConcurrentModificationError(steps);
+      if (nextStep == stepCount) {
+        if (stack.isEmpty) return;
+        final frame = stack.last;
+        if (matched ?? _isNonEmpty(ctx.value)) {
+          matched ??= frame.matched;
+        } else {
+          final undo = ctx.undo;
+          while (undo.length > frame.mark) {
+            final (name, old) = undo.removeLast();
+            if (old == null) {
+              ctx.vars.remove(name);
+            } else {
+              ctx.vars[name] = old;
+            }
+          }
+          ctx.loadedUrl = frame.page;
+          ctx.media = frame.media;
+          if (frame.alternatives.moveNext()) {
+            ctx.value = frame.value;
+            matched = null;
+            steps = frame.alternatives.current;
+            nextStep = 0;
+            stepCount = steps.length;
+            continue;
+          }
+          ctx.value = '';
+          matched = frame.matched;
+        }
+        steps = frame.resume;
+        nextStep = frame.nextStep;
+        stepCount = frame.stepCount;
+        stack.removeLast();
+        // 内层已提交的变量仍可能被外层回滚。
+        if (stack.isEmpty) ctx.undo.clear();
         continue;
       }
-      final result = _runStep(step, ctx);
-      if (result is Future<void>) await result;
-    }
-    SourceOperation.check();
-    return ctx;
-  }
-
-  FutureOr<void> _runStep(PipelineStep step, _PipelineContext ctx) {
-    switch (step.op) {
-      case 'template':
-        ctx.value = _render(step.str('value') ?? '', ctx);
-      case 'setVar':
-        ctx.setVar(
-          step.str('name') ?? '_',
-          _render(step.str('value') ?? '', ctx),
-        );
-      case 'query':
-        _opQuery(step, ctx);
-      case 'fetch':
-      case 'follow':
-        return _opFetch(step, ctx);
-      case 'delay':
-        final ms = step.intValue('ms') ?? step.intValue('delay') ?? 0;
-        if (ms > 0) {
-          return SourceOperation.delay(Duration(milliseconds: ms));
-        }
-      case 'select':
-        return _opSelect(step, ctx);
-      case 'urlDecode':
-        final input = step.str('input') == null
-            ? ctx.currentString
-            : _render(step.str('input')!, ctx);
-        ctx.value = _decodeComponent(input, form: step.flag('form')) ?? '';
-      case 'regex':
-        _opRegex(step, ctx);
-      case 'replace':
-        _opReplace(step, ctx);
-      case 'json':
-        ctx.value = jsonPath(ctx.json, step.str('path') ?? '');
-      case 'pick':
-        _opPick(step, ctx);
-      case 'crypto':
-        _opCrypto(step, ctx);
-      case 'baseN':
-        _opBaseN(step, ctx);
-      case 'ecPlayer':
-        _opEcPlayer(step, ctx);
-      case 'maccmsVerify':
-        return _opMacCmsVerify(step, ctx);
-      case 'searchList':
-        _opSearchList(step, ctx);
-      case 'jsonSeries':
-        _opJsonSeries(step, ctx);
-      case 'episodes':
-        _opEpisodes(step, ctx);
-      case 'jsonEpisodes':
-        _opJsonEpisodes(step, ctx);
-      case 'maccmsApiEpisodes':
-        _opMaccmsApiEpisodes(step, ctx);
-      case 'videoUrl':
-        _opVideoUrl(step, ctx);
-      case 'setMediaHeaders':
-        _opSetMediaHeaders(step, ctx);
-      case 'playerAaaa':
-        _opPlayerAaaa(step, ctx);
-      case 'playerDecrypt':
-        _opPlayerDecrypt(step, ctx);
-      case 'sniff':
-        return _opSniff(step, ctx);
-      case 'hhPlayer':
-        return _opHhPlayer(step, ctx);
-      case 'torrentRecords':
-        _opTorrentRecords(step, ctx);
-      case 'maccmsSuggest':
-        return _opMaccmsSuggest(step, ctx);
-      default:
-        Log.w('Pipeline', '未知 op: ${step.op}');
-        ctx.value = '';
+      final step = steps[nextStep++];
+      bool? produced;
+      switch (step.op) {
+        case 'first':
+          final alternatives = step.branches.iterator;
+          if (alternatives.moveNext()) {
+            stack.add((
+              resume: steps,
+              nextStep: nextStep,
+              stepCount: stepCount,
+              alternatives: alternatives,
+              mark: ctx.undo.length,
+              matched: matched,
+              value: ctx.value,
+              page: ctx.loadedUrl,
+              media: ctx.media,
+            ));
+            steps = alternatives.current;
+            nextStep = 0;
+            stepCount = steps.length;
+            matched = null;
+          } else {
+            ctx.value = '';
+          }
+        case 'template':
+          ctx.value = ctx.render(step.str('value') ?? '');
+        case 'setVar':
+          ctx.setVar(
+            step.str('name') ?? '_',
+            ctx.render(step.str('value') ?? ''),
+          );
+        case 'query':
+          _opQuery(step, ctx);
+        case 'fetch':
+        case 'follow':
+          await _opFetch(step, ctx);
+        case 'delay':
+          final ms = step.intValue('ms') ?? step.intValue('delay') ?? 0;
+          if (ms > 0) {
+            await SourceOperation.delay(Duration(milliseconds: ms));
+          }
+        case 'select':
+          await _opSelect(step, ctx);
+        case 'urlDecode':
+          final input = ctx.render(step.str('input'));
+          ctx.value = _decodeComponent(input, form: step.flag('form')) ?? '';
+        case 'regex':
+          _opRegex(step, ctx);
+        case 'replace':
+          _opReplace(step, ctx);
+        case 'json':
+          ctx.value = jsonPath(ctx.json, step.str('path') ?? '');
+        case 'pick':
+          _opPick(step, ctx);
+        case 'crypto':
+          _opCrypto(step, ctx);
+        case 'baseN':
+          _opBaseN(step, ctx);
+        case 'ecPlayer':
+          _opEcPlayer(step, ctx);
+        case 'maccmsVerify':
+          await _opMacCmsVerify(step, ctx);
+        case 'searchList':
+        case 'episodes':
+        case 'torrentRecords':
+          produced = _collectHtml(step, ctx);
+        case 'jsonSeries':
+          produced = _appendJsonSeries(ctx.json, step, ctx);
+        case 'jsonEpisodes':
+          produced = ctx.addSources(_jsonEpisodes(step, ctx));
+        case 'maccmsApiEpisodes':
+          produced = ctx.addSources(_maccmsApiEpisodes(step, ctx));
+        case 'videoUrl':
+          ctx.value = VideoUrlExtractor.extractBest(
+            ctx.currentString.trim(),
+            ctx.resolutionBase,
+          );
+        case 'hlsManifest':
+          ctx.value = HlsPlaylist.tryParseVod(
+            ctx.currentString,
+            ctx.resolutionBase,
+          );
+        case 'setMediaHeaders':
+          _opSetMediaHeaders(step, ctx);
+        case 'playerAaaa':
+          _opPlayerAaaa(step, ctx);
+        case 'playerDecrypt':
+          _opPlayerDecrypt(step, ctx);
+        case 'sniff':
+          await _opSniff(step, ctx);
+        case 'hhPlayer':
+          await _opHhPlayer(step, ctx);
+        case 'maccmsSuggest':
+          produced = await _opMaccmsSuggest(step, ctx);
+        default:
+          Log.w('Pipeline', '未知 op: ${step.op}');
+          ctx.value = '';
+      }
+      if (produced != null) matched = produced || matched == true;
     }
   }
 
   /// `fetch` / `follow`：发起 HTTP 请求，当前值变为响应体。
   /// `follow` 默认使用当前值作为 URL。
-  Future<void> _opFetch(PipelineStep step, _PipelineContext ctx) async {
+  Future<void> _opFetch(PipelineStep step, _PipelineRun ctx) async {
     final template = step.str('url');
-    final rawUrl =
-        (template != null && template.isNotEmpty
-                ? _render(template, ctx)
-                : ctx.currentString)
-            .trim();
+    final rawUrl = ctx.render(template == '' ? null : template).trim();
     if (rawUrl.isEmpty) {
       ctx.value = '';
       return;
     }
 
     final delayMs = step.intValue('delayMs') ?? step.intValue('delay') ?? 0;
-    if (delayMs > 0) await SourceOperation.delay(Duration(milliseconds: delayMs));
-    final url = VideoUrlExtractor.toAbsolute(rawUrl, ctx.resolutionBase);
+    if (delayMs > 0) {
+      await SourceOperation.delay(Duration(milliseconds: delayMs));
+    }
+    final url = VideoUrlExtractor.toAbsolute(rawUrl, ctx.baseFor(rawUrl));
     final method = (step.str('method') ?? 'GET').toUpperCase();
     final headers = _renderMap(step.params['headers'], ctx);
     Object? body;
@@ -346,47 +396,52 @@ class PipelineInterpreter {
     if (bodyParam is Map) {
       body = _renderMap(bodyParam, ctx);
     } else if (bodyParam is String) {
-      body = _render(bodyParam, ctx);
+      body = ctx.render(bodyParam);
     }
 
-    ctx.value = await ctx.run.host.fetch(
+    ctx.value = await ctx.host.fetch(
       url,
       method: method,
       headers: headers.isEmpty ? null : headers,
       body: body,
       referer: ctx.pageUrl.isEmpty ? null : ctx.pageUrl,
       contentType: step.str('contentType'),
-      priority: ctx.run.priority,
+      priority: ctx.priority,
     );
-    ctx.pageUrl = url;
+    ctx.loadedUrl = url;
   }
 
   /// `select`：CSS 选择器取值；all=true 时可跟随 nextSelector 分页收集。
-  Future<void> _opSelect(PipelineStep step, _PipelineContext ctx) async {
+  Future<void> _opSelect(PipelineStep step, _PipelineRun ctx) async {
     final selector = step.str('css') ?? '';
     final attr = step.str('attr') ?? 'text';
     if (selector.isEmpty) {
       ctx.value = '';
       return;
     }
+    String read(Element element) => switch (attr) {
+      'text' => element.text.trim(),
+      'html' => element.innerHtml,
+      _ => element.attributes[attr] ?? '',
+    };
     if (step.flag('all')) {
       final values = <String>[];
       final nextSelector = step.str('nextSelector')?.trim() ?? '';
       final maxPages = (step.intValue('maxPages') ?? 32).clamp(1, 256);
-      final seen = step.flag('unique') ? <String>{} : null;
+      final unique = step.flag('unique') ? <String>{} : null;
+      final void Function(String) add = unique?.add ?? values.add;
       final visited = nextSelector.isEmpty || maxPages == 1
           ? null
           : <String>{Uri.parse(ctx.resolutionBase).removeFragment().toString()};
+      late final headers = _renderMap(step.params['headers'], ctx);
       var html = ctx.currentString;
       for (var page = 0; page < maxPages && html.trim().isNotEmpty; page++) {
         SourceOperation.check();
         final pageUrl = ctx.resolutionBase;
-        final document = ctx.run.htmlParser.documentFor(html);
+        final document = ctx.htmlParser.documentFor(html);
         for (final element in document.querySelectorAll(selector)) {
-          final value = attr == 'text'
-              ? element.text.trim()
-              : element.attributes[attr] ?? '';
-          if (value.isNotEmpty && (seen?.add(value) ?? true)) values.add(value);
+          final value = read(element);
+          if (value.isNotEmpty) add(value);
         }
         if (visited == null || page + 1 >= maxPages) break;
         final href = document
@@ -403,37 +458,35 @@ class PipelineInterpreter {
             !visited.add(next.toString())) {
           break;
         }
-        final headers = _renderMap(step.params['headers'], ctx);
-        html = await ctx.run.host.fetch(
+        html = await ctx.host.fetch(
           next.toString(),
           headers: headers.isEmpty ? null : headers,
           referer: pageUrl,
-          priority: ctx.run.priority,
+          priority: ctx.priority,
         );
         SourceOperation.check();
-        ctx.pageUrl = next.toString();
+        ctx.loadedUrl = next.toString();
       }
-      ctx.value = values;
+      ctx.value = unique?.toList(growable: false) ?? values;
     } else {
-      final element = ctx.run.htmlParser
+      final element = ctx.htmlParser
           .documentFor(ctx.currentString)
           .querySelector(selector);
-      ctx.value = attr == 'text'
-          ? element?.text.trim() ?? ''
-          : element?.attributes[attr] ?? '';
+      ctx.value = element == null ? '' : read(element);
     }
   }
 
-  void _opQuery(PipelineStep step, _PipelineContext ctx) {
+  void _opQuery(PipelineStep step, _PipelineRun ctx) {
     final name = step.str('name') ?? step.str('key') ?? '';
     if (name.isEmpty) {
       ctx.value = '';
       return;
     }
 
-    final input = step.str('input') != null
-        ? _render(step.str('input')!, ctx)
-        : (ctx.pageUrl.isNotEmpty ? ctx.pageUrl : ctx.currentString);
+    final template = step.str('input');
+    final input = template == null && ctx.pageUrl.isNotEmpty
+        ? ctx.pageUrl
+        : ctx.render(template);
     var value = '';
     try {
       value = Uri.parse(input).queryParameters[name] ?? '';
@@ -450,9 +503,9 @@ class PipelineInterpreter {
   }
 
   /// `regex`：正则提取。group 默认 1；all=true 返回所有匹配的该组。
-  void _opRegex(PipelineStep step, _PipelineContext ctx) {
+  void _opRegex(PipelineStep step, _PipelineRun ctx) {
     final source = ctx.currentString;
-    final pattern = _render(step.str('pattern') ?? '', ctx);
+    final pattern = ctx.render(step.str('pattern') ?? '');
     if (pattern.isEmpty) {
       ctx.value = '';
       return;
@@ -487,16 +540,14 @@ class PipelineInterpreter {
   /// - `replacement`：替换文本，默认空串。
   /// - `input`：可选模板；默认使用当前字符串值。
   /// - `first`：仅替换首个命中；默认替换全部。
-  void _opReplace(PipelineStep step, _PipelineContext ctx) {
-    final pattern = _render(step.str('pattern') ?? '', ctx);
+  void _opReplace(PipelineStep step, _PipelineRun ctx) {
+    final pattern = ctx.render(step.str('pattern') ?? '');
     if (pattern.isEmpty) {
       ctx.value = '';
       return;
     }
-    final replacement = _render(step.str('replacement') ?? '', ctx);
-    final source = step.str('input') != null
-        ? _render(step.str('input')!, ctx)
-        : ctx.currentString;
+    final replacement = ctx.render(step.str('replacement') ?? '');
+    final source = ctx.render(step.str('input'));
 
     try {
       final Pattern matcher = step.flag('regex')
@@ -515,14 +566,15 @@ class PipelineInterpreter {
     }
   }
 
-  void _opPick(PipelineStep step, _PipelineContext ctx) {
-    final index = int.tryParse(_render(step.str('index') ?? '0', ctx).trim());
+  void _opPick(PipelineStep step, _PipelineRun ctx) {
+    final index = int.tryParse(ctx.render(step.str('index') ?? '0').trim());
     final value = ctx.value;
     if (index == null || index < 0 || value is! List || index >= value.length) {
       ctx.value = '';
       return;
     }
-    ctx.value = value[index]?.toString() ?? '';
+    final item = value[index];
+    ctx.value = item is List || item is Map ? item : item?.toString() ?? '';
   }
 
   /// `crypto`：加解密 / 摘要变换。
@@ -539,12 +591,10 @@ class PipelineInterpreter {
   /// - `inputEncoding`：AES 解密时输入密文的编码（`base64` 默认 / `hex`）。
   /// - `outputEncoding`：AES 加密输出编码（`base64` 默认 / `hex`）；
   ///   AES 解密输出按明文文本处理。
-  void _opCrypto(PipelineStep step, _PipelineContext ctx) {
+  void _opCrypto(PipelineStep step, _PipelineRun ctx) {
     final algo = (step.str('algo') ?? '').toLowerCase();
     final mode = (step.str('mode') ?? 'decrypt').toLowerCase();
-    final input = step.str('input') != null
-        ? _render(step.str('input')!, ctx)
-        : ctx.currentString;
+    final input = ctx.render(step.str('input'));
 
     try {
       switch (algo) {
@@ -606,13 +656,13 @@ class PipelineInterpreter {
 
   String _aes(
     PipelineStep step,
-    _PipelineContext ctx,
+    _PipelineRun ctx,
     String input,
     enc.AESMode aesMode,
     String mode,
   ) {
     final keyBytes = _decodeBytes(
-      _render(step.str('key') ?? '', ctx),
+      ctx.render(step.str('key') ?? ''),
       (step.str('keyEncoding') ?? 'utf8').toLowerCase(),
     );
 
@@ -639,7 +689,7 @@ class PipelineInterpreter {
     } else {
       ivObj = enc.IV(
         _decodeBytes(
-          _render(step.str('iv') ?? '', ctx),
+          ctx.render(step.str('iv') ?? ''),
           (step.str('ivEncoding') ?? 'utf8').toLowerCase(),
         ),
       );
@@ -674,16 +724,12 @@ class PipelineInterpreter {
   /// - `alphabet`：进制字母表，长度即基数。
   /// - `prefix` / `suffix`：编码结果的固定前后缀（decode 时会先剥离）。
   /// - `input`：模板，默认取当前值。
-  void _opBaseN(PipelineStep step, _PipelineContext ctx) {
+  void _opBaseN(PipelineStep step, _PipelineRun ctx) {
     final alphabet = step.str('alphabet') ?? '';
     final mode = (step.str('mode') ?? 'encode').toLowerCase();
     final prefix = step.str('prefix') ?? '';
     final suffix = step.str('suffix') ?? '';
-    final input =
-        (step.str('input') != null
-                ? _render(step.str('input')!, ctx)
-                : ctx.currentString)
-            .trim();
+    final input = ctx.render(step.str('input')).trim();
     if (alphabet.length < 2 || input.isEmpty) {
       ctx.value = input;
       return;
@@ -732,8 +778,7 @@ class PipelineInterpreter {
   /// - `idTransform` / `idAlphabet` / `idPrefix` / `idSuffix`：ID 变换
   /// - `idKey` / `nameKey` / `imageKey` / `urlKey` / `descKey` / `listPath`
   /// - `verify`：是否在收到验证页时自动尝试 maccms smart_verify
-  Future<void> _opMaccmsSuggest(PipelineStep step, _PipelineContext ctx) async {
-    ctx.sinkRuns++;
+  Future<bool> _opMaccmsSuggest(PipelineStep step, _PipelineRun ctx) async {
     final base = ctx.baseUrl;
     final mid = step.str('mid') ?? '1';
     final limit = step.str('limit') ?? '20';
@@ -745,23 +790,19 @@ class PipelineInterpreter {
     };
 
     const paths = ['/index.php/ajax/suggest', '/ajax/suggest'];
-    final listPath = step.str('listPath') ?? 'list';
 
-    final nameKey = step.str('nameKey') ?? 'name';
-    final kw = keyword.toLowerCase().trim();
-    final queryFingerprint = TitleFingerprint(kw);
     for (final path in paths) {
       SourceOperation.check();
       final url = VideoUrlExtractor.toAbsolute(
         '$path?mid=$mid&wd=${Uri.encodeComponent(keyword)}&limit=$limit',
         base,
       );
-      final text = await ctx.run.host.fetch(
+      final text = await ctx.host.fetch(
         url,
         headers: headers,
-        priority: ctx.run.priority,
+        priority: ctx.priority,
       );
-      ctx.pageUrl = url;
+      ctx.loadedUrl = url;
 
       var candidate = text;
       if (step.flag('verify') && _needsMacCmsVerification(text)) {
@@ -771,24 +812,12 @@ class PipelineInterpreter {
         }
       }
 
-      final found = jsonPath(_asJson(candidate), listPath);
-      if (found is! List) continue;
-      final filtered = found.where((item) {
-        if (item is! Map) return false;
-        final name = item[nameKey]?.toString().toLowerCase().trim() ?? '';
-        if (name.isEmpty) return false;
-        return kw.isEmpty ||
-            name.contains(kw) ||
-            kw.contains(name) ||
-            TitleFingerprint(name).similarityTo(queryFingerprint) > 0.10;
-      });
-      final before = ctx.run.outputCount;
-      _appendJsonSeries(filtered, step, ctx);
-      if (ctx.run.outputCount > before) return;
+      if (_appendJsonSeries(_asJson(candidate), step, ctx)) return true;
     }
+    return false;
   }
 
-  void _opEcPlayer(PipelineStep step, _PipelineContext ctx) {
+  void _opEcPlayer(PipelineStep step, _PipelineRun ctx) {
     final config = _tryJsonObject(
       _ecPlayerConfigPattern.firstMatch(ctx.currentString)?.group(1),
     );
@@ -805,19 +834,17 @@ class PipelineInterpreter {
     }
 
     try {
-      final key = _render(
+      final key = renderTemplate(
         step.str('key') ?? '2890{uid}tB959C',
-        ctx,
-        extra: {'uid': uid},
+        (name) => name == 'uid' ? uid : ctx.resolve(name),
       );
-      final iv = _render(step.str('iv') ?? '2F131BE91247866E', ctx);
+      final iv = ctx.render(step.str('iv') ?? '2F131BE91247866E');
       final decrypted = enc.Encrypter(
         enc.AES(enc.Key.fromUtf8(key), mode: enc.AESMode.cbc, padding: 'PKCS7'),
       ).decrypt64(encryptedUrl, iv: enc.IV.fromUtf8(iv)).trim();
       ctx.value = VideoUrlExtractor.normalizeResolvedUrl(
         decrypted.replaceAll(r'\/', '/'),
         ctx.resolutionBase,
-        preserveMagnet: true,
       );
     } catch (e) {
       Log.w('Pipeline', 'ecPlayer 解密失败: $e');
@@ -825,7 +852,7 @@ class PipelineInterpreter {
     }
   }
 
-  Future<void> _opMacCmsVerify(PipelineStep step, _PipelineContext ctx) async {
+  Future<void> _opMacCmsVerify(PipelineStep step, _PipelineRun ctx) async {
     final html = ctx.currentString;
     if (!_needsMacCmsVerification(html)) return;
 
@@ -843,10 +870,7 @@ class PipelineInterpreter {
 
   /// 执行 maccms smart_verify 流程，成功后重新请求 [pageUrl] 并返回响应体。
   /// 失败时返回 `null`。
-  Future<String?> _macCmsSmartVerify(
-    String pageUrl,
-    _PipelineContext ctx,
-  ) async {
+  Future<String?> _macCmsSmartVerify(String pageUrl, _PipelineRun ctx) async {
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final token = md5
         .convert(utf8.encode('${ts}Lmm2026@VipS3cr3t!Kx9PqZ'))
@@ -865,25 +889,21 @@ class PipelineInterpreter {
     String verifyUrl,
     Map<String, String> body,
     String pageUrl,
-    _PipelineContext ctx,
+    _PipelineRun ctx,
   ) async {
     final base = ctx.baseUrl.replaceFirst(_trailingSlashesPattern, '');
-    final response = await ctx.run.host.fetch(
+    final response = await ctx.host.fetch(
       VideoUrlExtractor.toAbsolute(verifyUrl, base),
       method: 'POST',
       body: body,
       headers: const {'X-Requested-With': 'XMLHttpRequest'},
       referer: pageUrl.isEmpty ? '$base/' : pageUrl,
       contentType: 'form',
-      priority: ctx.run.priority,
+      priority: ctx.priority,
     );
     SourceOperation.check();
     if (!_isMacCmsVerifySuccess(response) || pageUrl.isEmpty) return null;
-    return ctx.run.host.fetch(
-      pageUrl,
-      referer: pageUrl,
-      priority: ctx.run.priority,
-    );
+    return ctx.host.fetch(pageUrl, referer: pageUrl, priority: ctx.priority);
   }
 
   /// 执行部分 MacCMS 站点使用的时间戳异或验证流程。
@@ -893,7 +913,7 @@ class PipelineInterpreter {
   Future<String?> _macCmsVerifyCheck(
     String html,
     String pageUrl,
-    _PipelineContext ctx,
+    _PipelineRun ctx,
   ) async {
     final urlMatch = _verifyCheckUrlPattern.firstMatch(html);
     final keyMatch = _verifyCheckKeyPattern.firstMatch(html);
@@ -926,98 +946,114 @@ class PipelineInterpreter {
     return _submitMacCmsVerify(rawVerifyUrl, {'i': token}, pageUrl, ctx);
   }
 
-  /// 依次试跑分支，仅提交首个成功分支的状态。
-  Future<_PipelineContext> _opFirst(
-    PipelineStep step,
-    _PipelineContext ctx,
-  ) async {
-    final outputBefore = ctx.run.outputCount;
-    for (final branch in step.branches) {
-      final trial = await _runSteps(branch, _PipelineContext._trial(ctx));
-      final succeeded = trial.sinkRuns == ctx.sinkRuns
-          ? _isNonEmpty(trial.value)
-          : trial.run.outputCount > outputBefore;
-      if (succeeded) return trial;
-    }
-    return ctx..value = '';
-  }
-
-  /// `searchList`：CSS/XPath 解析搜索结果，追加到 seriesOut。
-  void _opSearchList(PipelineStep step, _PipelineContext ctx) {
-    ctx.sinkRuns++;
+  bool _collectHtml(PipelineStep step, _PipelineRun ctx) {
     final html = ctx.currentString;
-    if (html.isEmpty) return;
-    final results = HtmlParser.parseSearchResults(
-      ctx.run.htmlParser.documentFor(html),
-      baseUrl: ctx.baseUrl,
-      selectors: step.strList('selectors'),
-      detailPattern: step.str('detailPattern'),
-      listXPath: step.str('listXPath'),
-      nameXPath: step.str('nameXPath') ?? '',
-      linkXPath: step.str('linkXPath') ?? '',
-      linkSelector: step.str('linkSelector'),
-      titleSelector: step.str('titleSelector'),
-      titleAttr: step.str('titleAttr') ?? 'text',
-      imageSelector: step.str('imageSelector'),
-      imageAttr: step.str('imageAttr') ?? 'src',
-    );
-    RegExp? namePattern;
-    final nameFilter = step.str('nameFilter') ?? '';
-    if (nameFilter.isNotEmpty) {
-      try {
-        namePattern = _cachedRegExp(nameFilter);
-      } catch (e) {
-        Log.w('Pipeline', 'nameFilter 错误: $e');
+    if (html.isEmpty || step.op == 'torrentRecords' && html.trim().isEmpty) {
+      return false;
+    }
+    final document = ctx.htmlParser.documentFor(html);
+    final verificationSelector = step.str('verificationSelector');
+    if (step.op == 'searchList' &&
+        verificationSelector != null &&
+        verificationSelector.isNotEmpty &&
+        document.querySelector(verificationSelector) != null) {
+      final page = Uri.tryParse(ctx.pageUrl);
+      final source = Uri.tryParse(ctx.baseUrl);
+      if (page != null &&
+          (page.scheme == 'https' || page.scheme == 'http') &&
+          page.host.isNotEmpty &&
+          page.scheme == source?.scheme &&
+          page.authority == source?.authority) {
+        throw SourceSearchVerificationRequired(page);
       }
     }
+    if (step.op == 'episodes') {
+      final episodeNumberPattern = step.str('episodeNumberPattern');
+      final sources = HtmlParser.parseSources(
+        document,
+        baseUrl: ctx.resolutionBase,
+        listSelectors: step.strList('listSelectors'),
+        tabSelectors: step.strList('tabSelectors'),
+        tabAttr: step.str('tabAttr') ?? 'text',
+        roadsXPath: step.str('roadsXPath'),
+        itemsXPath: step.str('itemsXPath') ?? '',
+        reverseEpisodes: step.flag('reverseEpisodes'),
+        episodeNumberPattern: episodeNumberPattern == null
+            ? null
+            : _cachedRegExp(episodeNumberPattern),
+      );
 
-    final keyword = step.flag('keywordMatch')
-        ? (ctx.vars['keyword'] ?? '').toLowerCase()
-        : '';
-    for (var series in results) {
-      final match = namePattern?.firstMatch(series.name);
-      if (match != null && match.groupCount >= 1) {
-        final clean = (match.group(1) ?? '').trim();
-        if (clean.isNotEmpty && clean != series.name) {
-          series = Series(
-            series.seriesId,
-            clean,
-            image: series.image,
-            description: series.description,
-            bgmId: series.bgmId,
-            score: series.score,
-          );
+      return ctx.addSources(step.flag('reverse') ? sources.reversed : sources);
+    }
+
+    final Iterable<Series> rows;
+    if (step.op == 'torrentRecords') {
+      final parser = TorrentRecordParser(
+        document: document,
+        params: step.params,
+        baseUrl: ctx.baseUrl,
+        pageUrl: ctx.resolutionBase,
+      );
+
+      if ((step.str('mode') ?? 'series').toLowerCase() == 'episodes') {
+        return ctx.addSources(parser.parseSources());
+      }
+      rows = parser.parseSeries();
+    } else {
+      RegExp? namePattern;
+      final nameFilter = step.str('nameFilter') ?? '';
+      if (nameFilter.isNotEmpty) {
+        try {
+          namePattern = _cachedRegExp(nameFilter);
+        } on FormatException catch (e) {
+          Log.w('Pipeline', 'nameFilter 错误: $e');
         }
       }
-      if (keyword.isEmpty || series.name.toLowerCase().contains(keyword)) {
-        ctx.run.addSeries(series);
-      }
+      rows = HtmlParser.parseSearchResults(
+        document,
+        baseUrl: ctx.resolutionBase,
+        selectors: step.strList('selectors'),
+        detailPattern: step.str('detailPattern'),
+        listXPath: step.str('listXPath'),
+        nameXPath: step.str('nameXPath') ?? '',
+        linkXPath: step.str('linkXPath') ?? '',
+        linkSelector: step.str('linkSelector'),
+        titleSelector: step.str('titleSelector'),
+        titleAttr: step.str('titleAttr') ?? 'text',
+        imageSelector: step.str('imageSelector'),
+        imageAttr: step.str('imageAttr') ?? 'src',
+        nameFilter: namePattern,
+        keyword: step.flag('keywordMatch') ? ctx.vars['keyword'] ?? '' : '',
+      );
     }
+    var matched = false;
+    for (final series in rows) {
+      ctx.seriesById.putIfAbsent(series.seriesId, () => series);
+      matched = true;
+    }
+    return matched;
   }
 
   /// `jsonSeries`：从 JSON 列表构建 Series（JSON API 搜索）。
-  void _opJsonSeries(PipelineStep step, _PipelineContext ctx) {
-    ctx.sinkRuns++;
-    final target = jsonPath(ctx.json, step.str('listPath') ?? '');
-    if (target is! List) return;
-
-    _appendJsonSeries(target, step, ctx);
-  }
-
-  void _appendJsonSeries(
-    Iterable<dynamic> list,
-    PipelineStep step,
-    _PipelineContext ctx,
-  ) {
+  bool _appendJsonSeries(Object? data, PipelineStep step, _PipelineRun ctx) {
+    final suggest = step.op == 'maccmsSuggest';
+    final list = jsonPath(
+      data,
+      step.str('listPath') ?? (suggest ? 'list' : ''),
+    );
+    if (list is! List || list.isEmpty) return false;
     final readId = _compilePath(step.str('idKey') ?? 'id');
     final readName = _compilePath(step.str('nameKey') ?? 'name');
     final readImage = _compilePath(step.str('imageKey') ?? 'pic');
     final urlKey = step.str('urlKey');
     final readUrl = urlKey == null ? null : _compilePath(urlKey);
     final template = step.str('detailUrlTemplate');
+    final renderDetail = template == null ? null : _compileTemplate(template);
     final descKey = step.str('descKey');
     final readDescription = descKey == null ? null : _compilePath(descKey);
-    final baseUrl = ctx.baseUrl;
+    final pageUrl = ctx.resolutionBase;
+    late final pageBase = Uri.tryParse(pageUrl);
+    late final ruleBase = Uri.tryParse(ctx.baseUrl);
     final alphabet = step.str('idAlphabet') ?? step.str('alphabet') ?? '';
     final encodeId =
         (step.str('idTransform') ?? '').toLowerCase() == 'basen' &&
@@ -1025,178 +1061,193 @@ class PipelineInterpreter {
     final prefix = step.str('idPrefix') ?? '';
     final suffix = step.str('idSuffix') ?? '';
 
-    final caseSensitive = step.flag('caseSensitive');
-    final rawKeyword = step.flag('keywordMatch')
+    final keywordMatch = step.flag('keywordMatch');
+    final caseSensitive = keywordMatch && step.flag('caseSensitive');
+    final rawKeyword = keywordMatch || suggest
         ? (ctx.vars['keyword'] ?? '').trim()
         : '';
     final keyword = caseSensitive ? rawKeyword : rawKeyword.toLowerCase();
+    late final fingerprint = TitleFingerprint(keyword);
 
+    var id = '', rawId = '';
+    String? resolveField(String name) => switch (name) {
+      'id' => id,
+      'rawId' => rawId,
+      _ => ctx.resolve(name),
+    };
+    var matched = false;
     for (final item in list) {
       if (item is! Map && item is! List) continue;
       final name = readName(item)?.toString().trim() ?? '';
       if (name.isEmpty) continue;
       if (keyword.isNotEmpty) {
         final matchName = caseSensitive ? name : name.toLowerCase();
-        if (!matchName.contains(keyword) && !keyword.contains(matchName)) {
+        if (!matchName.contains(keyword) &&
+            !keyword.contains(matchName) &&
+            (!suggest ||
+                keywordMatch ||
+                TitleFingerprint(name).similarityTo(fingerprint) <= 0.10)) {
           continue;
         }
       }
-      final rawId = readId(item)?.toString().trim() ?? '';
-      var id = rawId;
-      if (encodeId && id.isNotEmpty) {
-        final numeric = int.tryParse(id);
-        if (numeric != null) id = _encodeLittleEndianBaseN(numeric, alphabet);
-        id = '$prefix$id$suffix';
-      }
       final rawUrl = readUrl?.call(item)?.toString().trim() ?? '';
-      String seriesUrl;
+      final String seriesUrl;
       if (rawUrl.isNotEmpty) {
-        seriesUrl = VideoUrlExtractor.toAbsolute(rawUrl, baseUrl);
-      } else if (template != null && id.isNotEmpty) {
         seriesUrl = VideoUrlExtractor.toAbsolute(
-          template.replaceAll('{id}', id).replaceAll('{rawId}', rawId),
-          baseUrl,
+          rawUrl,
+          pageUrl,
+          parsedBase: pageBase,
         );
-      } else if (id.isNotEmpty) {
-        seriesUrl = id;
       } else {
-        continue;
+        rawId = readId(item)?.toString().trim() ?? '';
+        if (rawId.isEmpty) continue;
+        id = rawId;
+        if (encodeId) {
+          final numeric = int.tryParse(rawId);
+          if (numeric != null) id = _encodeLittleEndianBaseN(numeric, alphabet);
+          id = '$prefix$id$suffix';
+        }
+        seriesUrl = renderDetail == null
+            ? id
+            : VideoUrlExtractor.toAbsolute(
+                renderDetail(resolveField),
+                ctx.baseUrl,
+                parsedBase: ruleBase,
+              );
       }
-      ctx.run.seriesById.putIfAbsent(seriesUrl, () {
-        final pic = readImage(item)?.toString().trim() ?? '';
-        return Series(
-          seriesUrl,
-          name,
-          image: pic.isEmpty
-              ? null
-              : VideoUrlExtractor.toAbsolute(pic, baseUrl),
-          description: readDescription?.call(item)?.toString(),
-        );
-      });
+      if (seriesUrl.isEmpty) continue;
+      matched = true;
+      if (ctx.seriesById.containsKey(seriesUrl)) continue;
+      final pic = readImage(item)?.toString().trim() ?? '';
+      ctx.seriesById[seriesUrl] = Series(
+        seriesUrl,
+        name,
+        image: pic.isEmpty
+            ? null
+            : VideoUrlExtractor.toAbsolute(pic, pageUrl, parsedBase: pageBase),
+        description: readDescription?.call(item)?.toString(),
+      );
     }
+    return matched;
   }
 
-  /// `episodes`：CSS/XPath 解析播放线路，追加到 sourcesOut。
-  void _opEpisodes(PipelineStep step, _PipelineContext ctx) {
-    ctx.sinkRuns++;
-    final html = ctx.currentString;
-    if (html.isEmpty) return;
-    final episodeNumberPattern = step.str('episodeNumberPattern');
-    final sources = HtmlParser.parseSources(
-      ctx.run.htmlParser.documentFor(html),
-      baseUrl: ctx.baseUrl,
-      listSelectors: step.strList('listSelectors'),
-      tabSelectors: step.strList('tabSelectors'),
-      tabAttr: step.str('tabAttr') ?? 'text',
-      roadsXPath: step.str('roadsXPath'),
-      itemsXPath: step.str('itemsXPath') ?? '',
-      episodeNumberPattern: episodeNumberPattern == null
-          ? null
-          : _cachedRegExp(episodeNumberPattern),
+  Iterable<Source> _jsonEpisodes(PipelineStep step, _PipelineRun ctx) sync* {
+    final flat = step.params.containsKey('episodesPath');
+    final rows = jsonPath(
+      ctx.json,
+      step.str(flat ? 'episodesPath' : 'sourcesPath') ?? '',
     );
-    final orderedSources = step.flag('reverse') ? sources.reversed : sources;
-    if (!step.flag('reverseEpisodes')) {
-      ctx.run.sources.addAll(orderedSources);
-      return;
-    }
-    for (final source in orderedSources) {
-      final episodes = source.episodes;
-      ctx.run.sources.add(
-        Source(
-          List<Episode>.generate(episodes.length, (index) {
-            final episode = episodes[episodes.length - 1 - index];
-            return Episode(episode.episodeId, index, episode.episodeName);
-          }, growable: false),
-          source.sourceName,
-        ),
-      );
-    }
-  }
+    if (rows is! List || rows.isEmpty) return;
+    final episodesKey = step.str('episodesKey') ?? 'episodes';
+    final episodeWhere = step.params['episodeWhere'];
+    final lineNameKey = step.str('sourceNameKey') ?? 'name';
+    final nameKey = step.str('episodeNameKey') ?? step.str('nameKey') ?? 'name';
+    final renderId = _compileTemplate(
+      step.str('episodeIdTemplate') ?? step.str('detailUrlTemplate') ?? '{id}',
+    );
+    final nameTemplate = step.str('episodeNameTemplate');
+    final renderName = nameTemplate == null
+        ? null
+        : _compileTemplate(nameTemplate);
+    final reverse = step.flag('reverse');
 
-  /// `jsonEpisodes`：从 JSON 构建播放线路（JSON API 详情）。
-  ///
-  /// - `sourcesPath`：多线路数组，每项通过 `episodesKey` 指向剧集数组。
-  /// - `episodesPath`：单线路的扁平剧集数组，线路名由 `sourceName` 指定。
-  ///
-  /// `episodeIdTemplate` 除剧集自身字段外，还可使用 `source_id`（线路 id）、
-  /// `source_index`（线路在数组中的下标，从 0 起）与 `index`（集数序号，从 1 起）。
-  /// 站点把线路序号放在播放页 URL 里（如 `?source=1&episode=0`）时，用
-  /// `source_index` 与剧集自身的 `sort` 拼进 episodeId 才能在播放阶段还原。
-  void _opJsonEpisodes(PipelineStep step, _PipelineContext ctx) {
-    ctx.sinkRuns++;
-    final data = ctx.json;
-    final episodesPath = step.str('episodesPath') ?? '';
-    if (step.params.containsKey('episodesPath')) {
-      final epList = jsonPath(data, episodesPath);
-      if (epList is! List) return;
-      final episodes = _buildJsonEpisodes(epList, step, ctx);
-      if (episodes.isEmpty) return;
-      final name = _render(step.str('sourceName') ?? '', ctx).trim();
-      ctx.run.sources.add(Source(episodes, name.isEmpty ? null : name));
-      return;
-    }
-
-    final sourcesList = jsonPath(data, step.str('sourcesPath') ?? '');
-    if (sourcesList is! List) return;
-
-    final epListKey = step.str('episodesKey') ?? 'episodes';
-    final sourceNameKey = step.str('sourceNameKey') ?? 'name';
-
-    for (var sourceIndex = 0; sourceIndex < sourcesList.length; sourceIndex++) {
-      final rawSource = sourcesList[sourceIndex];
-      if (rawSource is! Map) continue;
-      final epList = rawSource[epListKey];
-      if (epList is! List) continue;
-      final episodes = _buildJsonEpisodes(
-        epList,
-        step,
-        ctx,
-        sourceId: rawSource['id'],
-        sourceIndex: sourceIndex,
-      );
-      if (episodes.isNotEmpty) {
-        final name = rawSource[sourceNameKey]?.toString().trim();
-        ctx.run.sources.add(
-          Source(episodes, name?.isNotEmpty == true ? name : null),
+    for (var line = 0; line < (flat ? 1 : rows.length); line++) {
+      final group = !flat && rows[line] is Map ? rows[line] as Map : null;
+      final items = flat ? rows : group?[episodesKey];
+      if (items is! List) continue;
+      final lineId = group?['id']?.toString();
+      final lineIndex = line.toString();
+      final episodes = <Episode>[];
+      for (var i = 0; i < items.length; i++) {
+        final item = items[reverse ? items.length - 1 - i : i];
+        if (item is! Map && item is! String && item is! num) continue;
+        final fields = item is Map ? item : null;
+        if (episodeWhere is Map &&
+            !episodeWhere.entries.every(
+              (field) =>
+                  fields != null &&
+                  fields.containsKey(field.key) &&
+                  fields[field.key].toString() == field.value.toString(),
+            )) {
+          continue;
+        }
+        final rowId = fields == null ? item : fields['id'];
+        final id = renderId(
+          (key) => switch (key) {
+            'source_id' => lineId,
+            'source_index' => lineIndex,
+            'index' => '${i + 1}',
+            'id' when fields == null => rowId.toString(),
+            _ when fields != null && fields.containsKey(key) =>
+              fields[key]?.toString(),
+            _ => ctx.resolve(key),
+          },
         );
+        final trimmed = id.trim();
+        if (trimmed.isEmpty ||
+            trimmed.startsWith('%') &&
+                _decodeComponent(trimmed)?.trim().isEmpty == true) {
+          continue;
+        }
+        var name =
+            (nameKey == 'id' ? rowId : fields?[nameKey])?.toString().trim() ??
+            '';
+        if (name.isEmpty) {
+          name =
+              renderName?.call(
+                (key) => switch (key) {
+                  'index' => '${i + 1}',
+                  'index0' => '$i',
+                  'id' => rowId?.toString(),
+                  _ => ctx.resolve(key),
+                },
+              ) ??
+              'Episode ${i + 1}';
+        }
+        episodes.add(Episode(id, i, name));
+      }
+      if (episodes.isNotEmpty) {
+        final name =
+            (flat
+                    ? ctx.render(step.str('sourceName') ?? '')
+                    : group?[lineNameKey]?.toString() ?? '')
+                .trim();
+        yield Source(episodes, name.isEmpty ? null : name);
       }
     }
   }
 
   /// `maccmsApiEpisodes`：解析 MacCMS provide API 的播放线路。
   /// `vod_play_url` 以 `$$$` 分线路、`#` 分剧集、`$` 分标题与地址。
-  void _opMaccmsApiEpisodes(PipelineStep step, _PipelineContext ctx) {
-    ctx.sinkRuns++;
-    final data = ctx.json;
-    final list = jsonPath(data, step.str('listPath') ?? 'list');
-    if (list is! List || list.isEmpty) return;
-
-    final index = step.intValue('index') ?? 0;
-    if (index < 0 || index >= list.length) return;
-    final item = list[index];
+  Iterable<Source> _maccmsApiEpisodes(
+    PipelineStep step,
+    _PipelineRun ctx,
+  ) sync* {
+    var item = jsonPath(ctx.json, step.str('listPath') ?? 'list');
+    if (item is List) {
+      final index = step.intValue('index') ?? 0;
+      if (index < 0 || index >= item.length) return;
+      item = item[index];
+    }
     if (item is! Map) return;
 
-    final sourceNames =
-        item[step.str('fromKey') ?? 'vod_play_from']?.toString().split(
-          r'$$$',
-        ) ??
-        const <String>[];
-    final rawGroups = item[step.str('urlKey') ?? 'vod_play_url']
-        ?.toString()
-        .split(r'$$$');
-    if (rawGroups == null) return;
+    final urls = item[step.str('urlKey') ?? 'vod_play_url']?.toString() ?? '';
+    if (urls.isEmpty) return;
+    final names =
+        item[step.str('fromKey') ?? 'vod_play_from']?.toString() ?? '';
+    final sourceNames = _fields(names, r'$$$').iterator;
 
     final directOnly = step.flag('directOnly');
     final preferHls = step.flag('preferHls');
     final others = preferHls ? <Source>[] : null;
     final pageUrl = ctx.resolutionBase;
-    for (var sourceIndex = 0; sourceIndex < rawGroups.length; sourceIndex++) {
+    for (final (sourceIndex, group) in _fields(urls, r'$$$').indexed) {
+      final name = sourceNames.moveNext() ? sourceNames.current.trim() : '';
       final episodes = <Episode>[];
       var isHls = false;
-      for (final rawEntry in rawGroups[sourceIndex].split('#')) {
+      for (final rawEntry in _fields(group, '#')) {
         final separator = rawEntry.indexOf(r'$');
-        if (separator <= 0 || separator >= rawEntry.length - 1) continue;
-        final title = rawEntry.substring(0, separator).trim();
+        if (separator < 0) continue;
         final rawId = rawEntry
             .substring(separator + 1)
             .trim()
@@ -1205,15 +1256,12 @@ class PipelineInterpreter {
         final isDirect = _httpSchemePattern.hasMatch(rawId);
         if (directOnly && !isDirect) continue;
         final episodeId = isDirect
-            ? VideoUrlExtractor.normalizeResolvedUrl(
-                rawId,
-                pageUrl,
-                preserveMagnet: true,
-              )
+            ? VideoUrlExtractor.normalizeResolvedUrl(rawId, pageUrl)
             : rawId;
         if (preferHls && !isHls) {
-          isHls = episodeId.toLowerCase().contains('.m3u8');
+          isHls = VideoUrlExtractor.isHlsUrl(episodeId);
         }
+        final title = rawEntry.substring(0, separator).trim();
         episodes.add(
           Episode(
             episodeId,
@@ -1223,90 +1271,30 @@ class PipelineInterpreter {
         );
       }
       if (episodes.isEmpty) continue;
-      final rawName = sourceIndex < sourceNames.length
-          ? sourceNames[sourceIndex].trim()
-          : '';
-      (others != null && !isHls ? others : ctx.run.sources).add(
-        Source(episodes, rawName.isEmpty ? '线路${sourceIndex + 1}' : rawName),
+      final source = Source(
+        episodes,
+        name.isEmpty ? '线路${sourceIndex + 1}' : name,
       );
+      if (others != null && !isHls) {
+        others.add(source);
+      } else {
+        yield source;
+      }
     }
-    if (others != null) ctx.run.sources.addAll(others);
+    if (others != null) yield* others;
   }
 
-  List<Episode> _buildJsonEpisodes(
-    List<dynamic> epList,
-    PipelineStep step,
-    _PipelineContext ctx, {
-    Object? sourceId,
-    int sourceIndex = 0,
-  }) {
-    final epNameKey =
-        step.str('episodeNameKey') ?? step.str('nameKey') ?? 'name';
-    final idTemplate =
-        step.str('episodeIdTemplate') ??
-        step.str('detailUrlTemplate') ??
-        '{id}';
-    final plainIdTemplate = idTemplate == '{id}';
-    final rawIdTemplate = idTemplate == '{id:raw}';
-    final sourceIdText = sourceId?.toString() ?? '';
-    final sourceIndexText = sourceIndex.toString();
-    final episodes = <Episode>[];
-    final reverse = step.flag('reverse');
-    final nameTemplate = step.str('episodeNameTemplate');
-    for (var i = 0; i < epList.length; i++) {
-      final item = epList[reverse ? epList.length - 1 - i : i];
-      if (item is! Map && item is! String && item is! num) continue;
-      final fields = item is Map ? item : null;
-      final itemId = fields == null ? item : fields['id'];
-      final String id;
-      if (plainIdTemplate || rawIdTemplate) {
-        id =
-            itemId?.toString() ??
-            (fields!.containsKey('id') ? '' : ctx.vars['id'] ?? '');
-      } else {
-        id = renderTemplate(
-          idTemplate,
-          (name) => switch (name) {
-            'source_id' => sourceIdText,
-            'source_index' => sourceIndexText,
-            'index' => (i + 1).toString(),
-            'id' when fields == null => itemId.toString(),
-            _ when fields != null && fields.containsKey(name) =>
-              fields[name]?.toString(),
-            'url' => ctx.currentString,
-            _ => ctx.vars[name],
-          },
-        );
-      }
-      final trimmed = id.trim();
-      if (trimmed.isEmpty ||
-          (!plainIdTemplate &&
-              trimmed.startsWith('%') &&
-              _decodeComponent(trimmed)?.trim().isEmpty == true)) {
-        continue;
-      }
-      final epId = plainIdTemplate ? Uri.encodeComponent(id) : id;
-      var title =
-          (epNameKey == 'id' ? itemId : fields?[epNameKey])
-              ?.toString()
-              .trim() ??
-          '';
-      if (title.isEmpty) {
-        title = nameTemplate == null
-            ? 'Episode ${i + 1}'
-            : _render(
-                nameTemplate,
-                ctx,
-                extra: {
-                  'index': '${i + 1}',
-                  'index0': '$i',
-                  'id': itemId?.toString(),
-                },
-              );
-      }
-      episodes.add(Episode(epId, i, title));
+  static Iterable<String> _fields(String text, String separator) sync* {
+    var start = 0;
+    for (
+      var end = text.indexOf(separator);
+      end >= 0;
+      end = text.indexOf(separator, start)
+    ) {
+      yield text.substring(start, end);
+      start = end + separator.length;
     }
-    return episodes;
+    yield text.substring(start);
   }
 
   static String? _decodeComponent(String text, {bool form = false}) {
@@ -1319,37 +1307,19 @@ class PipelineInterpreter {
     }
   }
 
-  /// `videoUrl`：从当前内容中择优提取视频直链。
-  ///
-  /// 提取失败时把当前值清空：否则页面 HTML 会残留为「当前值」，
-  /// 既让 `first` 误判分支成功（跳过 sniff 等后备分支），又会被
-  /// runPlayMedia 当作 URL 返回垃圾。
-  void _opVideoUrl(PipelineStep step, _PipelineContext ctx) {
-    final raw = ctx.currentString.trim();
-    String url = '';
-    if (_httpSchemePattern.hasMatch(raw) &&
-        !raw.contains('<html') &&
-        !raw.contains('{')) {
-      url = raw;
-    } else {
-      url = VideoUrlExtractor.extractBest(raw, ctx.resolutionBase);
-    }
-    ctx.value = url;
-  }
-
   /// `setMediaHeaders`：从当前 JSON 值中提取播放器请求头并设置到 ctx。
   /// `jsonPath`：headers 对象在 JSON 中的点路径（如 `data.headers`）。
   /// `headers`：可选的静态头，会与动态头合并（动态头优先）。
   /// `remove`：要从媒体请求头里去掉的字段（如第三方 CDN 不接受站点 Referer）；
   /// 记为空白值，由适配器合并规则头后统一剔除。
-  void _opSetMediaHeaders(PipelineStep step, _PipelineContext ctx) {
+  void _opSetMediaHeaders(PipelineStep step, _PipelineRun ctx) {
     final staticHeaders = _renderMap(step.params['headers'], ctx);
     Map<String, String>? updated = staticHeaders.isEmpty ? null : staticHeaders;
     final path = step.str('jsonPath') ?? '';
     if (path.isNotEmpty) {
       final headers = jsonPath(ctx.json, path);
       if (headers is Map) {
-        updated ??= Map<String, String>.of(ctx.mediaHeaders);
+        updated ??= Map<String, String>.of(ctx.media.headers);
         for (final entry in headers.entries) {
           updated[entry.key.toString()] = entry.value?.toString() ?? '';
         }
@@ -1357,24 +1327,26 @@ class PipelineInterpreter {
     }
     final removed = step.strList('remove');
     if (removed.isNotEmpty) {
-      updated ??= Map<String, String>.of(ctx.mediaHeaders);
+      updated ??= Map<String, String>.of(ctx.media.headers);
       for (final name in removed) {
         final key = name.trim();
         if (key.isNotEmpty) updated[key] = '';
       }
     }
-    if (updated != null) ctx.mediaHeaders = updated;
-    if (step.params.containsKey('cookieNames')) {
-      ctx.cookieNames = step.strList('cookieNames');
-    }
-    if (step.params.containsKey('cookiePrefixes')) {
-      ctx.cookiePrefixes = step.strList('cookiePrefixes');
-    }
+    ctx.media = (
+      headers: updated ?? ctx.media.headers,
+      cookieNames: step.params.containsKey('cookieNames')
+          ? step.strList('cookieNames')
+          : ctx.media.cookieNames,
+      cookiePrefixes: step.params.containsKey('cookiePrefixes')
+          ? step.strList('cookiePrefixes')
+          : ctx.media.cookiePrefixes,
+    );
   }
 
   /// `playerAaaa`：提取 MacCMS `player_aaaa` 变量 JSON 中的 url 键。
   /// 按 MacCMS 约定处理 `encrypt` 字段：0=原样，1=URL 编码，2=Base64+URL 编码。
-  void _opPlayerAaaa(PipelineStep step, _PipelineContext ctx) {
+  void _opPlayerAaaa(PipelineStep step, _PipelineRun ctx) {
     final html = ctx.currentString;
     final variable = RegExp.escape(step.str('var') ?? 'player_aaaa');
     final key = step.str('key') ?? 'url';
@@ -1393,9 +1365,9 @@ class PipelineInterpreter {
   /// 描述重排方式。重排后的 secret 与规则提供的 `salt` 拼接取 MD5；前 16
   /// 字符作为 IV、后 16 字符作为 key，以 AES-CBC/PKCS7 解密 `config.url`。
   /// Mgnacg 使用这一协议，站点差异由规则提供的 salt 表达。
-  void _opPlayerDecrypt(PipelineStep step, _PipelineContext ctx) {
+  void _opPlayerDecrypt(PipelineStep step, _PipelineRun ctx) {
     final html = ctx.currentString;
-    final salt = _render(step.str('salt') ?? '', ctx);
+    final salt = ctx.render(step.str('salt') ?? '');
     if (html.isEmpty || salt.isEmpty) {
       ctx.value = '';
       return;
@@ -1415,7 +1387,7 @@ class PipelineInterpreter {
           charsetSelector != null ||
           viewportId.isEmpty ||
           charsetId.isEmpty) {
-        final document = ctx.run.htmlParser.documentFor(html);
+        final document = ctx.htmlParser.documentFor(html);
         viewportId =
             document
                 .querySelector(viewportSelector ?? 'meta[name="viewport"]')
@@ -1503,25 +1475,24 @@ class PipelineInterpreter {
   }
 
   /// `sniff`：WebView 渲染或嗅探直链。
-  Future<void> _opSniff(PipelineStep step, _PipelineContext ctx) async {
-    if (!ctx.run.host.allowWebview) {
+  Future<void> _opSniff(PipelineStep step, _PipelineRun ctx) async {
+    if (!ctx.host.allowWebview) {
       ctx.value = '';
       return;
     }
-    final url = step.str('url') != null
-        ? VideoUrlExtractor.toAbsolute(
-            _render(step.str('url')!, ctx),
-            ctx.baseUrl,
-          )
-        : ctx.currentString;
+    final link = ctx.render(step.str('url'));
+    final url = VideoUrlExtractor.toAbsolute(link, ctx.baseFor(link));
     if (url.isEmpty) {
       ctx.value = '';
       return;
     }
-    if ((step.str('goal') ?? 'video') == 'html') {
-      final readyPatternText = step.str('readyRegex') == null
-          ? ''
-          : _render(step.str('readyRegex')!, ctx);
+    final htmlGoal = step.str('goal') == 'html';
+    final timeout = Duration(
+      milliseconds: (step.intValue('timeoutMs') ?? (htmlGoal ? 30000 : 60000))
+          .clamp(1000, 120000),
+    );
+    if (htmlGoal) {
+      final readyPatternText = ctx.render(step.str('readyRegex') ?? '');
       RegExp? readyPattern;
       if (readyPatternText.isNotEmpty) {
         try {
@@ -1536,12 +1507,12 @@ class PipelineInterpreter {
       }
       final readyContains = step
           .strList('readyContains')
-          .map((value) => _render(value, ctx).toLowerCase())
+          .map((value) => ctx.render(value).toLowerCase())
           .where((value) => value.isNotEmpty)
           .toList(growable: false);
       final rejectContains = step
           .strList('rejectContains')
-          .map((value) => _render(value, ctx).toLowerCase())
+          .map((value) => ctx.render(value).toLowerCase())
           .where((value) => value.isNotEmpty)
           .toList(growable: false);
       final hasReadyCondition =
@@ -1557,33 +1528,35 @@ class PipelineInterpreter {
             (lower != null && readyContains.any(lower.contains));
       }
 
-      final timeoutMs = (step.intValue('timeoutMs') ?? 30000)
-          .clamp(1000, 120000)
-          .toInt();
-      final settleMs = (step.intValue('settleMs') ?? 0).clamp(0, 30000).toInt();
-      ctx.value = await ctx.run.host.renderWithWebview(
+      final settleMs = (step.intValue('settleMs') ?? 0).clamp(0, 30000);
+      ctx.value = await ctx.host.renderWithWebview(
         url,
         isReady: hasReadiness ? isReady : null,
-        timeout: Duration(milliseconds: timeoutMs),
+        timeout: timeout,
         settleDelay: Duration(milliseconds: settleMs),
       );
+      ctx.loadedUrl = url;
     } else {
-      ctx.value = await ctx.run.host.sniffWithWebview(url);
+      ctx.value = await ctx.host.sniffWithWebview(
+        url,
+        timeout: timeout,
+        stopWhenVisible: step.str('stopWhenVisible'),
+      );
     }
   }
 
   /// `hhPlayer`：iframe URL 带加密地址，页面带时间戳与映射过的 base64 key，
   /// 三者以表单提交到 API 换取直链。
-  Future<void> _opHhPlayer(PipelineStep step, _PipelineContext ctx) async {
+  Future<void> _opHhPlayer(PipelineStep step, _PipelineRun ctx) async {
     final iframeUrl = ctx.currentString;
     if (iframeUrl.isEmpty) {
       ctx.value = '';
       return;
     }
 
-    final iframeHtml = await ctx.run.host.fetch(
-      VideoUrlExtractor.toAbsolute(iframeUrl, ctx.baseUrl),
-      priority: ctx.run.priority,
+    final iframeHtml = await ctx.host.fetch(
+      VideoUrlExtractor.toAbsolute(iframeUrl, ctx.baseFor(iframeUrl)),
+      priority: ctx.priority,
     );
     SourceOperation.check();
 
@@ -1626,7 +1599,7 @@ class PipelineInterpreter {
 
     final headers = _renderMap(step.params['headers'], ctx);
     final response = _asJson(
-      await ctx.run.host.fetch(
+      await ctx.host.fetch(
         VideoUrlExtractor.toAbsolute(step.str('apiUrl') ?? '', ctx.baseUrl),
         method: 'POST',
         contentType: step.str('contentType') ?? 'form',
@@ -1639,7 +1612,7 @@ class PipelineInterpreter {
               entry.key.toString(): entry.value.toString(),
         },
         headers: headers.isEmpty ? null : headers,
-        priority: ctx.run.priority,
+        priority: ctx.priority,
       ),
     );
     final code = jsonPath(response, step.str('codePath') ?? 'code');
@@ -1649,27 +1622,6 @@ class PipelineInterpreter {
         ? jsonPath(response, step.str('urlPath') ?? 'url')?.toString().trim() ??
               ''
         : '';
-  }
-
-  /// `torrentRecords`：从 BT 资源站 HTML 解析种子记录。
-  ///
-  /// `mode: series`（search 阶段）按番名分组产出 Series；
-  /// `mode: episodes`（detail 阶段）按字幕组分组产出 Source。
-  void _opTorrentRecords(PipelineStep step, _PipelineContext ctx) {
-    ctx.sinkRuns++;
-    final html = ctx.currentString;
-    if (html.trim().isEmpty) return;
-
-    final parser = TorrentRecordParser(
-      document: ctx.run.htmlParser.documentFor(html),
-      params: step.params,
-      baseUrl: ctx.baseUrl,
-    );
-    if ((step.str('mode') ?? 'series').toLowerCase() == 'episodes') {
-      ctx.run.sources.addAll(parser.parseSources(contextUrl: ctx.pageUrl));
-    } else {
-      parser.parseSeries().forEach(ctx.run.addSeries);
-    }
   }
 
   String _encodeLittleEndianBaseN(int value, String alphabet) {
@@ -1710,11 +1662,11 @@ class PipelineInterpreter {
     return false;
   }
 
-  Map<String, String> _renderMap(Object? raw, _PipelineContext ctx) {
+  Map<String, String> _renderMap(Object? raw, _PipelineRun ctx) {
     if (raw is! Map) return const <String, String>{};
     return <String, String>{
       for (final entry in raw.entries)
-        entry.key.toString(): _render(entry.value.toString(), ctx),
+        entry.key.toString(): ctx.render(entry.value.toString()),
     };
   }
 
@@ -1722,30 +1674,37 @@ class PipelineInterpreter {
   /// 并做 URL 编码（除非用 `{name:raw}`）。
   static String renderTemplate(
     String template,
-    String? Function(String name) resolve,
-  ) {
-    if (!template.contains('{')) return template;
-    return template.replaceAllMapped(_templatePattern, (m) {
-      final name = m.group(1)!;
-      final raw = m.group(2) != null;
-      final value = resolve(name) ?? '';
-      return raw ? value : Uri.encodeComponent(value);
-    });
-  }
+    String? Function(String) resolve,
+  ) => template.contains('{') ? _compileTemplate(template)(resolve) : template;
 
-  /// 渲染字符串模板：把 `{name}` 替换为变量值。
-  /// 内置变量：keyword/seriesId/episodeId/baseUrl/timestamp/url（当前字符串值）；
-  /// keyword 会做 URL 编码（除非用 `{keyword:raw}`）。
-  String _render(
-    String template,
-    _PipelineContext ctx, {
-    Map<String, String?>? extra,
-  }) {
-    return renderTemplate(template, (name) {
-      if (extra != null && extra.containsKey(name)) return extra[name];
-      if (name == 'url') return ctx.currentString;
-      return ctx.vars[name];
-    });
+  // Resolve only the fields per row. Literal spans are shared by the whole list.
+  static String Function(_Lookup) _compileTemplate(String template) {
+    var end = 0;
+    final fields = <(String, String, bool)>[];
+    for (final m in _templatePattern.allMatches(template)) {
+      fields.add((template.substring(end, m.start), m[1]!, m[2] != null));
+      end = m.end;
+    }
+    if (fields.isEmpty) return (_) => template;
+    final tail = template.substring(end);
+    if (fields.length == 1) {
+      final (prefix, key, raw) = fields.single;
+      return (lookup) {
+        final value = lookup(key) ?? '';
+        final field = raw ? value : Uri.encodeComponent(value);
+        return prefix.isEmpty && tail.isEmpty ? field : '$prefix$field$tail';
+      };
+    }
+    return (lookup) {
+      final text = StringBuffer();
+      for (final (prefix, key, raw) in fields) {
+        final value = lookup(key) ?? '';
+        text
+          ..write(prefix)
+          ..write(raw ? value : Uri.encodeComponent(value));
+      }
+      return (text..write(tail)).toString();
+    };
   }
 
   bool _isNonEmpty(Object? value) {
@@ -1862,7 +1821,7 @@ class PipelineInterpreter {
       start + 1,
       fragment < 0 ? null : fragment,
     );
-    for (final pair in query.split('&')) {
+    for (final pair in _fields(query, '&')) {
       final eq = pair.indexOf('=');
       final rawName = eq < 0 ? pair : pair.substring(0, eq);
       String decodedName;

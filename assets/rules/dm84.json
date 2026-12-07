@@ -37,8 +37,7 @@
       ],
       "tabSelectors": [
         "ul.tab_control.play_from > li"
-      ],
-      "reverseEpisodes": true
+      ]
     }
   ],
   "play": [

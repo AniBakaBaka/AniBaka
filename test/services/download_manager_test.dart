@@ -189,6 +189,12 @@ void main() {
       expect(map.assets.first.byteRange, (offset: 4, length: 2));
       expect(map.parts, ['map_000.mp4', 'segment_00000.m4s']);
       expect(map.localContent, contains('#EXT-X-MAP:URI="map_000.mp4"\n'));
+      const key =
+          '#EXT-X-KEY:METHOD=AES-128,URI="data:application/octet-stream;base64,AA=="';
+      final inline = planHlsDownload(uri, '#EXTM3U\n$key\na.ts');
+      expect(inline.localContent, contains('$key\n'));
+      expect(inline.assets.single.url, uri.resolve('a.ts').toString());
+      expect(inline.parts, isNull);
       for (final tag in [
         '#EXT-X-KEY:METHOD=AES-128,URI="a.key"',
         '#EXT-X-DISCONTINUITY',

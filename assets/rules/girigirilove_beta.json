@@ -35,17 +35,8 @@
       "url": "https://m3u8.girigirilove.com/api.php/Vod/get_detail?vod_id={url:raw}&user_id="
     },
     {
-      "op": "regex",
-      "pattern": "\"info\"\\s*:\\s*(\\{[\\s\\S]*\\})\\s*\\}\\s*$",
-      "group": 1
-    },
-    {
-      "op": "template",
-      "value": "[{url:raw}]"
-    },
-    {
       "op": "maccmsApiEpisodes",
-      "listPath": "",
+      "listPath": "info",
       "directOnly": true
     }
   ],

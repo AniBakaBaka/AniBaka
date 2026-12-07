@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -16,7 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   test(
     'selected file spans pieces: out of order, corrupt data, retry and read',
-    () {
+    () async {
       final bytes = Uint8List.fromList(List.generate(70000, (i) => i % 251));
       final meta = _metadata(
         bytes,
@@ -36,7 +37,7 @@ void main() {
           },
         ],
       );
-      final pm = PieceManager(metadata: meta, targetFileIndex: 1);
+      final pm = PieceManager(metadata: meta, targetFile: meta.videoFile!);
       addTearDown(pm.dispose);
       final available = Uint8List.fromList([0xe0]);
       final first = pm.nextBlock(available)!;
@@ -47,6 +48,7 @@ void main() {
       expect(pm.nextBlock(available)!.begin, 0);
 
       pm.onBlockReceived(0, 0, Uint8List(16384));
+      expect(pm.readPieceBlock(0, 0, 1), isNull);
       pm.onBlockReceived(0, 16384, Uint8List.sublistView(bytes, 16384, 32768));
       expect(pm.hasPiece(0), isFalse);
       expect(pm.downloadedBytes, 0);
@@ -59,18 +61,54 @@ void main() {
       expect(pm.nextBlock(Uint8List.fromList([0x20])), isNull);
       _receivePiece(pm, bytes, 0);
       expect(pm.contiguousBytes, 32768 - 17000);
-      expect(pm.readFileData(0, 50000), isNull);
+      final range = StreamIterator(pm.readFile(0, 50000));
+      addTearDown(range.cancel);
+      expect(await range.moveNext(), isTrue);
+      expect(range.current, bytes.sublist(17000, 32768));
+      final next = range.moveNext();
       _receivePiece(pm, bytes, 1);
       expect(pm.isComplete, isTrue);
       expect(pm.isReadyToPlay, isTrue);
-      expect(pm.progress, 1);
       expect(pm.downloadedBytes, 50000);
       expect(pm.verifiedBytes, 70000);
       expect(pm.contiguousBytes, 50000);
-      expect(pm.readFileData(0, 50000), bytes.sublist(17000, 67000));
+      expect(await next, isTrue);
+      expect(range.current, bytes.sublist(32768, 67000));
+      expect(await range.moveNext(), isFalse);
       expect(pm.readPieceBlock(2, 0, 4464), bytes.sublist(65536));
     },
   );
+
+  test('sessions for the same torrent own independent verified caches', () {
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final meta = _metadata(bytes);
+    final first = PieceManager(metadata: meta, targetFile: meta.videoFile!);
+    addTearDown(first.dispose);
+    _receivePiece(first, bytes, 0);
+    final second = PieceManager(metadata: meta, targetFile: meta.videoFile!);
+    addTearDown(second.dispose);
+    expect(first.readPieceBlock(0, 0, 3), bytes);
+    _receivePiece(second, bytes, 0);
+    first.dispose();
+    expect(second.readPieceBlock(0, 0, 3), bytes);
+  });
+
+  test('only active range readers give a missing piece priority', () async {
+    final bytes = Uint8List.fromList([1, 2, 3, 4]);
+    final meta = _metadata(bytes, pieceLength: 1);
+    final pm = PieceManager(metadata: meta, targetFile: meta.videoFile!);
+    addTearDown(pm.dispose);
+    _receivePiece(pm, bytes, 0);
+    final seek = pm.readFile(3, 4).first;
+    final abandoned = pm.readFile(2, 3).listen((_) => fail('cancelled range'));
+    expect(await pm.readFile(0, 1).first, [1]);
+    await abandoned.cancel();
+    final peer = Uint8List.fromList([0xf0]);
+    expect(pm.nextBlock(peer)!.pieceIndex, 3);
+    _receivePiece(pm, bytes, 3);
+    expect(await seek, [4]);
+    expect(pm.nextBlock(peer)!.pieceIndex, 1);
+  });
 
   test('piece selection respects sparse peers and nonzero bitmap origin', () {
     final bytes = Uint8List(12 * 16384);
@@ -88,7 +126,7 @@ void main() {
         },
       ],
     );
-    final pm = PieceManager(metadata: meta, targetFileIndex: 1);
+    final pm = PieceManager(metadata: meta, targetFile: meta.videoFile!);
     addTearDown(pm.dispose);
     final peer = Uint8List.fromList([0xff, 0x20]);
     final request = pm.nextBlock(peer)!;
@@ -118,7 +156,20 @@ void main() {
       final meta = TorrentMetadata.fromBytes(torrent);
       expect(meta.infoHash, sha1.convert(rawInfo).bytes);
       expect(meta.rawInfoBytes, rawInfo);
-      expect(meta.findVideoFileIndex(), isNull);
+      expect(meta.videoFile, isNull);
+      final hash = Digest(meta.infoHash);
+      expect(
+        MagnetLink.parse('magnet:?xt=urn:btih:$hash&xt=urn:btmh:1220').infoHash,
+        meta.infoHash,
+      );
+      expect(
+        MagnetLink.parse('magnet:?xt=urn:btih:${'A' * 32}').infoHash,
+        Uint8List(20),
+      );
+      expect(
+        () => MagnetLink.parse('magnet:?xt=urn:btih:${'g' * 40}'),
+        throwsFormatException,
+      );
     },
   );
 
@@ -133,15 +184,16 @@ void main() {
       });
       final queries = <Map<String, String>>[];
       server.listen((request) async {
-        queries.add(request.uri.queryParameters);
+        queries.add(Uri.splitQueryString(request.uri.query, encoding: latin1));
         request.response.add(
           Bencode.encode({'interval': 47, 'peers': _compactPeer(34567)}),
         );
         await request.response.close();
       });
-      final url = 'http://127.0.0.1:${server.port}/announce';
+      final url = 'http://127.0.0.1:${server.port}/announce?key=x%2By#tracker';
+      final hash = Uint8List(20)..setAll(0, [0xff, 0x80, 0x20, 0x2b, 0x26]);
       final result = await client.announce(
-        infoHash: Uint8List(20),
+        infoHash: hash,
         trackers: [url, url],
         left: 8192,
         downloaded: 32768,
@@ -149,6 +201,8 @@ void main() {
         port: 45678,
       );
       expect(queries, hasLength(1));
+      expect(queries.single['key'], 'x+y');
+      expect(queries.single['info_hash']!.codeUnits, hash);
       expect(queries.single['left'], '8192');
       expect(queries.single['downloaded'], '32768');
       expect(queries.single['uploaded'], '99');
@@ -247,6 +301,14 @@ void main() {
             }),
           ),
         );
+        wire.send(
+          _extended(
+            0,
+            Bencode.encode({
+              'm': {'other': 2},
+            }),
+          ),
+        );
         final requested = <int>{};
         while (requested.length < 3) {
           final message = await wire.message();
@@ -291,6 +353,91 @@ void main() {
     },
   );
 
+  test(
+    'an idle peer takes over the last outstanding block on disconnect',
+    () async {
+      final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final service = TorrentService();
+      addTearDown(() async {
+        await service.dispose();
+        await http.close(force: true);
+        await listener.close();
+      });
+      final meta = _metadata(Uint8List.fromList([42]));
+      final listenPort = Completer<int>();
+      http.listen((request) async {
+        if (request.uri.path == '/a.torrent') {
+          request.response.add(
+            Bencode.encode({
+              'announce': 'http://127.0.0.1:${http.port}/announce',
+              'info': Bencode.decode(meta.rawInfoBytes),
+            }),
+          );
+        } else {
+          if (!listenPort.isCompleted) {
+            final query = Uri.splitQueryString(
+              request.uri.query,
+              encoding: latin1,
+            );
+            listenPort.complete(int.parse(query['port']!));
+          }
+          request.response.add(
+            Bencode.encode({
+              'interval': 3600,
+              'peers': _compactPeer(listener.port),
+            }),
+          );
+        }
+        await request.response.close();
+      });
+      final playback = service.resolvePlaybackUrl(
+        'http://127.0.0.1:${http.port}/a.torrent',
+      );
+      final owner = _Wire(await listener.first);
+      addTearDown(owner.close);
+      final handshake = await owner.read(68);
+      final available = _message(
+        BtMessage.bitfield,
+        Uint8List.fromList([0x80]),
+      );
+      owner
+        ..send(handshake)
+        ..send(available)
+        ..send(_message(BtMessage.unchoke));
+      await owner.message(BtMessage.request);
+
+      final idle = _Wire(
+        await Socket.connect(
+          InternetAddress.loopbackIPv4,
+          await listenPort.future,
+        ),
+      );
+      addTearDown(idle.close);
+      idle.send(handshake);
+      expect(await idle.read(68), handshake);
+      idle
+        ..send(available)
+        ..send(_message(BtMessage.unchoke))
+        ..send(
+          _extended(
+            0,
+            Bencode.encode({
+              'm': {'ut_metadata': 3},
+            }),
+          ),
+        )
+        ..send(_extended(1, Bencode.encode({'msg_type': 0, 'piece': 0})));
+      // Metadata reply confirms the engine processed the second peer's unchoke.
+      while ((await idle.message(BtMessage.extended))[1] != 3) {}
+      await owner.close();
+      final request = await idle.message(BtMessage.request);
+      expect(ByteData.sublistView(request, 1).getUint32(8), 1);
+      idle.send(_message(BtMessage.piece, Uint8List(9)..[8] = 42));
+      expect(await playback, startsWith('http://127.0.0.1:'));
+    },
+  );
+
   for (final magnet in [false, true]) {
     test(
       '${magnet ? 'magnet xs' : 'torrent URL'} resolves through tracker and peer to verified HTTP ranges',
@@ -314,10 +461,7 @@ void main() {
           'announce': 'http://127.0.0.1:${http.port}/announce',
           'info': Bencode.decode(meta.rawInfoBytes),
         });
-        expect(
-          TorrentMetadata.fromBytes(torrent).infoHashHex,
-          meta.infoHashHex,
-        );
+        expect(TorrentMetadata.fromBytes(torrent).infoHash, meta.infoHash);
         http.listen((request) async {
           request.response.add(
             request.uri.path == '/file.torrent'
@@ -367,7 +511,7 @@ void main() {
         final source = 'http://127.0.0.1:${http.port}/file.torrent';
         final url = await service.resolvePlaybackUrl(
           magnet
-              ? 'MAGNET:?xt=urn:btih:${meta.infoHashHex}&xs=${Uri.encodeQueryComponent(source)}'
+              ? 'MAGNET:?xt=urn:btih:${Digest(meta.infoHash)}&xs=${Uri.encodeQueryComponent(source)}'
               : source,
         );
         await serving;
@@ -432,21 +576,18 @@ void main() {
   test(
     'HTTP requests for a disposed cache terminate without a stall timer',
     () async {
-      final pm = PieceManager(
-        metadata: _metadata(Uint8List(32768)),
-        targetFileIndex: 0,
-      );
-      final server = TorrentStreamServer();
+      final meta = _metadata(Uint8List(32768));
+      final pm = PieceManager(metadata: meta, targetFile: meta.videoFile!);
+      final server = await TorrentStreamServer.bind(pm);
       final client = HttpClient();
       addTearDown(() async {
         client.close(force: true);
         await server.stop();
         pm.dispose();
       });
-      await server.start(pm);
-      final waiting = pm.nextProgress;
+      final waiting = pm.readFile(0, 1).isEmpty;
       pm.dispose();
-      await waiting;
+      expect(await waiting, isTrue);
       final request = await client.getUrl(Uri.parse(server.streamUrl));
       // A closed cache produces a terminated response, never another 60s wait.
       await expectLater(
@@ -459,10 +600,8 @@ void main() {
   test(
     'peer deadlines retry stalled requests and disconnect releases ownership',
     () async {
-      final pm = PieceManager(
-        metadata: _metadata(Uint8List(98304), pieceLength: 98304),
-        targetFileIndex: 0,
-      );
+      final meta = _metadata(Uint8List(98304), pieceLength: 98304);
+      final pm = PieceManager(metadata: meta, targetFile: meta.videoFile!);
       final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final disconnected = Completer<void>();
       final peer = PeerConnection(
@@ -563,22 +702,20 @@ TorrentMetadata _metadata(
 }
 
 void _receivePiece(PieceManager pm, Uint8List data, int piece) {
+  final available = Uint8List((pm.metadata.pieceCount + 7) ~/ 8)
+    ..[piece ~/ 8] = 0x80 >> (piece % 8);
+  while (pm.nextBlock(available) != null) {}
   final start = piece * pm.metadata.pieceLength;
-  for (
-    var begin = 0;
-    begin < pm.metadata.pieceSize(piece);
-    begin += PieceManager.blockSize
-  ) {
+  final size = pm.metadata.pieceSize(piece);
+  for (var block = (size - 1) ~/ PieceManager.blockSize; block >= 0; block--) {
+    final begin = block * PieceManager.blockSize;
     pm.onBlockReceived(
       piece,
       begin,
       Uint8List.sublistView(
         data,
         start + begin,
-        math.min(
-          start + begin + PieceManager.blockSize,
-          start + pm.metadata.pieceSize(piece),
-        ),
+        math.min(start + begin + PieceManager.blockSize, start + size),
       ),
     );
   }
@@ -624,12 +761,13 @@ class _Wire {
     return bytes;
   }
 
-  Future<Uint8List> message() async {
-    var length = 0;
-    while (length == 0) {
-      length = ByteData.sublistView(await read(4)).getUint32(0);
+  Future<Uint8List> message([int? type]) async {
+    while (true) {
+      final length = ByteData.sublistView(await read(4)).getUint32(0);
+      if (length == 0) continue;
+      final bytes = await read(length);
+      if (type == null || bytes[0] == type) return bytes;
     }
-    return read(length);
   }
 
   void send(Uint8List data) => socket.add(data);

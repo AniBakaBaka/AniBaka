@@ -6,9 +6,9 @@
       "key": "2kdm",
       "title": "MuteFun动漫 (2kdm)",
       "by": "auto-generator",
-      "rev": 6,
+      "rev": 8,
       "intro": "MuteFun动漫网站-无声乐趣，提供日漫、美漫、特摄、日剧等高清在线观看。",
-      "site": "https://www.2kdm.com/",
+      "site": "https://www.mutedm.com/",
       "badge": "https://image1.ljcdn.com/materials/cmsapi/1a5b58f50c23e5475dc6a8bb827035e2.png",
       "labels": [
         "anime",
@@ -17,13 +17,13 @@
       ],
       "ref": "2kdm.json",
       "engine": "anx-rule/2",
-      "sha256": "a189590ff2bcf38511531c8434106d30a09ee2b93d75aaab2108e8734d1b5eba"
+      "sha256": "76d97be8b0859c3d533eedbb60513a4ca539bed613e681ab0e60baa283397a4a"
     },
     {
       "key": "7sefun",
       "title": "七色番",
       "by": "anibaka",
-      "rev": 9,
+      "rev": 11,
       "intro": "七色番提供最新番剧TV、剧场版在线高速播放，每日及时更新，是动漫迷的不二选择！",
       "site": "https://www.7sefun.top/",
       "badge": "https://www.7sefun.top/pc/img/favicon.ico",
@@ -34,13 +34,13 @@
       ],
       "ref": "7sefun.json",
       "engine": "anx-rule/2",
-      "sha256": "2b9a79d9bfffa386e8804c3095433a577c8a43f92741964889be57a41f585330"
+      "sha256": "c0ea9d78a06070e4a011d04ea467dd03fee580ed1e7a6c57488858f0bc473144"
     },
     {
       "key": "akianime",
       "title": "AkiAnime",
       "by": "anibaka",
-      "rev": 8,
+      "rev": 11,
       "intro": "萌番 AkiAnime 动漫源，源网址 https://www.akianime.com/",
       "site": "https://www.akianime.com/",
       "badge": "https://www.akianime.com/template/dsn2/static/img/ico.png",
@@ -51,13 +51,13 @@
       ],
       "ref": "akianime.json",
       "engine": "anx-rule/2",
-      "sha256": "d0c50f9a83da3a0d5c3bdc50fa0fae0124bbd2e689e1031c13811fb65fd92073"
+      "sha256": "183e04fee658573420e35f7d3798779aba4f5b32015839f4d6018f615d6e0bc9"
     },
     {
       "key": "dm84",
       "title": "DM84",
       "by": "anibaka",
-      "rev": 3,
+      "rev": 4,
       "intro": "DM84 动漫视频源。",
       "site": "https://dmbus.cc/",
       "badge": "https://dmbus.cc/favicon.ico",
@@ -68,30 +68,30 @@
       ],
       "ref": "dm84.json",
       "engine": "anx-rule/2",
-      "sha256": "f343f14ec4ec3ab261832055d4a289f4bdf148f7f0d2458e685c3bc037d311a1"
+      "sha256": "4323c915831e88ea8ae8340e79dc0c1c30a2fe0418be590c4daacbf100893054"
     },
     {
       "key": "fsdm02",
       "title": "番薯动漫",
       "by": "anibaka",
-      "rev": 3,
-      "intro": "番薯动漫视频源",
-      "site": "https://dm.fsdm02.com/",
+      "rev": 6,
+      "intro": "通过番薯动漫搜索建议 API 查询，分集和播放使用站方详情页和播放器。",
+      "site": "https://www.fsdm02.com/",
       "badge": "https://p0.ssl.qhimg.com/t016852bd7df93fb9de.png",
       "labels": [
         "anime",
-        "无广告",
-        "高清"
+        "WebView",
+        "API 搜索"
       ],
       "ref": "fsdm02.json",
       "engine": "anx-rule/2",
-      "sha256": "c632d0dac721353b545b30cbeb6e6e274404a646b9030d5aa365750edc0ababc"
+      "sha256": "5186ea4b7ddab012fa408c98a255e02897f870f15a3f66ea7cfc3fb4b9ca121a"
     },
     {
       "key": "girigirilove",
       "title": "GirigiriLove",
       "by": "anibaka",
-      "rev": 6,
+      "rev": 7,
       "intro": "GirigiriLove动漫视频源，源网址ani.girigirilove.com",
       "site": "https://ani.girigirilove.com/",
       "badge": "https://ani.girigirilove.com/upload/anime.girigirilove.com_.png",
@@ -102,13 +102,13 @@
       ],
       "ref": "girigirilove.json",
       "engine": "anx-rule/2",
-      "sha256": "8b0dc194cb5be62e3db324d3f621da8a68cfe63dad014247d798eaa139217b0a"
+      "sha256": "464869a460b611dd8b0e42cd3145695742f5cadf015882c6bbf1e40ab8250531"
     },
     {
       "key": "girigirilove_beta",
       "title": "GirigiriLove Beta",
       "by": "anibaka",
-      "rev": 2,
+      "rev": 3,
       "intro": "GirigiriLove Beta 动漫源，支持搜索、多线路分集和直连播放。",
       "site": "https://beta.girigirilove.com/",
       "badge": "https://beta.girigirilove.com/brand/icon.png",
@@ -118,7 +118,7 @@
       ],
       "ref": "girigirilove_beta.json",
       "engine": "anx-rule/2",
-      "sha256": "f2920531c39157c953cf94d9289651a01d216166d4ea24df3da98c0f86c0f70b"
+      "sha256": "823c0a0349415a90ef4d723ad82d4f23763cbca03a332dbbb3824384bd84cd15"
     },
     {
       "key": "ios_mifun",
@@ -141,7 +141,7 @@
       "key": "lm6",
       "title": "路漫漫动漫",
       "by": "anibaka",
-      "rev": 6,
+      "rev": 7,
       "intro": "路漫漫在线动漫提供日本动漫、国产动漫、动画电影等免费在线观看。",
       "site": "https://m.lm6.net/",
       "badge": "https://m.lm6.net/template/jable/statics/icon/favicon-32x32.png",
@@ -152,7 +152,7 @@
       ],
       "ref": "lm6.json",
       "engine": "anx-rule/2",
-      "sha256": "615b134883aa17927cf6f1fbdc1ed289e1b0fc9461c50ba56bab91a8988d4190"
+      "sha256": "ed70741b23f08c0719fbde234c559ae72d69cef518d5a7fefd88a16e413a6ea2"
     },
     {
       "key": "mgnacg",
@@ -175,18 +175,19 @@
       "key": "moonci",
       "title": "Moonci",
       "by": "anibaka",
-      "rev": 5,
-      "intro": "Moonci 动漫视频源。",
+      "rev": 7,
+      "intro": "支持月之祠的片名和别名搜索。站内解析失败时，可通过该集标注的稀饭动漫线路取流。",
       "site": "https://www.moonci.com/",
       "badge": "https://www.moonci.com/favicon.ico",
       "labels": [
         "anime",
         "无广告",
-        "高清"
+        "高清",
+        "部分线路失效"
       ],
       "ref": "moonci.json",
       "engine": "anx-rule/2",
-      "sha256": "4b752182ae9a50baa7fa5f2523ed14b67e69b27f779a4358097806ded0c555f4"
+      "sha256": "097d139433c915638d88f6b90bc9ffa8d912fa46263a8ef5837f6201afc5fd5a"
     },
     {
       "key": "silisili",
@@ -202,24 +203,25 @@
       "key": "tvtfun",
       "title": "TvTFun",
       "by": "anibaka",
-      "rev": 13,
-      "intro": "TvTFun 动漫视频源。",
+      "rev": 16,
+      "intro": "通过 TvTFun API 搜索和选集。播放优先使用站方返回的媒体地址，部分分集需要站方播放验证。",
       "site": "https://www.tvtfun.net/",
       "badge": "https://www.tvtfun.net/favicon-32x32.png",
       "labels": [
         "anime",
         "少广告",
-        "高清"
+        "高清",
+        "播放需验证"
       ],
       "ref": "tvtfun.json",
       "engine": "anx-rule/2",
-      "sha256": "5f01c4e0a6703910b542390d0850805b8ede1a258e12748eb29ff2b9b133d9e2"
+      "sha256": "6d83ad19ee2c009ae3a58a6a18a1f17e4d54befd1224a359989e79662c624ed0"
     },
     {
       "key": "xifanacg",
       "title": "Xifanacg",
       "by": "anibaka",
-      "rev": 5,
+      "rev": 6,
       "intro": "稀饭动漫 Next 视频源，源网址 https://next.xifanacg.com/",
       "site": "https://next.xifanacg.com/",
       "badge": "https://next.xifanacg.com/favicon.ico",
@@ -230,7 +232,7 @@
       ],
       "ref": "xifanacg.json",
       "engine": "anx-rule/2",
-      "sha256": "f76a60584be99c2e11d369a1155c5e7f02607e62d143e705bb3ee521f8a81964"
+      "sha256": "e3c9febed2b0a738d60d618cae9404ff329ccb3fed46a1351919fb30d035f232"
     }
   ]
 }

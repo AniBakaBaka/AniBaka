@@ -17,6 +17,35 @@
         "url": "/bgmsearch/{keyword}-------------.html"
       },
       {
+        "op": "first",
+        "branches": [
+          [
+            {
+              "op": "regex",
+              "pattern": "^([\\s\\S]*?(?:<title>[^<]*_搜索结果|id=\"blacklist-notice\")[\\s\\S]*)$"
+            }
+          ],
+          [
+            {
+              "op": "sniff",
+              "goal": "html",
+              "url": "/bgmsearch/{keyword}-------------.html",
+              "readyContains": [
+                "_搜索结果",
+                "id=\"blacklist-notice\""
+              ],
+              "timeoutMs": 12000
+            }
+          ],
+          [
+            {
+              "op": "template",
+              "value": "{url:raw}"
+            }
+          ]
+        ]
+      },
+      {
         "op": "searchList",
         "selectors": [
           ".vod-detail.search-list"
@@ -25,25 +54,55 @@
         "titleSelector": "h3.slide-info-title",
         "imageSelector": ".detail-pic img",
         "imageAttr": "data-src",
-        "keywordMatch": true
+        "keywordMatch": true,
+        "verificationSelector": "head > script[src^=\"/_guard/html.js\"]:only-child, #blacklist-notice"
       }
     ],
     "detail": [
       {
-        "op": "follow",
-        "headers": {
-          "Referer": "https://www.akianime.com/"
-        }
-      },
-      {
-        "op": "episodes",
-        "listSelectors": [
-          "ul.anthology-list-play"
-        ],
-        "tabSelectors": [
-          ".anthology-tab a.swiper-slide"
-        ],
-        "tabAttr": "ownText"
+        "op": "first",
+        "branches": [
+          [
+            {
+              "op": "follow",
+              "headers": {
+                "Referer": "https://www.akianime.com/"
+              }
+            },
+            {
+              "op": "episodes",
+              "listSelectors": [
+                "ul.anthology-list-play"
+              ],
+              "tabSelectors": [
+                ".anthology-tab a.swiper-slide"
+              ],
+              "tabAttr": "ownText"
+            }
+          ],
+          [
+            {
+              "op": "sniff",
+              "goal": "html",
+              "url": "{seriesId:raw}",
+              "readyContains": [
+                "anthology-list-play",
+                "id=\"blacklist-notice\""
+              ],
+              "timeoutMs": 12000
+            },
+            {
+              "op": "episodes",
+              "listSelectors": [
+                "ul.anthology-list-play"
+              ],
+              "tabSelectors": [
+                ".anthology-tab a.swiper-slide"
+              ],
+              "tabAttr": "ownText"
+            }
+          ]
+        ]
       }
     ],
     "play": [
@@ -57,24 +116,6 @@
         "op": "setVar",
         "name": "playHtml",
         "value": "{url:raw}"
-      },
-      {
-        "op": "template",
-        "value": "{playHtml:raw}"
-      },
-      {
-        "op": "regex",
-        "pattern": "\"from\"\\s*:\\s*\"([^\"]+)\"",
-        "group": 1
-      },
-      {
-        "op": "setVar",
-        "name": "playerFrom",
-        "value": "{url:raw}"
-      },
-      {
-        "op": "template",
-        "value": "{playHtml:raw}"
       },
       {
         "op": "playerAaaa",
@@ -91,35 +132,56 @@
         "branches": [
           [
             {
-              "op": "template",
-              "value": "{playerUrl:raw}"
-            },
-            {
               "op": "regex",
-              "pattern": "(https?://[^\"'\\s]+\\.(?:m3u8|mp4|flv)[^\"'\\s]*)",
-              "group": 1
-            },
-            {
-              "op": "videoUrl"
+              "pattern": "^(https?://[^/?#\\s]+/[^?#\\s]*\\.(?:m3u8|mp4|flv)(?:[?#]\\S*)?)$",
+              "ignoreCase": true
             }
           ],
           [
             {
-              "op": "fetch",
-              "url": "/static/js/playerconfig.js",
+              "op": "template",
+              "value": "{playHtml:raw}"
+            },
+            {
+              "op": "regex",
+              "pattern": "\\bplayer_aaaa\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*(?:;|</script\\s*>)"
+            },
+            {
+              "op": "json",
+              "path": "from"
+            },
+            {
+              "op": "regex",
+              "pattern": "^([\\w-]+)$"
+            },
+            {
+              "op": "setVar",
+              "name": "playerFrom",
+              "value": "{url:raw}"
+            },
+            {
+              "op": "replace",
+              "regex": true,
+              "pattern": "^.+$",
+              "replacement": "/static/js/playerconfig.js"
+            },
+            {
+              "op": "follow",
               "headers": {
                 "Referer": "https://www.akianime.com/"
               }
             },
             {
               "op": "regex",
-              "pattern": "\"{playerFrom:raw}\"\\s*:\\s*\\{[\\s\\S]*?\"parse\"\\s*:\\s*\"([^\"]*)\"",
-              "group": 1
+              "pattern": "\"{playerFrom:raw}\"\\s*:\\s*(\\{[^{}]*\\})"
             },
             {
-              "op": "replace",
-              "pattern": "\\/",
-              "replacement": "/"
+              "op": "json",
+              "path": "parse"
+            },
+            {
+              "op": "regex",
+              "pattern": "^(https?://[^\\s]+)$"
             },
             {
               "op": "setVar",
@@ -127,22 +189,13 @@
               "value": "{url:raw}"
             },
             {
-              "op": "template",
-              "value": "{parserBase:raw}"
+              "op": "replace",
+              "regex": true,
+              "pattern": "^.+$",
+              "replacement": "{parserBase:raw}{playerUrl}"
             },
             {
-              "op": "regex",
-              "pattern": "(https?://[^/]+)",
-              "group": 1
-            },
-            {
-              "op": "setVar",
-              "name": "parserHost",
-              "value": "{url:raw}"
-            },
-            {
-              "op": "fetch",
-              "url": "{parserBase:raw}{playerUrl:raw}",
+              "op": "follow",
               "headers": {
                 "Referer": "https://www.akianime.com/"
               }
@@ -153,13 +206,8 @@
               "value": "{url:raw}"
             },
             {
-              "op": "template",
-              "value": "{parserHtml:raw}"
-            },
-            {
               "op": "regex",
-              "pattern": "\"time\"\\s*:\\s*\"([^\"]+)\"",
-              "group": 1
+              "pattern": "\"time\"\\s*:\\s*\"([^\"]+)\""
             },
             {
               "op": "setVar",
@@ -172,8 +220,7 @@
             },
             {
               "op": "regex",
-              "pattern": "\"key\"\\s*:\\s*\"([^\"]+)\"",
-              "group": 1
+              "pattern": "\"key\"\\s*:\\s*\"([^\"]+)\""
             },
             {
               "op": "setVar",
@@ -181,16 +228,74 @@
               "value": "{url:raw}"
             },
             {
+              "op": "template",
+              "value": "{parserHtml:raw}"
+            },
+            {
+              "op": "first",
+              "branches": [
+                [
+                  {
+                    "op": "regex",
+                    "pattern": "(?:\\b(?:var|let|const)\\s+config\\s*=\\s*|^\\s*)(\\{[\\s\\S]*?\\})\\s*;?\\s*(?:player\\s*\\(\\s*config\\s*\\)|</script\\s*>|$)"
+                  },
+                  {
+                    "op": "replace",
+                    "regex": true,
+                    "pattern": ",\\s*\\}$",
+                    "replacement": "}"
+                  },
+                  {
+                    "op": "json",
+                    "path": "url"
+                  }
+                ],
+                [
+                  {
+                    "op": "template",
+                    "value": "{playerUrl:raw}"
+                  }
+                ]
+              ]
+            },
+            {
+              "op": "setVar",
+              "name": "parserInput",
+              "value": "{url:raw}"
+            },
+            {
+              "op": "template",
+              "value": "{parserTime:raw}\n{parserKey:raw}\n{parserInput:raw}\n{parserBase:raw}"
+            },
+            {
+              "op": "regex",
+              "pattern": "^[^\\r\\n]+\\n[^\\r\\n]+\\n[^\\r\\n]+\\n(https?://[^/?#\\s]+)(?:[/?#]|$)"
+            },
+            {
+              "op": "setVar",
+              "name": "parserHost",
+              "value": "{url:raw}"
+            },
+            {
+              "op": "replace",
+              "regex": true,
+              "pattern": "^.+$",
+              "replacement": "api_config.php"
+            },
+            {
               "op": "fetch",
-              "url": "{parserHost:raw}/api_config.php",
               "method": "POST",
-              "contentType": "application/x-www-form-urlencoded",
+              "contentType": "form",
               "headers": {
                 "X-Requested-With": "XMLHttpRequest",
                 "Origin": "{parserHost:raw}",
-                "Referer": "{parserBase:raw}"
+                "Referer": "{parserBase:raw}{playerUrl}"
               },
-              "body": "url={playerUrl:raw}&time={parserTime:raw}&key={parserKey:raw}"
+              "body": {
+                "url": "{parserInput:raw}",
+                "time": "{parserTime:raw}",
+                "key": "{parserKey:raw}"
+              }
             },
             {
               "op": "json",
@@ -205,9 +310,9 @@
               "op": "sniff",
               "goal": "video",
               "url": "{episodeId:raw}",
+              "followEmbeddedPlayer": true,
               "resolveMediaRedirects": true,
-              "timeoutMs": 60000,
-              "settleMs": 2000
+              "timeoutMs": 60000
             }
           ]
         ]
@@ -224,5 +329,5 @@
   },
   "enabled": true,
   "createdAt": "2026-09-10T14:26:51.355801",
-  "updatedAt": "2026-09-28T10:30:00.000000"
+  "updatedAt": "2026-12-07T12:55:58+08:00"
 }

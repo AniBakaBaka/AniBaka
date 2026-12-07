@@ -509,6 +509,17 @@ void main() {
         await ruleRepository.checkForUpdates();
         expect(indexCalls, 2, reason: 'resume checks are throttled');
 
+        final before = ruleRepository.subscriptions;
+        final third = '$origin/third/index.json';
+        await ruleRepository.addSubscription(third);
+        expect(before, hasLength(2));
+        expect(ruleRepository.subscriptions, contains(third));
+        await ruleRepository.fetchAll();
+        expect(indexCalls, 3);
+        await ruleRepository.removeSubscription(third);
+        await ruleRepository.fetchAll();
+        expect(indexCalls, 3);
+
         final failed = ruleRepository.hubCatalog.updates.firstWhere(
           (rule) => rule.item.id == custom.id,
         );
@@ -540,12 +551,12 @@ void main() {
 
         offline = true;
         await ruleRepository.fetchAll(forceRefresh: true);
-        expect(ruleRepository.usingCachedIndices, isTrue);
+        expect(ruleRepository.hasOfflineSubscriptions, isTrue);
         expect(ruleRepository.updateCount, 1);
         offline = false;
         newer = false;
         await ruleRepository.fetchAll(forceRefresh: true);
-        expect(ruleRepository.usingCachedIndices, isFalse);
+        expect(ruleRepository.hasOfflineSubscriptions, isFalse);
         expect(ruleRepository.updateCount, 0);
       },
     );
@@ -605,6 +616,12 @@ void main() {
         addTearDown(() => server.close(force: true));
         final url = 'http://127.0.0.1:${server.port}/index.json';
         final service = ruleRepository;
+        expect(
+          await service.removeSubscription(
+            RuleRepositoryService.directSubscription,
+          ),
+          isFalse,
+        );
         await service.addSubscription(url);
         var calls = 0;
         var fail = false;

@@ -2,26 +2,27 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:baka/services/torrent/bencode.dart';
 
-const _videoExts = {'.mkv', '.mp4', '.avi', '.wmv', '.flv', '.webm', '.ts'};
+const _videoTypes = {
+  'mkv': 'video/x-matroska',
+  'mp4': 'video/mp4',
+  'avi': 'video/x-msvideo',
+  'wmv': 'video/x-ms-wmv',
+  'flv': 'video/x-flv',
+  'webm': 'video/webm',
+  'ts': 'video/mp2t',
+};
 
 final RegExp _torrentUrlPattern = RegExp(
-  r'\.torrent(?:[?#&]|$)',
+  r'^magnet:|\.torrent(?:[?#&]|$)',
   caseSensitive: false,
 );
 
-bool isTorrentLink(String value) {
-  final lower = value.trim().toLowerCase();
-  return lower.startsWith('magnet:') || _torrentUrlPattern.hasMatch(lower);
-}
+bool isTorrentLink(String value) => _torrentUrlPattern.hasMatch(value.trim());
 
 /// Torrent 元数据模型
 class TorrentMetadata {
   /// Info hash (20 字节 SHA1)
   final Uint8List infoHash;
-
-  /// Info hash 的小写十六进制字符串
-  String get infoHashHex =>
-      infoHash.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
   /// 原始 info 字典字节，用于 BEP 9 metadata 上传。
   final Uint8List rawInfoBytes;
@@ -72,8 +73,6 @@ class TorrentMetadata {
       decoded.end,
     );
 
-    final infoHash = Uint8List.fromList(sha1.convert(rawInfoBytes).bytes);
-
     final trackerUrls = <String>{...trackers};
     final announce = root['announce'];
     if (announce != null) trackerUrls.add(bencodeString(announce));
@@ -89,7 +88,6 @@ class TorrentMetadata {
 
     return _fromInfo(
       info: info,
-      infoHash: infoHash,
       rawInfoBytes: rawInfoBytes,
       trackers: trackerUrls,
     );
@@ -106,7 +104,6 @@ class TorrentMetadata {
     }
     return _fromInfo(
       info: decoded,
-      infoHash: Uint8List.fromList(sha1.convert(infoBytes).bytes),
       rawInfoBytes: infoBytes,
       trackers: trackers,
     );
@@ -114,7 +111,6 @@ class TorrentMetadata {
 
   static TorrentMetadata _fromInfo({
     required Map<String, dynamic> info,
-    required Uint8List infoHash,
     required Uint8List rawInfoBytes,
     required Iterable<String> trackers,
   }) {
@@ -139,8 +135,13 @@ class TorrentMetadata {
       totalSize = length;
     }
 
+    if (pieceLength <= 0 ||
+        files.any((f) => f.length < 0) ||
+        pieces.length != ((totalSize + pieceLength - 1) ~/ pieceLength) * 20) {
+      throw const FormatException('种子的文件长度与分片哈希数量不匹配');
+    }
     return TorrentMetadata(
-      infoHash: infoHash,
+      infoHash: Uint8List.fromList(sha1.convert(rawInfoBytes).bytes),
       rawInfoBytes: rawInfoBytes,
       name: name,
       pieceLength: pieceLength,
@@ -165,18 +166,14 @@ class TorrentMetadata {
   }
 
   /// Select the largest video; non-media files are not playback candidates.
-  int? findVideoFileIndex() {
-    int? videoIdx;
-    var videoSize = 0;
-    for (var i = 0; i < files.length; i++) {
-      final f = files[i];
-      final lower = f.path.toLowerCase();
-      if (_videoExts.any(lower.endsWith) && f.length > videoSize) {
-        videoIdx = i;
-        videoSize = f.length;
+  TorrentFile? get videoFile {
+    TorrentFile? largest;
+    for (final file in files) {
+      if (file.length > (largest?.length ?? 0) && file.mimeType != null) {
+        largest = file;
       }
     }
-    return videoIdx;
+    return largest;
   }
 
   @override
@@ -203,6 +200,11 @@ class TorrentFile {
   /// 文件结束的字节偏移量
   int get end => offset + length;
 
+  String? get mimeType {
+    final dot = path.lastIndexOf('.');
+    return dot < 0 ? null : _videoTypes[path.substring(dot + 1).toLowerCase()];
+  }
+
   @override
   String toString() =>
       'TorrentFile(path: $path, size: ${(length / 1024 / 1024).toStringAsFixed(1)}MB)';
@@ -210,8 +212,7 @@ class TorrentFile {
 
 /// Magnet 链接
 class MagnetLink {
-  /// Info hash（小写十六进制，40 字符）
-  final String infoHash;
+  final Uint8List infoHash;
 
   /// Tracker 列表
   final List<String> trackers;
@@ -225,34 +226,35 @@ class MagnetLink {
     this.exactSources = const <String>[],
   });
 
-  /// Info hash 字节（20 字节）
-  Uint8List get infoHashBytes {
-    final bytes = Uint8List(20);
-    for (var i = 0; i < 20; i++) {
-      bytes[i] = int.parse(infoHash.substring(i * 2, i * 2 + 2), radix: 16);
-    }
-    return bytes;
-  }
-
-  /// 从 magnet URI 解析
   factory MagnetLink.parse(String uri) {
     final parsed = Uri.parse(uri.trim());
-    if (parsed.scheme.toLowerCase() != 'magnet') {
-      throw FormatException('无效的 magnet 链接: $uri');
-    }
-
-    final xt = parsed.queryParameters['xt'] ?? '';
-    if (!xt.startsWith('urn:btih:')) {
+    final xt = parsed.queryParametersAll['xt']
+        ?.where((value) => value.startsWith('urn:btih:'))
+        .firstOrNull;
+    if (parsed.scheme != 'magnet' || xt == null) {
       throw const FormatException('magnet 链接缺少 xt=urn:btih: 参数');
     }
     final hash = xt.substring(9);
-    final String infoHash;
-    if (hash.length == 40) {
-      infoHash = hash.toLowerCase();
+    final infoHash = Uint8List(20);
+    if (hash.length == 40 && RegExp(r'^[0-9a-fA-F]{40}$').hasMatch(hash)) {
+      for (var i = 0; i < infoHash.length; i++) {
+        infoHash[i] = int.parse(hash.substring(i * 2, i * 2 + 2), radix: 16);
+      }
     } else if (hash.length == 32) {
-      infoHash = _base32ToHex(hash);
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      var buffer = 0, bits = 0, index = 0;
+      for (final char in hash.toUpperCase().codeUnits) {
+        final digit = alphabet.indexOf(String.fromCharCode(char));
+        if (digit < 0) throw FormatException('无效的 base32 info hash: $hash');
+        buffer = (buffer << 5) | digit;
+        bits += 5;
+        if (bits >= 8) {
+          bits -= 8;
+          infoHash[index++] = buffer >> bits;
+        }
+      }
     } else {
-      throw FormatException('无效的 info hash 长度: ${hash.length}');
+      throw FormatException('无效的 info hash: $hash');
     }
 
     final trackers = [
@@ -271,30 +273,4 @@ class MagnetLink {
       exactSources: exactSources,
     );
   }
-
-  static String _base32ToHex(String base32) {
-    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-    final bytes = <int>[];
-    var buf = 0;
-    var bits = 0;
-    for (final c in base32.toUpperCase().codeUnits) {
-      final idx = alphabet.indexOf(String.fromCharCode(c));
-      if (idx == -1) continue;
-      buf = (buf << 5) | idx;
-      bits += 5;
-      if (bits >= 8) {
-        bits -= 8;
-        bytes.add((buf >> bits) & 0xff);
-      }
-    }
-    if (bytes.length != 20) {
-      throw FormatException('无效的 base32 info hash: $base32');
-    }
-    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-  }
-
-  @override
-  String toString() =>
-      'MagnetLink(hash: $infoHash, trackers: ${trackers.length}, '
-      'exactSources: ${exactSources.length})';
 }

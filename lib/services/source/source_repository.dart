@@ -1,10 +1,10 @@
-import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:baka/api/playback.dart';
+import 'package:baka/api/post.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/models/custom_source_config.dart';
@@ -108,6 +108,17 @@ class SourceAdapterService {
     String query, {
     bool enhanceWithBgm = true,
   }) async {
+    if (sourceKey == 'internal') {
+      final posts = await getSearch(
+        query,
+        abortTrigger: SourceOperation.current?.token.whenCancelled,
+      );
+      return [
+        for (final post in posts)
+          if (post['videos'] != null || post['videoList'] != null)
+            SourceSearchResult.post(post),
+      ];
+    }
     final adapter = _requireAdapter(sourceKey);
     final displayName = _displayName(sourceKey);
     final results = await adapter.search(query, enhanceWithBgm: enhanceWithBgm);
@@ -123,6 +134,13 @@ class SourceAdapterService {
     Map<String, dynamic> metadata = const {},
   }) async {
     final sourceKey = item.source;
+    if (item.postData case final post?) {
+      return PlaybackRequest.fromMap(
+        post,
+        source: sourceKey,
+        metadataUpdates: metadata,
+      );
+    }
     final adapter = _requireAdapter(sourceKey);
     final seriesId = item.id;
     final catalog = await adapter.getPlaybackCatalog(seriesId);
@@ -168,6 +186,9 @@ class SourceAdapterService {
     return adapterFor(sourceKey) ?? (throw StateError('视频源不可用: $sourceKey'));
   }
 
+  Future<PlaybackMedia> resolveLineMedia(String source, String token) =>
+      _requireAdapter(source).resolveLineMedia(token);
+
   /// 播放、投屏、缓存共用线路选择与预解析结果。调用方决定请求的生命周期。
   Future<String?> resolveEpisodeUrl(PlaybackRequest request, int index) async {
     SourceOperation.check();
@@ -181,18 +202,13 @@ class SourceAdapterService {
     final cached = request.prefetchedMediaFor(index, line, token);
     if (cached != null) return cached.url;
     if (AdapterRegistry.isAdapterSource(request.source)) {
-      final media = await _requireAdapter(
-        request.source,
-      ).resolveLineMedia(token);
+      final media = await resolveLineMedia(request.source, token);
       return media.url.isEmpty ? null : media.url;
     }
-    final abort = Completer<void>();
-    final detach = SourceOperation.current?.token.onCancel(abort.complete);
-    try {
-      return await getPlayUrl(token, abortTrigger: abort.future);
-    } finally {
-      detach?.call();
-    }
+    return getPlayUrl(
+      token,
+      abortTrigger: SourceOperation.current?.token.whenCancelled,
+    );
   }
 
   /// 按 source key 取（或创建）缓存中的适配器实例。

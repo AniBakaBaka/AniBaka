@@ -55,57 +55,48 @@
       "value": "{url:raw}"
     },
     {
-      "op": "first",
-      "branches": [
-        [
-          {
-            "op": "fetch",
-            "url": "https://api.xifanacg.com/functions/v1/issue-web-playback",
-            "method": "POST",
-            "contentType": "application/json",
-            "headers": {
-              "Accept": "application/json",
-              "apikey": "sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA",
-              "Authorization": "Bearer sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA",
-              "Origin": "https://next.xifanacg.com"
-            },
-            "body": "{\"action\":\"hls\",\"episode_id\":{xifanEpisodeId:raw}}"
-          },
-          {
-            "op": "json",
-            "path": "url"
-          },
-          {
-            "op": "videoUrl"
-          }
-        ],
-        [
-          {
-            "op": "fetch",
-            "url": "https://api.xifanacg.com/functions/v1/issue-web-playback",
-            "method": "POST",
-            "contentType": "application/json",
-            "headers": {
-              "Accept": "application/json",
-              "apikey": "sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA",
-              "Authorization": "Bearer sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA",
-              "Origin": "https://next.xifanacg.com"
-            },
-            "body": "{\"action\":\"fallback\",\"episode_id\":{xifanEpisodeId:raw}}"
-          },
-          {
-            "op": "json",
-            "path": "url"
-          },
-          {
-            "op": "videoUrl"
-          }
-        ]
-      ]
+      "op": "fetch",
+      "url": "{episodeId:raw}"
+    },
+    {
+      "op": "regex",
+      "pattern": "\\\\?\"initialSourceId\\\\?\"\\s*:\\s*(\\d+)"
+    },
+    {
+      "op": "setVar",
+      "name": "sourceId",
+      "value": "{url:raw}"
+    },
+    {
+      "op": "replace",
+      "regex": true,
+      "pattern": "^\\d+$",
+      "replacement": "https://api.xifanacg.com/functions/v1/issue-web-playback"
+    },
+    {
+      "op": "fetch",
+      "method": "POST",
+      "contentType": "application/json",
+      "headers": {
+        "Accept": "application/json",
+        "apikey": "sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA",
+        "Authorization": "Bearer sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA",
+        "Origin": "https://next.xifanacg.com"
+      },
+      "body": "{\"action\":\"fallback\",\"episode_id\":{xifanEpisodeId:raw},\"source_id\":{sourceId:raw}}"
+    },
+    {
+      "op": "json",
+      "path": "url"
+    },
+    {
+      "op": "videoUrl"
     },
     {
       "op": "setMediaHeaders",
-      "remove": ["Referer"]
+      "remove": [
+        "Referer"
+      ]
     }
   ]
 }

@@ -1,39 +1,23 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:baka/services/torrent/torrent_model.dart';
 import 'package:crypto/crypto.dart';
 
-import 'package:baka/services/torrent/torrent_model.dart';
+typedef BlockRequest = ({int pieceIndex, int begin, int length});
 
-class BlockRequest {
-  const BlockRequest(this.pieceIndex, this.begin, this.length);
-
-  final int pieceIndex;
-  final int begin;
-  final int length;
-}
-
-/// Downloads only the selected media file and stores verified pieces on disk.
+/// Caches the selected file's pieces. Only verified pieces can be read.
 class PieceManager {
-  PieceManager({required this.metadata, required this.targetFileIndex}) {
-    final file = metadata.files[targetFileIndex];
-    _firstPiece = file.offset ~/ metadata.pieceLength;
-    _lastPiece = (file.end - 1) ~/ metadata.pieceLength;
-    _firstPieceOffset = file.offset % metadata.pieceLength;
-    _bitmapOffset = _firstPiece ~/ 8;
-    _requestable = Uint8List(_lastPiece ~/ 8 - _bitmapOffset + 1);
-    _completed = Uint8List(_requestable.length);
-    for (var piece = _firstPiece; piece <= _lastPiece; piece++) {
-      _requestable[piece ~/ 8 - _bitmapOffset] |= 0x80 >> (piece % 8);
-    }
-    _remainingPieces = _lastPiece - _firstPiece + 1;
-    _firstIncompletePiece = _firstPiece;
-    _cacheFile = File(
-      '${Directory.systemTemp.path}${Platform.pathSeparator}'
-      'anibaka-${metadata.infoHashHex}-$targetFileIndex.part',
-    );
+  PieceManager({required this.metadata, required this.targetFile}) {
+    _requestable.fillRange(0, _requestable.length, 0xff);
+    _requestable[0] &= 0xff >> (_firstPiece % 8);
+    _requestable.last &= 0xff << (7 - _lastPiece % 8);
+
+    final dir = Directory.systemTemp.createTempSync('anibaka-');
+    _cacheFile = File.fromUri(dir.uri.resolve('pieces'));
     _cache = _cacheFile.openSync(mode: FileMode.write);
   }
 
@@ -42,254 +26,235 @@ class PieceManager {
   static const int _bufferTarget = 2 * 1024 * 1024;
 
   final TorrentMetadata metadata;
-  final int targetFileIndex;
-  late final int _firstPiece;
-  late final int _lastPiece;
-  late final int _firstPieceOffset;
-  late final int _bitmapOffset;
-  late final Uint8List _requestable;
-  late final Uint8List _completed;
+  final TorrentFile targetFile;
+  late final int _firstPiece = targetFile.offset ~/ metadata.pieceLength;
+  late final int _lastPiece = (targetFile.end - 1) ~/ metadata.pieceLength;
+  late final int _bitmapOffset = _firstPiece ~/ 8;
+  late final _requestable = Uint8List(_lastPiece ~/ 8 - _bitmapOffset + 1);
+  late final _completed = Uint8List(_requestable.length);
+  late int _firstIncompletePiece = _firstPiece;
   int _firstRequestableByte = 0;
   late final File _cacheFile;
   late final RandomAccessFile _cache;
 
   final Map<int, _PieceDownload> _downloads = {};
-  late int _remainingPieces;
-  late int _firstIncompletePiece;
-  int _contiguousBytes = 0;
+  final Map<int, StreamController<Never>> _waiting = {};
   int _downloadedBytes = 0;
   int _torrentDownloadedBytes = 0;
   int _verifiedBytes = 0;
-  Completer<void> _nextEvent = Completer<void>();
   bool _disposed = false;
 
   void Function(int pieceIndex)? onPieceCompleted;
 
-  TorrentFile get targetFile => metadata.files[targetFileIndex];
   int get downloadedBytes => _downloadedBytes;
   int get torrentDownloadedBytes => _torrentDownloadedBytes;
   int get verifiedBytes => _verifiedBytes;
   int get bufferRequiredBytes => math.min(_bufferTarget, targetFile.length);
   bool get isReadyToPlay => contiguousBytes >= bufferRequiredBytes;
-  double get progress => targetFile.length == 0
-      ? 1
-      : (_downloadedBytes / targetFile.length).clamp(0, 1);
+  bool get isComplete => _firstIncompletePiece > _lastPiece;
+  int get contiguousBytes =>
+      (_firstIncompletePiece * metadata.pieceLength - targetFile.offset).clamp(
+        0,
+        targetFile.length,
+      );
 
-  bool get isComplete => _remainingPieces == 0;
-  bool get isDisposed => _disposed;
+  Uint8List? get completedBitfield => _verifiedBytes == 0
+      ? null
+      : (Uint8List((metadata.pieceCount + 7) ~/ 8)
+          ..setAll(_bitmapOffset, _completed));
 
-  Iterable<int> get completedPieceIndices sync* {
-    for (var i = _firstPiece; i <= _lastPiece; i++) {
-      if (hasPiece(i)) yield i;
+  bool hasPiece(int piece) =>
+      piece >= _firstPiece &&
+      piece <= _lastPiece &&
+      _completed[piece ~/ 8 - _bitmapOffset] & (0x80 >> (piece % 8)) != 0;
+
+  int? _nextPiece(Uint8List peer) {
+    // A player seek already identifies the exact piece blocking the HTTP range.
+    for (final piece in _waiting.keys) {
+      final byte = piece ~/ 8;
+      final available = peer[byte] & _requestable[byte - _bitmapOffset];
+      if (available & (0x80 >> (piece % 8)) != 0) return piece;
     }
-  }
-
-  bool hasPiece(int pieceIndex) =>
-      pieceIndex >= _firstPiece &&
-      pieceIndex <= _lastPiece &&
-      _completed[pieceIndex ~/ 8 - _bitmapOffset] &
-              (0x80 >> (pieceIndex % 8)) !=
-          0;
-
-  int get contiguousBytes => _contiguousBytes;
-
-  Future<void> get nextProgress => _nextEvent.future;
-
-  BlockRequest? nextBlock(Uint8List peerBitfield) {
-    if (_disposed || isComplete) return null;
     for (var i = _firstRequestableByte; i < _requestable.length; i++) {
-      final available = _requestable[i] & peerBitfield[i + _bitmapOffset];
-      if (available == 0) continue;
-      final piece = (i + _bitmapOffset) * 8 + 8 - available.bitLength;
-      final size = metadata.pieceSize(piece);
-      final download = _downloads[piece] ??= _PieceDownload(size);
-      final block = download.nextBlock;
-      download.requested[block] = 1;
-      download.advance();
-      if (download.nextBlock == download.blocks.length) {
-        _requestable[i] &= ~(0x80 >> (piece % 8));
-        while (_firstRequestableByte < _requestable.length &&
-            _requestable[_firstRequestableByte] == 0) {
-          _firstRequestableByte++;
-        }
+      final available = _requestable[i] & peer[i + _bitmapOffset];
+      if (available != 0) {
+        return (i + _bitmapOffset) * 8 + 8 - available.bitLength;
       }
-      final begin = block * blockSize;
-      return BlockRequest(piece, begin, math.min(blockSize, size - begin));
     }
     return null;
   }
 
-  void cancelBlockRequest(int pieceIndex, int begin) {
-    final download = _downloads[pieceIndex];
+  BlockRequest? nextBlock(Uint8List peerBitfield) {
+    if (_disposed) return null;
+    final piece = _nextPiece(peerBitfield);
+    if (piece == null) return null;
+    final size = metadata.pieceSize(piece);
+    final download = _downloads[piece] ??= _PieceDownload(size);
+    final block = download.next;
+    download.blocks[block] = _PieceDownload.requested;
+    do {
+      download.next++;
+    } while (download.next < download.blocks.length &&
+        download.blocks[download.next] != null);
+    if (download.next == download.blocks.length) {
+      _requestable[piece ~/ 8 - _bitmapOffset] &= ~(0x80 >> (piece % 8));
+      while (_firstRequestableByte < _requestable.length &&
+          _requestable[_firstRequestableByte] == 0) {
+        _firstRequestableByte++;
+      }
+    }
+    final begin = block * blockSize;
+    return (
+      pieceIndex: piece,
+      begin: begin,
+      length: math.min(blockSize, size - begin),
+    );
+  }
+
+  void cancelBlockRequest(int piece, int begin) {
+    final download = _downloads[piece];
+    final block = begin ~/ blockSize;
+    if (download == null ||
+        download.blocks[block] != _PieceDownload.requested) {
+      return;
+    }
+    download.blocks[block] = null;
+    download.next = math.min(download.next, block);
+    _makeRequestable(piece);
+  }
+
+  // The peer hands back only blocks it reserved through nextBlock.
+  void onBlockReceived(int piece, int begin, Uint8List data) {
+    final download = _downloads[piece];
     if (download == null) return;
+    final size = metadata.pieceSize(piece);
+    if (begin < 0 || begin >= size || begin % blockSize != 0) return;
     final block = begin ~/ blockSize;
-    if (download.blocks[block] != null) return;
-    download.requested[block] = 0;
-    download.nextBlock = math.min(download.nextBlock, block);
-    _makeRequestable(pieceIndex);
-  }
-
-  void onBlockReceived(int pieceIndex, int begin, Uint8List data) {
-    if (_disposed ||
-        pieceIndex < _firstPiece ||
-        pieceIndex > _lastPiece ||
-        begin < 0 ||
-        begin % blockSize != 0 ||
-        hasPiece(pieceIndex)) {
+    if (download.blocks[block] != _PieceDownload.requested) return;
+    if (data.length != math.min(blockSize, size - begin)) {
+      cancelBlockRequest(piece, begin);
       return;
     }
-    final pieceSize = metadata.pieceSize(pieceIndex);
-    if (begin >= pieceSize ||
-        data.length != math.min(blockSize, pieceSize - begin)) {
-      return;
-    }
-
-    final download = _downloads[pieceIndex] ??= _PieceDownload(pieceSize);
-    final block = begin ~/ blockSize;
-    if (download.blocks[block] != null) return;
     download.blocks[block] = data;
-    download.receivedBytes += data.length;
-    download.advance();
-    if (download.nextBlock == download.blocks.length) {
-      _requestable[pieceIndex ~/ 8 - _bitmapOffset] &=
-          ~(0x80 >> (pieceIndex % 8));
-    }
-    _downloadedBytes += _targetOverlapBytes(pieceIndex, begin, data.length);
     _torrentDownloadedBytes += data.length;
+    _downloadedBytes += _overlap(piece, begin, data.length);
+    if (block != download.writtenBlocks) return;
+    _cache.setPositionSync(
+      (piece - _firstPiece) * metadata.pieceLength + begin,
+    );
+    download.writeContiguous(_cache);
+    if (download.writtenBlocks != download.blocks.length) return;
 
-    if (download.receivedBytes == pieceSize) {
-      final assembled = Uint8List(pieceSize);
-      for (var i = 0; i < download.blocks.length; i++) {
-        final bytes = download.blocks[i]!;
-        assembled.setRange(i * blockSize, i * blockSize + bytes.length, bytes);
+    _downloads.remove(piece);
+    download.hash.close();
+    if (download.digest != Digest(metadata.pieceHash(piece))) {
+      _downloadedBytes -= _overlap(piece, 0, size);
+      _makeRequestable(piece);
+      return;
+    }
+
+    _completed[piece ~/ 8 - _bitmapOffset] |= 0x80 >> (piece % 8);
+    _verifiedBytes += size;
+    while (hasPiece(_firstIncompletePiece)) {
+      _firstIncompletePiece++;
+    }
+    _waiting.remove(piece)?.close();
+    onPieceCompleted?.call(piece);
+  }
+
+  void _makeRequestable(int piece) {
+    final byte = piece ~/ 8 - _bitmapOffset;
+    _requestable[byte] |= 0x80 >> (piece % 8);
+    _firstRequestableByte = math.min(_firstRequestableByte, byte);
+  }
+
+  int _overlap(int piece, int begin, int length) {
+    final start = piece * metadata.pieceLength + begin;
+    return math.max(
+      0,
+      math.min(start + length, targetFile.end) -
+          math.max(start, targetFile.offset),
+    );
+  }
+
+  /// A cancelled HTTP range unsubscribes from the missing piece via yield*.
+  Stream<Uint8List> readFile(int start, int end) async* {
+    RangeError.checkValidRange(start, end, targetFile.length);
+    var offset = targetFile.offset + start;
+    final limit = targetFile.offset + end;
+    while (!_disposed && offset < limit) {
+      final piece = offset ~/ metadata.pieceLength;
+      if (!hasPiece(piece)) {
+        final ready = _waiting.putIfAbsent(
+          piece,
+          () => StreamController<Never>.broadcast(
+            onCancel: () => _waiting.remove(piece),
+          ),
+        );
+        yield* ready.stream;
+        continue;
       }
-      if (_verifyPiece(pieceIndex, assembled)) {
-        _cache
-          ..setPositionSync(pieceIndex * metadata.pieceLength)
-          ..writeFromSync(assembled);
-        final byte = pieceIndex ~/ 8 - _bitmapOffset;
-        final mask = 0x80 >> (pieceIndex % 8);
-        _completed[byte] |= mask;
-        _requestable[byte] &= ~mask;
-        _verifiedBytes += pieceSize;
-        _remainingPieces--;
-        _advanceContiguousPrefix();
-        _downloads.remove(pieceIndex);
-        onPieceCompleted?.call(pieceIndex);
-        _signalProgress();
-      } else {
-        _downloadedBytes -= _targetOverlapBytes(pieceIndex, 0, pieceSize);
-        _downloads.remove(pieceIndex);
-        _makeRequestable(pieceIndex);
-      }
+      final verifiedEnd =
+          math.max(_firstIncompletePiece, piece + 1) * metadata.pieceLength;
+      final length = math.min(64 * 1024, math.min(limit, verifiedEnd) - offset);
+      _cache.setPositionSync(offset - _firstPiece * metadata.pieceLength);
+      yield _cache.readSync(length);
+      offset += length;
     }
   }
 
-  Uint8List? readFileData(int fileOffset, int length) {
+  Uint8List? readPieceBlock(int piece, int begin, int length) {
     if (_disposed ||
-        fileOffset < 0 ||
-        length <= 0 ||
-        fileOffset + length > targetFile.length) {
-      return null;
-    }
-    final globalStart = targetFile.offset + fileOffset;
-    final globalEnd = globalStart + length;
-    final first = globalStart ~/ metadata.pieceLength;
-    final last = (globalEnd - 1) ~/ metadata.pieceLength;
-    for (var piece = first; piece <= last; piece++) {
-      if (!hasPiece(piece)) return null;
-    }
-    _cache.setPositionSync(globalStart);
-    final bytes = _cache.readSync(length);
-    return bytes.length == length ? bytes : null;
-  }
-
-  Uint8List? readPieceBlock(int pieceIndex, int begin, int length) {
-    if (_disposed ||
-        !hasPiece(pieceIndex) ||
+        !hasPiece(piece) ||
         begin < 0 ||
         length <= 0 ||
         length > maxPeerRequestSize ||
-        begin + length > metadata.pieceSize(pieceIndex)) {
+        begin + length > metadata.pieceSize(piece)) {
       return null;
     }
-    _cache.setPositionSync(pieceIndex * metadata.pieceLength + begin);
-    final bytes = _cache.readSync(length);
-    return bytes.length == length ? bytes : null;
+    _cache.setPositionSync(
+      (piece - _firstPiece) * metadata.pieceLength + begin,
+    );
+    return _cache.readSync(length);
   }
 
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _signalProgress();
+    for (final ready in _waiting.values) {
+      ready.close();
+    }
+    _waiting.clear();
     _downloads.clear();
     _cache.closeSync();
-    if (_cacheFile.existsSync()) _cacheFile.deleteSync();
-  }
-
-  void _signalProgress() {
-    final event = _nextEvent;
-    if (!_disposed) _nextEvent = Completer<void>();
-    event.complete();
-  }
-
-  void _makeRequestable(int pieceIndex) {
-    final byte = pieceIndex ~/ 8 - _bitmapOffset;
-    _requestable[byte] |= 0x80 >> (pieceIndex % 8);
-    _firstRequestableByte = math.min(_firstRequestableByte, byte);
-  }
-
-  void _advanceContiguousPrefix() {
-    while (_firstIncompletePiece <= _lastPiece &&
-        hasPiece(_firstIncompletePiece)) {
-      _contiguousBytes +=
-          metadata.pieceSize(_firstIncompletePiece) -
-          (_firstIncompletePiece == _firstPiece ? _firstPieceOffset : 0);
-      _firstIncompletePiece++;
-    }
-    if (_contiguousBytes > targetFile.length) {
-      _contiguousBytes = targetFile.length;
-    }
-  }
-
-  int _targetOverlapBytes(int pieceIndex, int begin, int length) {
-    final blockStart = pieceIndex * metadata.pieceLength + begin;
-    final blockEnd = blockStart + length;
-    final overlapStart = math.max(blockStart, targetFile.offset);
-    final overlapEnd = math.min(blockEnd, targetFile.end);
-    return math.max(0, overlapEnd - overlapStart);
-  }
-
-  bool _verifyPiece(int pieceIndex, Uint8List data) {
-    final expected = metadata.pieceHash(pieceIndex);
-    final actual = sha1.convert(data).bytes;
-    for (var i = 0; i < 20; i++) {
-      if (expected[i] != actual[i]) return false;
-    }
-    return true;
+    _cacheFile.deleteSync();
+    _cacheFile.parent.deleteSync();
   }
 }
 
-/// Allocated only for active pieces; request deadlines belong to the peer.
 class _PieceDownload {
   _PieceDownload(int size)
-    : blocks = List.filled(
-        (size + PieceManager.blockSize - 1) ~/ PieceManager.blockSize,
-        null,
-      ),
-      requested = Uint8List(
-        (size + PieceManager.blockSize - 1) ~/ PieceManager.blockSize,
-      );
+    : blocks = List.filled((size - 1) ~/ PieceManager.blockSize + 1, null);
 
+  // From writtenBlocks onwards, slots are free, reserved, or received.
+  static final requested = Uint8List(0);
   final List<Uint8List?> blocks;
-  final Uint8List requested;
-  int nextBlock = 0;
-  int receivedBytes = 0;
+  int next = 0;
+  int writtenBlocks = 0;
+  late final Digest digest;
+  late final hash = sha1.startChunkedConversion(
+    ChunkedConversionSink<Digest>.withCallback(
+      (result) => digest = result.single,
+    ),
+  );
 
-  void advance() {
-    while (nextBlock < blocks.length &&
-        (requested[nextBlock] != 0 || blocks[nextBlock] != null)) {
-      nextBlock++;
+  void writeContiguous(RandomAccessFile cache) {
+    while (writtenBlocks < blocks.length) {
+      final data = blocks[writtenBlocks];
+      if (data == null || data.isEmpty) break;
+      hash.add(data);
+      cache.writeFromSync(data);
+      blocks[writtenBlocks++] = null;
     }
   }
 }

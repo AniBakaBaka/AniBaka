@@ -91,6 +91,8 @@ class SourceRule {
     this.detail = const [],
     this.play = const [],
     this.useWebview = false,
+    this.nativeWebviewUserAgent = false,
+    this.stayOnSource = false,
     this.directConnection = false,
     this.mediaValidationTimeoutMs = 0,
   });
@@ -118,6 +120,10 @@ class SourceRule {
 
   /// 是否使用 WebView 渲染/嗅探。
   final bool useWebview;
+  final bool nativeWebviewUserAgent;
+
+  /// Limit automatic playback recovery to lines in the selected catalog.
+  final bool stayOnSource;
   final bool directConnection;
 
   /// Media probe timeout for slow sources; zero keeps the default.
@@ -168,6 +174,8 @@ class SourceRule {
       detail: steps(field('detail')),
       play: steps(field('play')),
       useWebview: field('useWebview') == true,
+      nativeWebviewUserAgent: field('nativeWebviewUserAgent') == true,
+      stayOnSource: field('stayOnSource') == true,
       directConnection: field('directConnection') == true,
       mediaValidationTimeoutMs:
           int.tryParse(field('mediaValidationTimeoutMs')?.toString() ?? '') ??
@@ -193,6 +201,8 @@ class SourceRule {
     'detail': [for (final step in detail) step.toJson()],
     'play': [for (final step in play) step.toJson()],
     if (useWebview) 'useWebview': true,
+    if (nativeWebviewUserAgent) 'nativeWebviewUserAgent': true,
+    if (stayOnSource) 'stayOnSource': true,
     if (directConnection) 'directConnection': true,
     if (mediaValidationTimeoutMs > 0)
       'mediaValidationTimeoutMs': mediaValidationTimeoutMs,
@@ -219,6 +229,8 @@ class SourceRule {
     detail: detail ?? this.detail,
     play: play ?? this.play,
     useWebview: useWebview,
+    nativeWebviewUserAgent: nativeWebviewUserAgent,
+    stayOnSource: stayOnSource,
     directConnection: directConnection,
     mediaValidationTimeoutMs: mediaValidationTimeoutMs,
   );

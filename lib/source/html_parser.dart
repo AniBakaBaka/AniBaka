@@ -19,7 +19,7 @@ class HtmlParser {
     return _document!;
   }
 
-  static List<Series> parseSearchResults(
+  static Iterable<Series> parseSearchResults(
     Document doc, {
     required String baseUrl,
     List<String> selectors = const [],
@@ -32,13 +32,24 @@ class HtmlParser {
     String titleAttr = 'text',
     String? imageSelector,
     String imageAttr = 'src',
-  }) {
-    if (listXPath != null) {
-      final results = <Series>[];
+    RegExp? nameFilter,
+    String keyword = '',
+  }) sync* {
+    final needle = keyword.toLowerCase();
+    String titleFor(String name) {
+      final match = nameFilter?.firstMatch(name);
+      if (match != null && match.groupCount > 0) {
+        final title = match[1]?.trim();
+        if (title != null && title.isNotEmpty) name = title;
+      }
+      return needle.isEmpty || name.toLowerCase().contains(needle) ? name : '';
+    }
+
+    if (listXPath != null && listXPath.isNotEmpty) {
       final nodes = doc.documentElement!.queryXPath(listXPath).nodes;
       for (final node in nodes) {
         final link = linkXPath.isEmpty ? node : node.queryXPath(linkXPath).node;
-        final href = link?.attributes['href'] ?? '';
+        final href = _href(link?.node.attributes['href'], detailPattern);
         if (href.isEmpty) continue;
         final seriesId = VideoUrlExtractor.toAbsolute(href, baseUrl);
         if (seriesId.isEmpty) continue;
@@ -48,67 +59,47 @@ class HtmlParser {
                     : node.queryXPath(nameXPath).node?.text)
                 ?.trim() ??
             '';
-        if (name.isNotEmpty) results.add(Series(seriesId, name));
+        final title = titleFor(name);
+        if (title.isNotEmpty) yield Series(seriesId, title);
       }
-      return results;
+      return;
     }
     for (final selector in selectors) {
       if (selector.trim().isEmpty) continue;
-      final elements = doc.querySelectorAll(selector);
-      if (elements.isEmpty) continue;
-      final results = <Series>[];
-      for (final element in elements) {
-        final series = _parseSeriesElement(
-          element,
-          baseUrl,
-          detailPattern,
-          linkSelector,
-          titleSelector,
-          titleAttr,
-          imageSelector,
-          imageAttr,
+      var found = false;
+      for (final row in doc.querySelectorAll(selector)) {
+        final link = _select(
+          row,
+          linkSelector ?? (row.localName == 'a' ? '' : 'a[href]'),
         );
-        if (series != null) results.add(series);
+        final href = _href(link?.attributes['href'], detailPattern);
+        if (href.isEmpty) continue;
+        final title = titleSelector == null || titleSelector == linkSelector
+            ? link
+            : _select(row, titleSelector);
+        final name = _value(title, titleAttr);
+        if (name.isEmpty) continue;
+        final id = VideoUrlExtractor.toAbsolute(href, baseUrl);
+        if (id.isEmpty) continue;
+        final image = imageSelector == null
+            ? null
+            : imageSelector == titleSelector
+            ? title
+            : _select(row, imageSelector);
+        final src = _value(image, imageAttr);
+        found = true;
+        final selectedTitle = titleFor(name);
+        if (selectedTitle.isEmpty) continue;
+        yield Series(
+          id,
+          selectedTitle,
+          image: src.isEmpty
+              ? null
+              : VideoUrlExtractor.toAbsolute(src, baseUrl),
+        );
       }
-      if (results.isNotEmpty) return results;
+      if (found) return;
     }
-    return const [];
-  }
-
-  static Series? _parseSeriesElement(
-    Element element,
-    String baseUrl,
-    String? detailPattern,
-    String? linkSelector,
-    String? titleSelector,
-    String titleAttr,
-    String? imageSelector,
-    String imageAttr,
-  ) {
-    final link = linkSelector == null
-        ? (element.localName == 'a'
-              ? element
-              : element.querySelector('a[href]'))
-        : _select(element, linkSelector);
-    if (link == null || !_isUsableLink(link, detailPattern)) return null;
-    final href = VideoUrlExtractor.toAbsolute(
-      link.attributes['href']!,
-      baseUrl,
-    );
-    if (href.isEmpty) return null;
-    final title = titleSelector == null
-        ? link
-        : _select(element, titleSelector);
-    final name = _value(title, titleAttr);
-    if (name.isEmpty) return null;
-    final src = imageSelector == null
-        ? ''
-        : _value(_select(element, imageSelector), imageAttr);
-    return Series(
-      href,
-      name,
-      image: src.isEmpty ? null : VideoUrlExtractor.toAbsolute(src, baseUrl),
-    );
   }
 
   static Element? _select(Element element, String selector) =>
@@ -123,11 +114,14 @@ class HtmlParser {
       })?.trim() ??
       '';
 
-  static bool _isUsableLink(Element link, String? detailPattern) {
-    final href = link.attributes['href'] ?? '';
-    if (href.isEmpty || href.startsWith('javascript')) return false;
-    if (detailPattern != null && !href.contains(detailPattern)) return false;
-    return true;
+  static String _href(String? value, [String? pattern]) {
+    final href = value?.trim() ?? '';
+    if (href.startsWith('#') ||
+        href.toLowerCase().startsWith('javascript:') ||
+        pattern != null && !href.contains(pattern)) {
+      return '';
+    }
+    return href;
   }
 
   static final _wsRegex = RegExp(r'\s+');
@@ -141,27 +135,22 @@ class HtmlParser {
     String? roadsXPath,
     String itemsXPath = '',
     RegExp? episodeNumberPattern,
+    bool reverseEpisodes = false,
   }) {
-    if (roadsXPath != null) {
+    if (roadsXPath != null && roadsXPath.isNotEmpty) {
       final sources = <Source>[];
       for (final road in doc.documentElement!.queryXPath(roadsXPath).nodes) {
-        final items = road.queryXPath(itemsXPath).nodes;
-        final episodes = <Episode>[];
-        for (var i = 0; i < items.length; i++) {
-          final href = items[i].attributes['href'] ?? '';
-          if (href.isEmpty) continue;
-          final episodeId = VideoUrlExtractor.toAbsolute(href, baseUrl);
-          final index = _episodeIndex(
-            href,
-            episodes.length,
-            episodeNumberPattern,
-          );
-          if (episodeId.isEmpty || index == null) continue;
-          final name = items[i].node.text?.replaceAll(_wsRegex, '') ?? '';
-          episodes.add(
-            Episode(episodeId, index, name.isEmpty ? '第${index + 1}集' : name),
-          );
-        }
+        final links = road
+            .queryXPath(itemsXPath)
+            .nodes
+            .map((item) => item.node);
+        final episodes = _extractEpisodes(
+          links.whereType<Element>(),
+          baseUrl,
+          episodeNumberPattern,
+          reverse: reverseEpisodes,
+          xpath: true,
+        );
         if (episodes.isNotEmpty) {
           sources.add(Source(episodes, '播放列表${sources.length + 1}'));
         }
@@ -181,17 +170,18 @@ class HtmlParser {
         hashCode: (episodes) =>
             Object.hashAll(episodes.map((e) => e.episodeId)),
       );
-      var sourceIndex = 0;
-      for (final container in containers) {
+      for (final (index, container) in containers.indexed) {
         final episodes = _extractEpisodes(
-          container,
+          container.querySelectorAll('a'),
           baseUrl,
           episodeNumberPattern,
+          reverse: reverseEpisodes,
         );
-        if (episodes.isEmpty) continue;
-        final index = sourceIndex++;
-        if (!seen.add(episodes)) continue;
-        sources.add(Source(episodes, _sourceName(index, labels)));
+        if (episodes.isEmpty || !seen.add(episodes)) continue;
+        final label = index < labels.length ? labels[index] : '';
+        sources.add(
+          Source(episodes, label.isEmpty ? '播放源 ${index + 1}' : label),
+        );
       }
       if (sources.isNotEmpty) return sources;
     }
@@ -207,43 +197,55 @@ class HtmlParser {
   }
 
   static List<Episode> _extractEpisodes(
-    Element container,
+    Iterable<Element> links,
     String baseUrl,
-    RegExp? episodeNumberPattern,
-  ) {
-    final links = container.querySelectorAll('a');
+    RegExp? pattern, {
+    required bool reverse,
+    bool xpath = false,
+  }) {
     final episodes = <Episode>[];
+    final pending = reverse ? <(String, int?, String)>[] : null;
     final seen = <String>{};
-    for (final link in links) {
-      final href = (link.attributes['href'] ?? '').trim();
-      if (href.isEmpty ||
-          href.toLowerCase().startsWith('javascript:') ||
-          href.startsWith('#')) {
-        continue;
-      }
-      final episodeId = VideoUrlExtractor.toAbsolute(href, baseUrl);
-      if (episodeId.isEmpty) continue;
-      if (!seen.add(episodeId)) continue;
 
-      final index = _episodeIndex(href, episodes.length, episodeNumberPattern);
-      if (index == null) continue;
-      final name = link.text.trim().replaceAll(_wsRegex, ' ');
-      episodes.add(
-        Episode(episodeId, index, name.isEmpty ? 'Episode ${index + 1}' : name),
-      );
+    void append(String id, int? number, String title) {
+      final index = number ?? episodes.length;
+      final name = title.isNotEmpty
+          ? title
+          : xpath
+          ? '第${index + 1}集'
+          : 'Episode ${index + 1}';
+      episodes.add(Episode(id, index, name));
+    }
+
+    for (final link in links) {
+      final href = _href(link.attributes['href']);
+      if (href.isEmpty) continue;
+      int? index;
+      if (pattern != null) {
+        final match = pattern.firstMatch(href);
+        if (match == null) continue;
+        if (match.groupCount == 0) {
+          throw const FormatException('episodeNumberPattern 必须捕获集数');
+        }
+        final number = int.tryParse(match.group(1) ?? '');
+        if (number == null || number <= 0) continue;
+        index = number - 1;
+      }
+      final id = VideoUrlExtractor.toAbsolute(href, baseUrl);
+      if (id.isEmpty || !seen.add(id)) continue;
+      final title = link.text.trim().replaceAll(_wsRegex, ' ');
+      if (pending == null) {
+        append(id, index, title);
+      } else {
+        pending.add((id, index, title));
+      }
+    }
+    if (pending != null) {
+      for (final (id, index, title) in pending.reversed) {
+        append(id, index, title);
+      }
     }
     return episodes;
-  }
-
-  static int? _episodeIndex(String href, int position, RegExp? pattern) {
-    if (pattern == null) return position;
-    final match = pattern.firstMatch(href);
-    if (match == null) return null;
-    if (match.groupCount < 1) {
-      throw const FormatException('episodeNumberPattern 必须捕获集数');
-    }
-    final number = int.tryParse(match.group(1) ?? '');
-    return number != null && number > 0 ? number - 1 : null;
   }
 
   static List<String> _findTabLabels(
@@ -253,21 +255,9 @@ class HtmlParser {
   ) {
     for (final selector in selectors) {
       final elements = doc.querySelectorAll(selector);
-      final labels = <String>[];
-      for (final element in elements) {
-        final label = _value(element, attr);
-        if (label.isNotEmpty) labels.add(label);
-      }
-      if (labels.isNotEmpty) return labels;
+      final labels = [for (final element in elements) _value(element, attr)];
+      if (labels.any((label) => label.isNotEmpty)) return labels;
     }
     return [];
-  }
-
-  static String _sourceName(int index, List<String> labels) {
-    if (index < labels.length) {
-      final label = labels[index].trim();
-      if (label.isNotEmpty) return label;
-    }
-    return '播放源 ${index + 1}';
   }
 }

@@ -8,7 +8,7 @@ class TitleFingerprint {
   bool get isEmpty => normalized.isEmpty;
 
   static final RegExp _noiseRe = RegExp(
-    r'\[.*?\]|【.*?】|\(.*?\)|\（.*?\）|1080p?|720p?|4k|bdrip|webrip|无修|招募|字幕组|简日|繁日|国语|双语|全\d+集',
+    r'1080p?|720p?|4k|bdrip|webrip|无修|招募|字幕组|简日|繁日|国语|双语|全\d+集',
     caseSensitive: false,
   );
 
@@ -33,12 +33,11 @@ class TitleFingerprint {
     final b = other.normalized;
     final shorter = a.length <= b.length ? a : b;
     final longer = a.length > b.length ? a : b;
-    if (!longer.contains(shorter)) return 0;
 
     // 短名称只是另一部作品标题的一部分，不能据此确认作品身份。
     // 例如「深海」与「深海危情」、「龙珠」与「龙珠超」。
     // 常见发布标签已在 normalize 中去除，完整别名由调用方逐一比较。
-    if (shorter.length <= 4) return 0;
+    if (shorter.length <= 4 || !longer.contains(shorter)) return 0;
 
     // 一方含剧场版/季号而另一方不含时，子串关系不足以说明是同一部。
     final modMismatch = _hasModifier != other._hasModifier;
@@ -90,35 +89,15 @@ int? _parseChineseNumber(String raw) {
   return tens * 10 + ones;
 }
 
-bool _isTitleUnit(int unit) =>
-    (unit >= 0x61 && unit <= 0x7A) || // a-z
-    (unit >= 0x30 && unit <= 0x39) || // 0-9
-    (unit >= 0x4E00 && unit <= 0x9FA5); // CJK
+// 小写拉丁字母、ASCII 数字和这两段汉字必然保留，可直接跳过 Unicode 类别查询。
+final _nonTitleUnits = RegExp(
+  r'(?:(?![a-z0-9\u3400-\u4dbf\u4e00-\u9fff])[^\p{L}\p{N}\p{M}])+',
+  unicode: true,
+);
 
-/// 单趟扫描完成「小写 + 过滤」，取代 `toLowerCase()` 与正则 `replaceAll`
-/// 各分配一次全串的写法；输入已是规范形式时原样返回，零分配。
-String keepTitleUnits(String text) {
-  var i = 0;
-  while (i < text.length && _isTitleUnit(text.codeUnitAt(i))) {
-    i++;
-  }
-  if (i == text.length) return text;
-
-  final buffer = StringBuffer(text.substring(0, i));
-  for (; i < text.length; i++) {
-    final unit = text.codeUnitAt(i);
-    if (unit >= 0x41 && unit <= 0x5A) {
-      buffer.writeCharCode(unit + 0x20); // A-Z -> a-z
-    } else if (unit == 0x130) {
-      buffer.writeCharCode(0x69); // İ 小写为 i + 组合点，组合点本就会被过滤
-    } else if (unit == 0x212A) {
-      buffer.writeCharCode(0x6B); // 开尔文符号 K 小写为 k
-    } else if (_isTitleUnit(unit)) {
-      buffer.writeCharCode(unit);
-    }
-  }
-  return buffer.toString();
-}
+/// 保留各语种的字母、数字和组合标记，包括假名。
+String keepTitleUnits(String text) =>
+    text.toLowerCase().replaceAll(_nonTitleUnits, '');
 
 /// 仅保留汉字，用于派生「纯中文」搜索变体。
 String _chineseOnly(String text) {

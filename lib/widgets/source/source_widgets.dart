@@ -23,17 +23,27 @@ class SourceIcon extends StatelessWidget {
     super.key,
   });
 
+  static Uri? _website(String? address) {
+    if (address == null || address.isEmpty) return null;
+    final uri = Uri.tryParse(address.trim());
+    return uri != null &&
+            uri.host.isNotEmpty &&
+            (uri.isScheme('http') || uri.isScheme('https'))
+        ? uri
+        : null;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final url = sourceWebsiteIconUrl(iconUrl: iconUrl, baseUrl: baseUrl);
-    if (url != null && url.isNotEmpty) {
+    final url = _website(iconUrl) ?? _website(baseUrl)?.resolve('/favicon.ico');
+    if (url != null) {
+      final pixels = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
       return ClipRRect(
         borderRadius: BorderRadius.circular(radius),
         child: CachedNetworkImage(
-          imageUrl: url,
-          memCacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
-          memCacheHeight: (size * MediaQuery.devicePixelRatioOf(context))
-              .ceil(),
+          imageUrl: url.toString(),
+          memCacheWidth: pixels,
+          memCacheHeight: pixels,
           fadeInDuration: Duration.zero,
           width: size,
           height: size,
@@ -79,23 +89,6 @@ class SourceIcon extends StatelessWidget {
   }
 }
 
-String? sourceWebsiteIconUrl({String? iconUrl, String? baseUrl}) {
-  final explicit = Uri.tryParse(iconUrl?.trim() ?? '');
-  if (explicit != null &&
-      (explicit.scheme == 'http' || explicit.scheme == 'https') &&
-      explicit.host.isNotEmpty) {
-    return explicit.toString();
-  }
-
-  final site = Uri.tryParse(baseUrl?.trim() ?? '');
-  if (site == null ||
-      (site.scheme != 'http' && site.scheme != 'https') ||
-      site.host.isEmpty) {
-    return null;
-  }
-  return site.resolve('/favicon.ico').toString();
-}
-
 class SourceGridCard extends StatelessWidget {
   final Widget icon;
   final String title;
@@ -103,15 +96,15 @@ class SourceGridCard extends StatelessWidget {
   final String badge;
   final String? versionLabel;
   final String buttonLabel;
-  final bool installed;
-  final bool enabled;
+
+  /// Installed sources have a switch state. Available sources have none.
+  final bool? enabled;
   final bool hasUpdate;
   final bool busy;
   final VoidCallback? onTap;
   final VoidCallback? onButtonPressed;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
-  final String editLabel;
   final String deleteLabel;
   final bool deleteDestructive;
 
@@ -121,8 +114,7 @@ class SourceGridCard extends StatelessWidget {
     required this.subtitle,
     required this.badge,
     required this.buttonLabel,
-    required this.installed,
-    required this.enabled,
+    this.enabled,
     this.versionLabel,
     this.hasUpdate = false,
     this.busy = false,
@@ -130,7 +122,6 @@ class SourceGridCard extends StatelessWidget {
     this.onButtonPressed,
     this.onEdit,
     this.onDelete,
-    this.editLabel = '编辑',
     this.deleteLabel = '删除',
     this.deleteDestructive = true,
     super.key,
@@ -138,7 +129,7 @@ class SourceGridCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final active = installed && enabled;
+    final active = enabled == true;
     final emphasized = active || hasUpdate;
     final primary = context.primaryColor;
     final hint = context.theme.hintColor;
@@ -214,9 +205,9 @@ class SourceGridCard extends StatelessWidget {
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
                             letterSpacing: -0.3,
-                            color: active || !installed
-                                ? context.theme.textTheme.bodyLarge?.color
-                                : hint,
+                            color: enabled == false
+                                ? hint
+                                : context.theme.textTheme.bodyLarge?.color,
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -249,9 +240,9 @@ class SourceGridCard extends StatelessWidget {
                         },
                         itemBuilder: (_) => [
                           if (onEdit != null)
-                            PopupMenuItem(
+                            const PopupMenuItem(
                               value: 'edit',
-                              child: Text(editLabel),
+                              child: Text('编辑'),
                             ),
                           if (onEdit != null && onDelete != null)
                             const PopupMenuDivider(),
@@ -341,7 +332,7 @@ class SourceSubscriptionSheet extends StatelessWidget {
       hintText: 'index.json 地址（https://...）',
       confirmText: '添加',
     );
-    if (url == null || url.trim().isEmpty) return;
+    if (url == null) return;
 
     final added = await repo.addSubscription(url);
     if (!context.mounted) return;
@@ -352,7 +343,8 @@ class SourceSubscriptionSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: repo,
-      builder: (context, _) => _buildContent(context, repo.subscriptions),
+      builder: (context, _) =>
+          _buildContent(context, repo.subscriptions.toList(growable: false)),
     );
   }
 

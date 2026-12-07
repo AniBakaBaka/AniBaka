@@ -30,23 +30,25 @@ class TorrentService {
       throw const TorrentPlaybackException('BT stream was stopped');
     }
     final engine = _engine = TorrentEngine();
-    // Sampling bounds UI work and updates speeds even when traffic stops.
-    _statsTimer = Timer.periodic(_statsPublishInterval, (_) {
-      statsNotifier.value = engine.getStats();
-    });
-    statsNotifier.value = engine.getStats();
     try {
-      final streamUrl = await engine.start(target).timeout(bufferTimeout);
+      final started = engine
+          .start(target)
+          .timeout(
+            bufferTimeout,
+            onTimeout: () => throw TorrentPlaybackException(
+              'BT buffer timed out after ${bufferTimeout.inSeconds}s',
+            ),
+          );
+      _statsTimer = Timer.periodic(_statsPublishInterval, (_) {
+        statsNotifier.value = engine.getStats();
+      });
+      statsNotifier.value = engine.getStats();
+      final streamUrl = await started;
       if (generation != _generation || streamUrl == null) {
         throw const TorrentPlaybackException('BT stream was stopped');
       }
       statsNotifier.value = engine.getStats();
       return streamUrl;
-    } on TimeoutException {
-      if (generation == _generation) await stopStream();
-      throw TorrentPlaybackException(
-        'BT buffer timed out after ${bufferTimeout.inSeconds}s',
-      );
     } catch (_) {
       if (generation == _generation) await stopStream();
       rethrow;
@@ -63,8 +65,8 @@ class TorrentService {
     _engine = null;
     _statsTimer?.cancel();
     _statsTimer = null;
-    if (!_disposed) statsNotifier.value = null;
     if (engine != null) _stopping = engine.dispose();
+    if (!_disposed) statsNotifier.value = null;
     await _stopping;
   }
 

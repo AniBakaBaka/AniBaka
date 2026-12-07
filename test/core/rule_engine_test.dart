@@ -55,7 +55,11 @@ class FakeHost implements PipelineHost {
     Duration settleDelay = Duration.zero,
   }) async => '';
   @override
-  Future<String> sniffWithWebview(String url) async => '';
+  Future<String> sniffWithWebview(
+    String url, {
+    required Duration timeout,
+    String? stopWhenVisible,
+  }) async => '';
 }
 
 class VerifyCheckHost extends FakeHost {
@@ -104,6 +108,8 @@ class _WebviewHost extends FakeHost {
 
   final String Function(String, bool Function(String)?, Duration, Duration)
   render;
+  Duration? videoTimeout;
+  String? stopSelector;
 
   @override
   bool get allowWebview => true;
@@ -115,6 +121,17 @@ class _WebviewHost extends FakeHost {
     Duration timeout = const Duration(seconds: 30),
     Duration settleDelay = Duration.zero,
   }) async => render(url, isReady, timeout, settleDelay);
+
+  @override
+  Future<String> sniffWithWebview(
+    String url, {
+    required Duration timeout,
+    String? stopWhenVisible,
+  }) async {
+    videoTimeout = timeout;
+    stopSelector = stopWhenVisible;
+    return url;
+  }
 }
 
 SourceRule _rule(List<Map<String, dynamic>> play) => SourceRule.fromJson({
@@ -186,6 +203,34 @@ void main() {
     const interpreter = PipelineInterpreter();
     final host = FakeHost(const {});
 
+    test('search detail URLs render encoded and raw placeholders once', () async {
+      const id = 'A/B &{rawId}';
+      final results = await interpreter.runSearch(
+        _pipelineRule(
+          search: const [
+            PipelineStep('setVar', {
+              'name': 'section',
+              'value': 'catalog/show',
+            }),
+            PipelineStep('fetch', {'url': '/search'}),
+            PipelineStep('jsonSeries', {
+              'detailUrlTemplate': '/{section:raw}?id={id}&original={rawId}',
+            }),
+          ],
+        ),
+        FakeHost({
+          '$_baseUrl/search': jsonEncode([
+            {'id': id, 'name': 'Show'},
+          ]),
+        }),
+        '',
+      );
+      expect(
+        results.single.seriesId,
+        '$_baseUrl/catalog/show?id=A%2FB%20%26%7BrawId%7D&original=A%2FB%20%26%7BrawId%7D',
+      );
+    });
+
     for (final raw in [false, true]) {
       test(
         'JSON IDs preserve encoding, nulls, indexes and variables: raw=$raw',
@@ -243,6 +288,27 @@ void main() {
         },
       );
     }
+
+    test('MacCMS keeps line positions and numbers untitled episodes', () async {
+      final sources = await interpreter.runDetail(
+        _pipelineRule(detail: const [PipelineStep('maccmsApiEpisodes', {})]),
+        host,
+        jsonEncode({
+          'list': [
+            {
+              'vod_play_from': r'Empty$$$Second',
+              'vod_play_url': r'$$$broken##$opaque$id#end$',
+            },
+          ],
+        }),
+      );
+      expect(sources.single.sourceName, 'Second');
+      final episode = sources.single.episodes.single;
+      expect(
+        (episode.episodeId, episode.episode, episode.name),
+        (r'opaque$id', 0, 'Episode 1'),
+      );
+    });
 
     for (final preferHls in [false, true]) {
       test(
@@ -342,6 +408,49 @@ void main() {
   });
 
   group('HTML episode parsing', () {
+    for (final xpath in [false, true]) {
+      test(
+        'reversing HTML keeps declared episode numbers and page-relative links (XPath=$xpath)',
+        () async {
+          const page = 'https://catalog.test/shows/one/detail';
+          final sources = await const PipelineInterpreter().runDetail(
+            _pipelineRule(
+              detail: [
+                const PipelineStep('follow', {}),
+                PipelineStep('episodes', {
+                  if (xpath) ...{
+                    'roadsXPath': '//section',
+                    'itemsXPath': './/a',
+                  } else ...{
+                    'listSelectors': 'section',
+                    'tabSelectors': 'nav b',
+                  },
+                  'episodeNumberPattern': r'ep/(\d+)',
+                  'reverseEpisodes': true,
+                }),
+              ],
+            ),
+            FakeHost({
+              page:
+                  '<nav><b>Empty</b><b></b><b>Main</b></nav>'
+                  '<section></section><section><a href="ep/8">Eight</a></section>'
+                  '<section><a href="ep/5">Five</a><a href="ep/2">Episode Two</a></section>',
+            }),
+            page,
+          );
+          if (!xpath) {
+            expect(sources.map((s) => s.sourceName), ['播放源 2', 'Main']);
+          }
+          expect(sources.last.episodes.map((e) => e.episode), [1, 4]);
+          expect(
+            sources.last.episodes.first.episodeId,
+            'https://catalog.test/shows/one/ep/2',
+          );
+          expect(sources.last.episodes.first.name, 'Episode Two');
+        },
+      );
+    }
+
     test(
       'keeps sparse explicit indexes and removes only unusable or duplicate links',
       () {
@@ -415,6 +524,22 @@ void main() {
   });
 
   group('torrent record parsing', () {
+    test('torrent fields use the page URL and keep distinct Unicode titles', () {
+      final rows = html.parse(
+        '<ul>${_release('a', '[A] 별 [01]')}${_release('b', '[B] 달 [01]')}</ul>',
+      );
+      final parser = TorrentRecordParser(
+        document: rows,
+        baseUrl: _baseUrl,
+        pageUrl: 'https://catalog.test/releases/list',
+        params: _torrentParams({'sourceContainerSelector': 'section'}),
+      );
+      expect(parser.parseSeries().map((s) => (s.name, s.seriesId)), [
+        ('별', 'https://catalog.test/releases/a'),
+        ('달', 'https://catalog.test/releases/b'),
+      ]);
+      expect(parser.parseSources(), isEmpty);
+    });
     test(
       'filters releases and preserves numbered selection and sparse indexes',
       () {
@@ -431,7 +556,8 @@ void main() {
             'episodeNameTemplate': '第{episode:raw}话{sizeSuffix:raw}',
           }),
           baseUrl: _baseUrl,
-        ).parseSources(contextUrl: '$_baseUrl/?keyword=Anime');
+          pageUrl: '$_baseUrl/?keyword=Anime',
+        ).parseSources();
         expect(sources.map((s) => s.sourceName), ['A', 'B']);
         expect(sources.first.episodes.map((e) => e.episode), [1, 4]);
         expect(sources.first.episodes.map((e) => e.episodeId), [
@@ -723,6 +849,70 @@ void main() {
     });
 
     test(
+      'search verification identifies the current same-origin search page',
+      () async {
+        const form = '<button class="verify">Continue</button>';
+        const search = '/search?q={keyword}';
+        final host = FakeHost({
+          '$_baseUrl/search?q=one': form,
+          '$_baseUrl/search?q=two': '<main>No results</main>',
+          'https://other.test/search?q=one': form,
+        });
+        SourceRule rule(String url) => _pipelineRule(
+          search: [
+            PipelineStep('fetch', {'url': url}),
+            const PipelineStep('searchList', {
+              'selectors': ['a.result'],
+              'verificationSelector': '.verify',
+            }),
+          ],
+        );
+        await expectLater(
+          interp.runSearch(rule(search), host, 'one'),
+          throwsA(
+            isA<SourceSearchVerificationRequired>().having(
+              (error) => error.page.toString(),
+              'page',
+              '$_baseUrl/search?q=one',
+            ),
+          ),
+        );
+        expect(await interp.runSearch(rule(search), host, 'two'), isEmpty);
+        expect(
+          await interp.runSearch(
+            rule('https://other.test$search'),
+            host,
+            'one',
+          ),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      'searchList filters the cleaned title of the selected CSS rows',
+      () async {
+        final rule = _pipelineRule(
+          search: const [
+            PipelineStep('fetch', {'url': '/list'}),
+            PipelineStep('searchList', {
+              'selectors': ['a.primary', 'a.secondary'],
+              'nameFilter': r'^\[(.+?)\]',
+              'keywordMatch': true,
+            }),
+          ],
+        );
+        final host = FakeHost({
+          '$_baseUrl/list':
+              '<a class="primary" href="/1">[One] Two</a>'
+              '<a class="secondary" href="/2">[Two]</a>',
+        });
+        expect((await interp.runSearch(rule, host, 'ONE')).single.name, 'One');
+        expect(await interp.runSearch(rule, host, 'Two'), isEmpty);
+      },
+    );
+
+    test(
       'video URL decoding and nested query extraction are explicit',
       () async {
         const direct = 'https://media.test/list.m3u8?sign=A%2FB';
@@ -773,6 +963,34 @@ void main() {
       )).url;
       expect(result, 'https://media.test/1.mp4');
     });
+
+    test(
+      'videoUrl distinguishes a single endpoint from a list of links',
+      () async {
+        const opaque = 'https://media.test/stream?id=42';
+        const playlist = 'https://media.test/index.m3u8?sig=A%2FB';
+        final rule = _pipelineRule(
+          play: const [
+            PipelineStep.first([
+              [PipelineStep('videoUrl', {})],
+              [
+                PipelineStep('template', {'value': '/fallback.mp4'}),
+              ],
+            ]),
+          ],
+        );
+        for (final (text, expected) in [
+          (opaque, opaque),
+          ('https://media.test/first.mp4\n$playlist', playlist),
+          ('$_baseUrl/player.html', '$_baseUrl/fallback.mp4'),
+        ]) {
+          expect(
+            (await interp.runPlayMedia(rule, FakeHost({}), text)).url,
+            expected,
+          );
+        }
+      },
+    );
 
     test(
       'torrent search groups releases with ordered fansubs and first cover',
@@ -1046,6 +1264,33 @@ void main() {
       expect(sources.single.episodes.last.name, '第0002集');
     });
 
+    test(
+      'jsonEpisodes filters unavailable episodes while keeping site order',
+      () async {
+        const rule = SourceRule(
+          id: 'filtered',
+          name: 'Filtered',
+          baseUrl: _baseUrl,
+          detail: [
+            PipelineStep('follow', {}),
+            PipelineStep('jsonEpisodes', {
+              'episodesPath': '',
+              'episodeWhere': {'status': 1},
+            }),
+          ],
+        );
+        final host = FakeHost({
+          '$_baseUrl/list':
+              '[{"id":"a","status":1},{"id":"b","status":0},{"id":"c"},{"id":"d","status":"1"}]',
+        });
+        final result = await interp.runDetail(rule, host, '/list');
+        expect(result.single.episodes.map((episode) => episode.episodeId), [
+          'a',
+          'd',
+        ]);
+      },
+    );
+
     test('baseN 短码与已发布的剧集 ID 兼容', () async {
       const alphabet =
           'CSqxIWYbLFQjsvy9RZdDu0HPait4MTU7NVenrwABXf2GK8EJOhklmp56cg13oz';
@@ -1055,7 +1300,12 @@ void main() {
       ]) {
         final media = await interp.runPlayMedia(
           _rule([
-            {'op': 'baseN', 'mode': mode, 'alphabet': alphabet, 'suffix': 'CCS'},
+            {
+              'op': 'baseN',
+              'mode': mode,
+              'alphabet': alphabet,
+              'suffix': 'CCS',
+            },
           ]),
           FakeHost({}),
           input,
@@ -1133,6 +1383,272 @@ void main() {
       final url = (await interp.runPlayMedia(rule, host, '/player')).url;
       expect(url, direct);
     });
+
+    test('AkiAnime reads the top-level player source after vod_data', () async {
+      final rule = CustomSourceConfig.fromJson(
+        jsonDecode(File('assets/rules/akianime.json').readAsStringSync()),
+      ).rule;
+      const episode = 'https://www.akianime.com/bgmplay/test-2-1.html';
+      const config = 'https://www.akianime.com/static/js/playerconfig.js';
+      const frame = 'https://player.example/mui/?url=episode%2BA%26B';
+      const api = 'https://player.example/mui/api_config.php';
+      const media = 'https://cdn.example/film.mp4';
+      final bootstrap = jsonEncode({
+        'encrypt': 0,
+        'vod_data': {'vod_name': 'Film', 'from': 'other'},
+        'url': 'episode+A&B',
+        'from': 'YDY',
+      });
+      final host = FakeHost({
+        episode: '<script>var player_aaaa=$bootstrap;</script>',
+        config:
+            'var players={"YDY":{"parse":"https://player.example/mui/?url="}};',
+        frame: '''
+          <script>
+          var config = {
+            "url":"canonical+A&B", "time":"123", "key":"sample",
+          }
+          player(config);
+          </script>
+        ''',
+        api: jsonEncode({'url': media}),
+      });
+
+      expect((await interp.runPlayMedia(rule, host, episode)).url, media);
+      expect(host.requests.map((request) => request.url), [
+        episode,
+        config,
+        frame,
+        api,
+      ]);
+      expect(host.requests.last.body, {
+        'url': 'canonical+A&B',
+        'time': '123',
+        'key': 'sample',
+      });
+    });
+
+    test(
+      'Xifan requests playback for the source selected on the episode page',
+      () async {
+        final rule = SourceRule.fromJson(
+          jsonDecode(File('assets/rules/xifanacg.json').readAsStringSync())
+              as Map<String, dynamic>,
+        );
+        const page =
+            'https://next.xifanacg.com/anime/3252/play/47463?source=xfxf1';
+        const endpoint =
+            'https://api.xifanacg.com/functions/v1/issue-web-playback';
+        const media = 'https://cdn.example/episode.mp4';
+        final host = FakeHost({
+          page:
+              r'<script>self.__next_f.push([1,"{\"initialSourceId\":4}"])</script>',
+          endpoint: jsonEncode({'url': media}),
+        });
+        expect((await interp.runPlayMedia(rule, host, page)).url, media);
+        expect(host.requests.map((request) => request.url), [page, endpoint]);
+        expect(jsonDecode(host.requests.last.body as String), {
+          'action': 'fallback',
+          'episode_id': 47463,
+          'source_id': 4,
+        });
+
+        final missingSource = FakeHost({page: '<html></html>'});
+        expect(
+          (await interp.runPlayMedia(rule, missingSource, page)).url,
+          isEmpty,
+        );
+        expect(missingSource.requests.map((request) => request.url), [page]);
+      },
+    );
+
+    test(
+      'TvTFun retains each official watch path and accepts earlier episode IDs',
+      () async {
+        final rule = SourceRule.fromJson(
+          jsonDecode(File('assets/rules/tvtfun.json').readAsStringSync()),
+        );
+        final base = rule.baseUrl;
+        final host = _WebviewHost(
+          (_, _, _, _) => fail('expected video sniff'),
+          responses: {
+            '$base/api/client/anime/548156': jsonEncode({
+              'data': {
+                'seasons': [
+                  {
+                    'episodes': [
+                      {'id': 'episodeA', 'watchPath': '/watch/548156/1'},
+                      {'id': 'episodeB', 'watchPath': '/watch/548156/2'},
+                    ],
+                  },
+                ],
+              },
+            }),
+          },
+        );
+        final catalog = await interp.runDetail(
+          rule,
+          host,
+          '$base/anime/548156',
+        );
+        final episodes = catalog.single.episodes;
+        expect(episodes, hasLength(2));
+        for (final (index, episode) in episodes.indexed) {
+          final result = await interp.runPlayMedia(
+            rule,
+            host,
+            episode.episodeId,
+          );
+          expect(result.url, '$base/watch/548156/${index + 1}');
+        }
+        expect(host.requests.map((r) => r.url), [
+          '$base/api/client/anime/548156',
+          '$base/api/client/anime/episodes/episodeA/playback',
+          '$base/api/client/anime/episodes/episodeB/playback',
+        ]);
+        const direct = 'https://cdn.example/ep.mp4';
+        for (final token in ['episodeB', episodes.last.episodeId]) {
+          final api = FakeHost({
+            '$base/api/client/anime/episodes/episodeB/playback':
+                '{"data":{"items":[{"id":"line1"}]}}',
+            '$base/api/site-auth/playback-resolve':
+                '{"data":{"playback":{"url":"$direct"}}}',
+          });
+          expect((await interp.runPlayMedia(rule, api, token)).url, direct);
+          expect(api.requests.last.body, {
+            'episodeId': 'episodeB',
+            'sourceId': 'line1',
+          });
+        }
+        final untrusted = _WebviewHost(
+          (_, _, _, _) => fail('unexpected render'),
+        );
+        expect(
+          (await interp.runPlayMedia(
+            rule,
+            untrusted,
+            '//other.example/watch/1/2#id',
+          )).url,
+          isEmpty,
+        );
+        expect(untrusted.requests, isEmpty);
+        expect(untrusted.videoTimeout, isNull);
+      },
+    );
+
+    test('7sefun ndx resolves MP4 inputs through its selected player', () async {
+      final rule = SourceRule.fromJson(
+        jsonDecode(File('assets/rules/7sefun.json').readAsStringSync())
+            as Map<String, dynamic>,
+      );
+      const page = 'https://www.7sefun.top/vodplay/32644-2-1.html';
+      const input = 'https://origin.example/01.mp4';
+      const media = 'https://cdn.example/01.mp4';
+      const parser =
+          'https://www.7sefun.top/addons/dp/player/art.php'
+          '?key=0&from=ndx&id=32644&uid=0&url=$input&jump=';
+      final host = FakeHost({
+        page:
+            '<script>var player_aaaa={"from":"ndx","url":"$input","encrypt":0};</script>',
+        parser: '<script>const config={"url":"$media"};</script>',
+      });
+      expect((await interp.runPlayMedia(rule, host, page)).url, media);
+      expect(host.requests.map((r) => r.url), [page, parser]);
+    });
+
+    test(
+      'MuteFun reads titles and detail links from search result cards',
+      () async {
+        final rule = SourceRule.fromJson(
+          jsonDecode(File('assets/rules/2kdm.json').readAsStringSync())
+              as Map<String, dynamic>,
+        );
+        const search = 'https://www.mutedm.com/search?q=%E8%91%AC%E9%80%81';
+        const cover =
+            'https://bgmimg.anibt.net/r/400/pic/cover/l/13/c5/400602_ZI8Y9.jpg';
+        final host = FakeHost({
+          search:
+              '''
+          <section class="content-section search-results-section">
+            <aside><a href="/ad">Ads_game</a></aside>
+            <a class="video-card" href="https://www.mutedm.com/video/2989">
+              <span class="poster-status">10集全</span>
+              <span class="video-card-title">葬送的芙莉莲 第二季</span>
+            </a>
+            <a class="video-card" href="https://www.mutedm.com/video/2383">
+              <span class="poster-wrap"><img class="poster-image" src="$cover">
+                <span class="poster-status">28集全</span></span>
+              <span class="video-card-title">葬送的芙莉莲</span>
+            </a>
+          </section>
+          <a class="video-card" href="/video/3158"><span class="video-card-title">推荐</span></a>
+        ''',
+        });
+        final results = await interp.runSearch(rule, host, '葬送');
+        expect(host.requests.map((r) => r.url), [search]);
+        expect(results.map((s) => (s.name, s.seriesId)), [
+          ('葬送的芙莉莲 第二季', 'https://www.mutedm.com/video/2989'),
+          ('葬送的芙莉莲', 'https://www.mutedm.com/video/2383'),
+        ]);
+        expect(results.last.image, cover);
+      },
+    );
+
+    test(
+      'MuteFun resolves the selected source using the player config',
+      () async {
+        final rule = SourceRule.fromJson(
+          jsonDecode(File('assets/rules/2kdm.json').readAsStringSync())
+              as Map<String, dynamic>,
+        );
+        const page = 'https://www.mutedm.com/video/3158/play/2/1';
+        const api =
+            'https://www.mutedm.com/api/playback/resolve'
+            '?player_from=m2&url=https%3A%2F%2Fmedia.example%2F02.mp4%3Fa%3D1%26b%3D2';
+        const media = 'https://cdn.example/02.mp4';
+        final host = FakeHost({
+          page: r'''<script>window.MXPRO_DPLAYER_CONFIG = {
+          source: "https:\/\/media.example\/02.mp4?a=1\u0026b=2",
+          playerFrom: "m2", nextEpisodeUrl: "/video/3158/play/2/2"
+        };</script>''',
+          api: jsonEncode({
+            'data': {'url': media},
+          }),
+        });
+        expect((await interp.runPlayMedia(rule, host, page)).url, media);
+        expect(host.requests.map((r) => r.url), [page, api]);
+      },
+    );
+
+    test(
+      'Girigiri reads the info object independently of JSON field order',
+      () async {
+        for (final id in ['girigirilove', 'girigirilove_beta']) {
+          final rule = SourceRule.fromJson(
+            jsonDecode(File('assets/rules/$id.json').readAsStringSync())
+                as Map<String, dynamic>,
+          );
+          const api =
+              'https://m3u8.girigirilove.com/api.php/Vod/get_detail'
+              '?vod_id=25524&user_id=';
+          final host = FakeHost({
+            api: jsonEncode({
+              'info': {'vod_play_url': r'01$https://cdn.example/01.mp4'},
+              'code': 200,
+            }),
+          });
+          final groups = await interp.runDetail(
+            rule,
+            host,
+            '${rule.baseUrl}/detail/25524',
+          );
+          expect(
+            groups.single.episodes.single.episodeId,
+            'https://cdn.example/01.mp4',
+          );
+        }
+      },
+    );
 
     test(
       'bundled lm6 rule preserves encoded player IDs and decodes the token',
@@ -1589,7 +2105,7 @@ void main() {
       );
     });
 
-    test('嵌套分支回退时同时还原变量、请求头和 Cookie 选择器', () async {
+    test('外层分支回退还原内层写入的变量、页面地址和播放元数据', () async {
       final rule = _pipelineRule(
         play: const [
           PipelineStep('setVar', {'name': 'id', 'value': 'original'}),
@@ -1597,6 +2113,9 @@ void main() {
             [
               PipelineStep.first([
                 [
+                  PipelineStep('fetch', {'url': '/other/page'}),
+                  PipelineStep('setVar', {'name': 'id', 'value': 'inner'}),
+                  PipelineStep('setVar', {'name': 'added', 'value': 'leaked'}),
                   PipelineStep('template', {'value': 'selected'}),
                 ],
               ]),
@@ -1609,13 +2128,17 @@ void main() {
               PipelineStep('template', {'value': ''}),
             ],
             [
-              PipelineStep('template', {'value': '/{id:raw}'}),
+              PipelineStep('template', {'value': '{id:raw}{added:raw}'}),
             ],
           ]),
         ],
       );
-      final media = await interp.runPlayMedia(rule, FakeHost({}), '/watch');
-      expect(media.url, 'https://example.com/original');
+      final media = await interp.runPlayMedia(
+        rule,
+        FakeHost({}),
+        '/shows/watch',
+      );
+      expect(media.url, 'https://example.com/shows/original');
       expect(media.mediaHeaders, isEmpty);
       expect(media.cookieNames, isEmpty);
       expect(media.cookiePrefixes, isEmpty);
@@ -1713,7 +2236,6 @@ void main() {
         isEmpty,
       );
     });
-
   });
 
   group('player operations', () {
@@ -1829,6 +2351,152 @@ void main() {
   });
   group('fallback and cancellation', () {
     const interpreter = PipelineInterpreter();
+    test('first detects a changed parent list when fetch resumes', () async {
+      final steps = <PipelineStep>[
+        const PipelineStep.first([
+          [
+            PipelineStep('fetch', {'url': '/media'}),
+          ],
+        ]),
+      ];
+      final host = FakeHost({'$_baseUrl/media': '/one.mp4'});
+      final play = interpreter.runPlayMedia(
+        _pipelineRule(play: steps),
+        host,
+        '',
+      );
+      expect(host.requests.single.url, '$_baseUrl/media');
+      steps.clear();
+      await expectLater(play, throwsA(isA<ConcurrentModificationError>()));
+    });
+
+    test(
+      'first follow resolves a relative episode ID once and select reads HTML',
+      () async {
+        final host = FakeHost({
+          '$_baseUrl/shows/one': '<main><a href="two">Next</a></main>',
+        });
+        final media = await interpreter.runPlayMedia(
+          _pipelineRule(
+            play: const [
+              PipelineStep('follow', {}),
+              PipelineStep('select', {
+                'css': 'main',
+                'attr': 'html',
+                'all': true,
+              }),
+              PipelineStep('pick', {'index': 0}),
+              PipelineStep('select', {'css': 'a', 'attr': 'href'}),
+            ],
+          ),
+          host,
+          'shows/one',
+        );
+        expect(host.requests.single.url, '$_baseUrl/shows/one');
+        expect(media.url, '$_baseUrl/shows/two');
+      },
+    );
+
+    test(
+      'video sniff receives its declared deadline and stop selector',
+      () async {
+        final host = _WebviewHost((_, _, _, _) => fail('expected video sniff'));
+        final media = await interpreter.runPlayMedia(
+          _pipelineRule(
+            play: const [
+              PipelineStep('sniff', {
+                'timeoutMs': 45000,
+                'stopWhenVisible': 'button.waiting',
+              }),
+            ],
+          ),
+          host,
+          'nested/v.mp4',
+        );
+        expect(host.videoTimeout, const Duration(seconds: 45));
+        expect(host.stopSelector, 'button.waiting');
+        expect(media.url, '$_baseUrl/nested/v.mp4');
+      },
+    );
+
+    test(
+      'a link extracted from an entry URL resolves beside the entry',
+      () async {
+        final media = await interpreter.runPlayMedia(
+          _rule([
+            {'op': 'query', 'name': 'src'},
+          ]),
+          FakeHost({}),
+          'shows/watch?src=clip.mp4',
+        );
+        expect(media.url, '$_baseUrl/shows/clip.mp4');
+      },
+    );
+    test('rendered pages own their relative links', () async {
+      final host = _WebviewHost((url, _, _, _) {
+        expect(url, 'https://catalog.test/results/list');
+        return '<a href="detail/1">One</a>';
+      }, responses: {'https://catalog.test/results/start': 'list'});
+      final results = await interpreter.runSearch(
+        _pipelineRule(
+          search: const [
+            PipelineStep('fetch', {
+              'url': 'https://catalog.test/results/start',
+            }),
+            PipelineStep('sniff', {'goal': 'html'}),
+            PipelineStep('searchList', {'selectors': 'a'}),
+          ],
+        ),
+        host,
+        'one',
+      );
+      expect(results.single.seriesId, 'https://catalog.test/results/detail/1');
+    });
+
+    test('pick preserves a JSON row for the next step', () async {
+      final media = await interpreter.runPlayMedia(
+        _pipelineRule(
+          play: const [
+            PipelineStep('json', {}),
+            PipelineStep('pick', {'index': 1}),
+            PipelineStep('json', {'path': 'url'}),
+          ],
+        ),
+        FakeHost({}),
+        '[null,{"url":"https://media.test/v.mp4"}]',
+      );
+      expect(media.url, 'https://media.test/v.mp4');
+    });
+
+    test(
+      'an already collected series still satisfies first and suggest',
+      () async {
+        final host = FakeHost({
+          '$_baseUrl/index.php/ajax/suggest?mid=1&wd=One&limit=20':
+              '{"list":[{"id":1,"meta":{"name":"One"}}]}',
+        });
+        final series = await interpreter.runSearch(
+          _pipelineRule(
+            search: const [
+              PipelineStep('template', {'value': '[{"id":1,"name":"One"}]'}),
+              PipelineStep('jsonSeries', {}),
+              PipelineStep.first([
+                [
+                  PipelineStep('maccmsSuggest', {'nameKey': 'meta.name'}),
+                ],
+                [
+                  PipelineStep('fetch', {'url': '/fallback'}),
+                ],
+              ]),
+            ],
+          ),
+          host,
+          'One',
+        );
+        expect(series.single.name, 'One');
+        expect(host.requests, hasLength(1));
+      },
+    );
     test(
       'regex and replace preserve quantifiers alongside raw variables',
       () async {

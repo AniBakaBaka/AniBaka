@@ -1,15 +1,17 @@
 /// Video URL extraction and validation utilities.
-class VideoUrlExtractor {
-  VideoUrlExtractor._();
-
+abstract final class VideoUrlExtractor {
   /// Literal HTTP(S) and protocol-relative URLs in page content.
   static final _directPattern = RegExp(
     r'''(?:https?:)?//[^\s"'<>\\]+''',
     caseSensitive: false,
   );
+  static final _escapedPattern = RegExp(
+    r'''(?:https?:)?(?:/|\\/|\\u002f){2}(?:[^\s"'<>\\&]|&(?!quot;)|\\(?:/|u0026|u002f))+''',
+    caseSensitive: false,
+  );
 
   static final _videoExtRegex = RegExp(
-    r'\.(?:m3u8|mp4|flv|mkv|avi|ts|mknvideo)(?:[?#/&]|$)',
+    r'\.(?:mp4|flv|mkv|avi|ts|mknvideo)$',
     caseSensitive: false,
   );
 
@@ -29,32 +31,21 @@ class VideoUrlExtractor {
   /// `verify=<unix 时间戳>-<签名>` 形式（如 31dm CDN）。
   static final _verifyParamRegex = RegExp(r'^\d{9,}');
 
-  static bool isVideoUrl(String url) {
-    if (url.isEmpty) return false;
-    final lower = url.toLowerCase();
-    return _isVideoUrlLower(lower) || _cdnSignedRegex.hasMatch(lower);
-  }
+  static final _playlistQuery = RegExp(
+    r'(?:^|&)(?:type=m3u8|mode=playlist)(?:&|$)',
+    caseSensitive: false,
+  );
 
-  static bool _isVideoUrlLower(String lower) {
-    return _videoExtRegex.hasMatch(lower) ||
-        lower.contains('type=m3u8') ||
-        lower.contains('mode=playlist') ||
-        lower.contains('/hls/') ||
-        lower.contains('/index/listres/') ||
-        lower.contains('/video/tos/') ||
-        lower.contains('mime_type=video') ||
-        lower.contains('mime=video');
-  }
+  static bool _isPlaylist(Uri uri, String path) =>
+      path.endsWith('.m3u8') ||
+      path.contains('/index/listres/') ||
+      _playlistQuery.hasMatch(uri.query) ||
+      path.contains('/hls/') &&
+          !path.substring(path.lastIndexOf('/') + 1).contains('.');
 
-  /// Whether [url] is an HLS playlist entry, including endpoints whose path
-  /// has no `.m3u8` suffix and identifies the playlist through its query.
   static bool isHlsUrl(String url) {
-    final lower = url.toLowerCase();
-    return lower.contains('.m3u8') ||
-        lower.contains('type=m3u8') ||
-        lower.contains('mode=playlist') ||
-        lower.contains('/hls/') ||
-        lower.contains('/index/listres/');
+    final uri = Uri.tryParse(url);
+    return uri != null && _isPlaylist(uri, uri.path.toLowerCase());
   }
 
   static bool isSignedCdnUrl(String url) {
@@ -99,71 +90,54 @@ class VideoUrlExtractor {
     return false;
   }
 
-  static bool isPlayable(String url) {
-    if (url.isEmpty) return false;
+  static VideoUrlKind classify(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !(uri.isScheme('http') || uri.isScheme('https')) ||
+        uri.host.isEmpty) {
+      return VideoUrlKind.nonMedia;
+    }
+    final path = uri.path.toLowerCase();
     final lower = url.toLowerCase();
-    if (lower.startsWith('blob:') || lower == 'about:blank') return false;
-    if (lower.contains('mime=image') || lower.contains('image/')) return false;
-    if (lower.contains('/index/listres/')) return true;
-    final signed =
-        _cdnSignedRegex.hasMatch(lower) || _hasExpiringSign(url, lower);
-    if (!signed && _nonVideoRegex.hasMatch(lower)) return false;
-    return signed ||
-        _isVideoUrlLower(lower) ||
-        lower.contains('.aliyuncs.com') ||
-        lower.contains('.myqcloud.com') ||
-        lower.contains('cloudflarestorage') ||
-        lower.contains('objstorage');
+    if (lower.contains('mime=image') || lower.contains('image/')) {
+      return VideoUrlKind.nonMedia;
+    }
+    if (path.contains('/index/listres/')) return VideoUrlKind.playlist;
+    final signed = isSignedCdnUrl(url);
+    if (!signed && _nonVideoRegex.hasMatch(url)) return VideoUrlKind.nonMedia;
+    if (_isPlaylist(uri, path)) return VideoUrlKind.playlist;
+    if (signed ||
+        _videoExtRegex.hasMatch(path) ||
+        lower.contains('mime_type=video') ||
+        lower.contains('mime=video') ||
+        _storageHost.hasMatch(uri.host)) {
+      return VideoUrlKind.video;
+    }
+    return _pagePath.hasMatch(path)
+        ? VideoUrlKind.nonMedia
+        : VideoUrlKind.unknown;
   }
+
+  static final _storageHost = RegExp(
+    r'(?:\.(?:aliyuncs|myqcloud)\.com$|cloudflarestorage|objstorage)',
+    caseSensitive: false,
+  );
 
   /// 网页/播放页形态：`/play/`、`/vod/`、`detail`、`*.html` 等。
-  static final _htmlPageRegex = RegExp(
-    r'(?:/play/|/video/|/vod/|/bangumi/|/detail/|/ep/|/episode/|/watch/|'
-    r'\.html?(?:[?#/&]|$)|/index\.php)',
+  static final _pagePath = RegExp(
+    r'/(?:play|video|vod|bangumi|detail|ep|episode|watch)/|'
+    r'\.(?:html?|php|aspx?|jsp)(?:/|$)',
     caseSensitive: false,
   );
-
-  static final _htmlExtRegex = RegExp(
-    r'\.(?:html?|php|aspx?|jsp)(?:[?#/&]|$)',
-    caseSensitive: false,
-  );
-
-  /// 是否「明确不可能是媒体」：网页播放页、图片、广告位、纯站点根路径。
-  ///
-  /// 只用于**发起网络探测前**的形态否决。缺少视频扩展名不等于死链——
-  /// 网盘直链、`/api/media?id=` 之类的取流地址都没有 `.mp4`，它们只能由
-  /// 探测（或播放器）来验证，不能凭形态直接判死。
-  static bool looksLikeNonMedia(String url) {
-    if (url.isEmpty) return false;
-    if (isVideoUrl(url) || isPlayable(url)) return false;
-    final lower = url.toLowerCase();
-    if (lower.contains('mime=image') || lower.contains('image/')) return true;
-    if (_nonVideoRegex.hasMatch(lower)) return true;
-    return _htmlExtRegex.hasMatch(lower) || _htmlPageRegex.hasMatch(lower);
-  }
-
-  /// 是否是「裸流」地址：绝对 http(s)、主机与非根路径齐备，且不像网页。
-  ///
-  /// 这类地址形态上无法确认是不是媒体，需保留给可达性探测判定。
-  static bool looksLikeBareStream(String url) {
-    if (url.isEmpty) return false;
-    final lower = url.toLowerCase();
-    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
-      return false;
-    }
-    if (looksLikeNonMedia(url)) return false;
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty || uri.path.isEmpty) return false;
-    return uri.path != '/' && !_htmlExtRegex.hasMatch(uri.path);
-  }
 
   /// 单趟反转义常见的 JS/HTML 转义序列。
   static final _escapePattern = RegExp(
-    r'''\\u002F|\\u0026|\\"|\\'|\\/|\\\\|&amp;|&quot;''',
+    r'''\\u002[fF]|\\u0026|\\"|\\'|\\/|\\\\|&amp;|&quot;''',
   );
 
   static const _escapeMap = {
     r'\u002F': '/',
+    r'\u002f': '/',
     r'\u0026': '&',
     r'\"': '"',
     r"\'": "'",
@@ -181,44 +155,54 @@ class VideoUrlExtractor {
   /// Extract literal media links; HLS is preferred over the first other link.
   /// Encoded values and player query parameters must be handled by the rule.
   static String extractBest(String content, String pageUrl) {
-    final searchSpace = _normalizeUrlText(content);
     String? first;
-    for (final match in _directPattern.allMatches(searchSpace)) {
-      final url = toAbsolute(match.group(0)!, pageUrl);
-      if (!isPlayable(url)) continue;
-      if (isHlsUrl(url)) return url;
-      first ??= url;
+    final pattern = content.contains(r'\') || content.contains('&quot;')
+        ? _escapedPattern
+        : _directPattern;
+    for (final match in pattern.allMatches(content)) {
+      final raw = _normalizeUrlText(match[0]!);
+      final url = raw.startsWith('//') ? toAbsolute(raw, pageUrl) : raw;
+      switch (classify(url)) {
+        case VideoUrlKind.playlist:
+          return url;
+        case VideoUrlKind.video:
+          first ??= url;
+        case VideoUrlKind.unknown:
+          // A rule may supply a whole extensionless media endpoint.
+          if (match.start == 0 && match.end == content.length) return url;
+        case VideoUrlKind.nonMedia:
+          break;
+      }
     }
     return first ?? '';
   }
 
-  static String toAbsolute(String url, String baseUrl) {
+  /// Batch callers can reuse the parsed form of [baseUrl] across relative links.
+  static String toAbsolute(String url, String baseUrl, {Uri? parsedBase}) {
     url = url.trim();
     if (url.isEmpty) return url;
     try {
       final uri = Uri.parse(url);
       if (uri.hasScheme) return url;
-      return Uri.parse(baseUrl).resolve(url).toString();
+      return (parsedBase ?? Uri.parse(baseUrl)).resolveUri(uri).toString();
     } on FormatException {
       return '';
     }
   }
 
-  static String normalizeResolvedUrl(
-    String url,
-    String pageUrl, {
-    bool preserveMagnet = false,
-  }) {
+  static String normalizeResolvedUrl(String url, String pageUrl) {
     if (url.isEmpty) return '';
     var text = _normalizeUrlText(url).trim();
-    if (text.isEmpty || text.startsWith('blob:')) return '';
-    if (preserveMagnet && text.startsWith('magnet:')) return text;
     if (text.length > 1 &&
         ((text.startsWith('"') && text.endsWith('"')) ||
             (text.startsWith("'") && text.endsWith("'")))) {
       text = text.substring(1, text.length - 1);
     }
 
-    return toAbsolute(text, pageUrl);
+    return text.trimLeft().toLowerCase().startsWith('blob:')
+        ? ''
+        : toAbsolute(text, pageUrl);
   }
 }
+
+enum VideoUrlKind { playlist, video, nonMedia, unknown }

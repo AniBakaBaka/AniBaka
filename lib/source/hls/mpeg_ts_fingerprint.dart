@@ -139,7 +139,8 @@ class MpegTsFingerprint {
         _collecting = (byte & 31) == 7;
         _nalHeader = false;
         if (_collecting) _sps.add(byte);
-      } else if (_collecting) {
+      } else if (_collecting && !(_zeros >= 2 && byte == 3)) {
+        // Skip emulation-prevention bytes while assembling the SPS across packets.
         _sps.add(byte);
       }
       _zeros = byte == 0 ? _zeros + 1 : 0;
@@ -147,27 +148,11 @@ class MpegTsFingerprint {
     return null;
   }
 
-  /// 去掉防竞争字节（`00 00 03` → `00 00`）。
-  static Uint8List _unescape(List<int> nal) {
-    final out = Uint8List(nal.length);
-    var n = 0;
-    var zeros = 0;
-    for (final byte in nal) {
-      if (zeros >= 2 && byte == 0x03) {
-        zeros = 0;
-        continue;
-      }
-      out[n++] = byte;
-      zeros = byte == 0 ? zeros + 1 : 0;
-    }
-    return Uint8List.sublistView(out, 0, n);
-  }
-
   /// 读 SPS：宽高 + frame cropping + level_idc。
   ///
   /// [nal] 从 NAL 头字节（`0x67`）开始，因此先跳过 1 字节头。
   static HlsVideoFingerprint? _parseSps(List<int> nal) {
-    final reader = _BitReader(_unescape(nal));
+    final reader = _BitReader(nal);
     try {
       reader.readBits(8); // NAL 头：forbidden_zero_bit/nal_ref_idc/nal_unit_type
       final profileIdc = reader.readBits(8);
@@ -262,7 +247,7 @@ class MpegTsFingerprint {
 class _BitReader {
   _BitReader(this._data);
 
-  final Uint8List _data;
+  final List<int> _data;
   int _bitOffset = 0;
 
   int readBit() {

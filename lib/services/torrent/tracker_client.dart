@@ -109,23 +109,25 @@ class TrackerClient {
       ..write('&numwant=80');
     if (event != null) query.write('&event=$event');
 
-    final separator = url.contains('?') ? '&' : '?';
-    final requestUrl = '$url$separator$query';
-
     Timer? timer;
     try {
       if (_disposed) return const TrackerAnnounceResult();
+      final uri = Uri.parse(url);
       final abort = Completer<void>();
       final request = http.AbortableRequest(
         'GET',
-        Uri.parse(requestUrl),
+        uri
+            .replace(
+              query: uri.query.isEmpty
+                  ? query.toString()
+                  : '${uri.query}&$query',
+            )
+            .removeFragment(),
         abortTrigger: abort.future,
       );
       timer = Timer(const Duration(seconds: 15), () => abort.complete());
       request.headers['User-Agent'] = 'Baka/1.0';
-      final response = await _httpClient
-          .send(request)
-          .timeout(const Duration(seconds: 15));
+      final response = await _httpClient.send(request);
       if (response.statusCode != 200) {
         await response.stream.listen(null).cancel();
         return const TrackerAnnounceResult();
@@ -293,25 +295,10 @@ class TrackerClient {
     return const [];
   }
 
-  static String _urlEncodeBytes(Uint8List bytes) {
-    final sb = StringBuffer();
-    for (final b in bytes) {
-      final unreserved =
-          (b >= 0x30 && b <= 0x39) || // 0-9
-          (b >= 0x41 && b <= 0x5A) || // A-Z
-          (b >= 0x61 && b <= 0x7A) || // a-z
-          b == 0x2D ||
-          b == 0x2E ||
-          b == 0x5F ||
-          b == 0x7E;
-      if (unreserved) {
-        sb.writeCharCode(b);
-      } else {
-        sb.write('%${b.toRadixString(16).padLeft(2, '0').toUpperCase()}');
-      }
-    }
-    return sb.toString();
-  }
+  static String _urlEncodeBytes(Uint8List bytes) => Uri.encodeQueryComponent(
+    latin1.decode(bytes),
+    encoding: latin1,
+  ).replaceAll('+', '%20');
 }
 
 class TrackerAnnounceResult {

@@ -15,50 +15,37 @@ import 'package:baka/services/torrent/stream_server.dart';
 /// Torrent 下载状态
 enum TorrentState { idle, resolving, connecting, downloading, seeding, error }
 
-/// 强类型下载统计
-class TorrentStats {
-  final TorrentState state;
-  final int peers;
-  final double progress;
-  final int downloadedBytes;
-  final int uploadedBytes;
-  final int totalBytes;
-  final int contiguousBytes;
-  final int bufferRequiredBytes;
-  final bool readyToPlay;
-  final double downloadSpeed;
-  final double uploadSpeed;
-  final String? errorMessage;
+/// Value equality keeps unchanged samples from rebuilding the player overlay.
+typedef TorrentStats = ({
+  TorrentState state,
+  int peers,
+  int downloadedBytes,
+  int uploadedBytes,
+  int totalBytes,
+  int contiguousBytes,
+  int bufferRequiredBytes,
+  double downloadSpeed,
+  double uploadSpeed,
+  String? errorMessage,
+});
 
-  const TorrentStats({
-    this.state = TorrentState.idle,
-    this.peers = 0,
-    this.progress = 0.0,
-    this.downloadedBytes = 0,
-    this.uploadedBytes = 0,
-    this.totalBytes = 0,
-    this.contiguousBytes = 0,
-    this.bufferRequiredBytes = 0,
-    this.readyToPlay = false,
-    this.downloadSpeed = 0.0,
-    this.uploadSpeed = 0.0,
-    this.errorMessage,
-  });
+extension TorrentPlaybackStats on TorrentStats {
+  double get progress => totalBytes == 0 ? 0 : downloadedBytes / totalBytes;
+  bool get readyToPlay =>
+      totalBytes > 0 && contiguousBytes >= bufferRequiredBytes;
 }
 
 /// Owns one download session. PieceManager is the source of download state.
 class TorrentEngine {
-  bool _disposed = false;
+  bool get _disposed => _stopped.isCompleted;
   Future<void>? _disposing;
   final _stopped = Completer<void>();
   final _buffered = Completer<void>();
   final _cancelToken = CancelToken();
   final _tracker = TrackerClient();
-  final Set<MetadataPeerConnection> _metadataPeers = {};
   final Map<PeerAddress, PeerConnection> _peers = {};
-  TorrentMetadata? _metadata;
   PieceManager? _pieceManager;
-  final _streamServer = TorrentStreamServer();
+  TorrentStreamServer? _streamServer;
   final _dio = NetworkService.createDio(
     BaseOptions(
       headers: {'User-Agent': 'Baka/1.0', 'Accept': 'application/x-bittorrent'},
@@ -70,8 +57,6 @@ class TorrentEngine {
 
   Timer? _announceTimer;
   ServerSocket? _peerServer;
-  bool _isConnectingPeers = false;
-  int _listenPort = TrackerClient.defaultListenPort;
   TorrentState _state = TorrentState.idle;
   String? _errorMessage;
   static const int _maxPeers = 30;
@@ -86,43 +71,39 @@ class TorrentEngine {
 
   /// Completes when verified data is playable, or when the session stops.
   Future<String?> start(String url) async {
-    _setState(TorrentState.resolving);
+    _state = TorrentState.resolving;
     try {
-      _metadata = Uri.parse(url).scheme == 'magnet'
+      final meta = Uri.parse(url).scheme == 'magnet'
           ? await _resolveMagnetMetadata(MagnetLink.parse(url))
           : await _fetchTorrent(url);
       if (_disposed) return null;
-      final meta = _metadata;
       if (meta == null) throw const FormatException('无法获取种子元数据');
       if (meta.trackers.isEmpty) {
         throw const FormatException('种子未提供 tracker，当前未实现 DHT');
       }
-      final videoIndex = meta.findVideoFileIndex();
-      if (videoIndex == null) throw const FormatException('种子中未找到视频文件');
-      final pm = _pieceManager = PieceManager(
-        metadata: meta,
-        targetFileIndex: videoIndex,
-      );
+      final file = meta.videoFile;
+      if (file == null) throw const FormatException('种子中未找到视频文件');
+      final pm = _pieceManager = PieceManager(metadata: meta, targetFile: file);
       pm.onPieceCompleted = (piece) {
         if (!_buffered.isCompleted && pm.isReadyToPlay) _buffered.complete();
         // A failed send can synchronously remove a disconnected peer.
         for (final peer in _peers.values.toList(growable: false)) {
           peer.announcePiece(piece);
         }
-        if (pm.isComplete) _setState(TorrentState.seeding);
+        if (pm.isComplete) _state = TorrentState.seeding;
       };
-      await _streamServer.start(pm);
+      final stream = await TorrentStreamServer.bind(pm);
       if (_disposed) {
-        await _streamServer.stop();
+        await stream.stop();
         return null;
       }
+      _streamServer = stream;
       final server = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
       if (_disposed) {
         await server.close();
         return null;
       }
       _peerServer = server;
-      _listenPort = server.port;
       server.listen((socket) {
         final address = PeerAddress(
           socket.remoteAddress.address,
@@ -136,19 +117,19 @@ class TorrentEngine {
         }
         final peer = _addPeer(address, pm);
         unawaited(
-          peer.accept(socket).then((ok) {
+          peer.connect(socket).then((ok) {
             if (ok) _peerConnected();
           }),
         );
       }, onError: (Object e) => Log.w('Torrent', 'Peer listener: $e'));
-      _setState(TorrentState.connecting);
+      _state = TorrentState.connecting;
       unawaited(_connectToPeers(event: 'started'));
       await Future.any([_buffered.future, _stopped.future]);
-      return _disposed ? null : _streamServer.streamUrl;
+      return _disposed ? null : stream.streamUrl;
     } catch (e) {
       if (!_disposed) {
         _errorMessage = e.toString();
-        _setState(TorrentState.error);
+        _state = TorrentState.error;
       }
       rethrow;
     }
@@ -168,6 +149,12 @@ class TorrentEngine {
       peerId: TrackerClient.peerId,
       pieceManager: pm,
       onUploaded: (bytes) => _uploadedBytes += bytes,
+      onRequestsReleased: (source) {
+        if (_disposed) return;
+        for (final peer in _peers.values.toList(growable: false)) {
+          if (peer != source) peer.fillRequestPipeline();
+        }
+      },
       onDisconnected: () {
         _peers.remove(address);
       },
@@ -177,47 +164,41 @@ class TorrentEngine {
   }
 
   void _peerConnected() {
-    if (_state == TorrentState.connecting) _setState(TorrentState.downloading);
+    if (_state == TorrentState.connecting) _state = TorrentState.downloading;
   }
 
-  Future<void> _connectToPeers({String? event}) async {
-    if (_disposed || _isConnectingPeers) return;
-    _isConnectingPeers = true;
-    final meta = _metadata!;
-    final pm = _pieceManager!;
-    try {
-      final announce = await _tracker.announce(
-        infoHash: meta.infoHash,
-        trackers: meta.trackers,
+  Future<TrackerAnnounceResult> _announce(PieceManager pm, String? event) =>
+      _tracker.announce(
+        infoHash: pm.metadata.infoHash,
+        trackers: pm.metadata.trackers,
         downloaded: pm.torrentDownloadedBytes,
-        left: meta.totalSize - pm.verifiedBytes,
+        left: pm.metadata.totalSize - pm.verifiedBytes,
         uploaded: _uploadedBytes,
-        port: _listenPort,
+        port: _peerServer!.port,
         event: event,
       );
-      if (_disposed) return;
-      final candidates = announce.peers.iterator;
-      Future<void> worker() async {
-        while (!_disposed &&
-            _peers.length < _maxPeers &&
-            candidates.moveNext()) {
-          final address = candidates.current;
-          if (_peers.containsKey(address)) continue;
-          final peer = _addPeer(address, pm);
-          if (await peer.connect()) _peerConnected();
-        }
-      }
 
-      await Future.wait([
-        for (var i = 0; i < min(8, announce.peers.length); i++) worker(),
-      ]);
-      // Reannounce according to the tracker, without a second polling loop.
-      final interval = announce.interval;
-      if (!_disposed && interval != null) {
-        _announceTimer = Timer(interval, () => unawaited(_connectToPeers()));
+  Future<void> _connectToPeers({String? event}) async {
+    final pm = _pieceManager!;
+    final announce = await _announce(pm, event);
+    if (_disposed) return;
+    final candidates = announce.peers.iterator;
+    Future<void> worker() async {
+      while (!_disposed && _peers.length < _maxPeers && candidates.moveNext()) {
+        final address = candidates.current;
+        if (_peers.containsKey(address)) continue;
+        final peer = _addPeer(address, pm);
+        if (await peer.connect()) _peerConnected();
       }
-    } finally {
-      _isConnectingPeers = false;
+    }
+
+    await Future.wait([
+      for (var i = 0; i < min(8, announce.peers.length); i++) worker(),
+    ]);
+    // Reannounce according to the tracker, without a second polling loop.
+    final interval = announce.interval;
+    if (!_disposed && interval != null) {
+      _announceTimer = Timer(interval, () => unawaited(_connectToPeers()));
     }
   }
 
@@ -225,150 +206,112 @@ class TorrentEngine {
     if (magnet.trackers.isEmpty && magnet.exactSources.isEmpty) {
       throw const FormatException('磁链未提供 tracker 或 xs，当前未实现 DHT');
     }
-    final tracker = TrackerClient();
     final found = Completer<TorrentMetadata?>();
-    Future<void> resolve(Future<TorrentMetadata?> task) async {
-      final metadata = await task;
-      if (metadata != null && !found.isCompleted) found.complete(metadata);
+    final peers = <MetadataPeerConnection>{};
+    final tracker = magnet.trackers.isEmpty ? null : TrackerClient();
+    void accept(TorrentMetadata metadata) {
+      if (!found.isCompleted &&
+          listEquals(metadata.infoHash, magnet.infoHash)) {
+        found.complete(metadata);
+      }
     }
 
-    final tasks = [
-      resolve(_fetchMetadataViaPeers(magnet, tracker)),
-      if (magnet.exactSources.isNotEmpty)
-        resolve(_fetchMetadataFromExactSources(magnet)),
-    ];
+    Future<void> fromSources() async {
+      for (final url in magnet.exactSources) {
+        if (found.isCompleted || _cancelToken.isCancelled) break;
+        try {
+          accept(await _fetchTorrent(url, trackers: magnet.trackers));
+        } catch (e) {
+          if (!_cancelToken.isCancelled) Log.w('Torrent', '$url: $e');
+        }
+      }
+    }
+
+    Future<void> fromPeers(TrackerClient discovery) async {
+      final announce = await discovery.announce(
+        infoHash: magnet.infoHash,
+        trackers: magnet.trackers,
+        left: 1,
+        event: 'started',
+      );
+      final candidates = announce.peers.iterator;
+      Future<void> worker() async {
+        while (!found.isCompleted &&
+            !_cancelToken.isCancelled &&
+            candidates.moveNext()) {
+          final peer = MetadataPeerConnection(
+            address: candidates.current,
+            infoHash: magnet.infoHash,
+            peerId: TrackerClient.peerId,
+          );
+          peers.add(peer);
+          try {
+            final bytes = await peer.fetch();
+            if (bytes != null &&
+                !found.isCompleted &&
+                !_cancelToken.isCancelled) {
+              accept(
+                TorrentMetadata.fromInfoBytes(bytes, trackers: magnet.trackers),
+              );
+            }
+          } catch (e) {
+            Log.w('Torrent', 'Metadata: $e');
+          } finally {
+            peers.remove(peer);
+          }
+        }
+      }
+
+      await Future.wait([
+        for (var i = 0; i < min(6, announce.peers.length); i++) worker(),
+      ]);
+    }
+
     try {
       return await Future.any([
         found.future,
-        // A last-finishing candidate may have already completed found.
-        Future.wait(tasks).then((_) => found.isCompleted ? found.future : null),
+        Future.wait([
+          fromSources(),
+          if (tracker != null) fromPeers(tracker),
+        ]).then((_) => found.isCompleted ? found.future : null),
         _stopped.future.then((_) => null),
       ]);
     } finally {
       _cancelToken.cancel();
-      tracker.dispose();
-      for (final peer in _metadataPeers) {
+      tracker?.dispose();
+      for (final peer in peers) {
         peer.disconnect();
       }
     }
   }
 
-  Future<TorrentMetadata?> _fetchMetadataViaPeers(
-    MagnetLink magnet,
-    TrackerClient tracker,
-  ) async {
-    final hash = magnet.infoHashBytes;
-    final announce = await tracker.announce(
-      infoHash: hash,
-      trackers: magnet.trackers,
-      left: 1,
-      event: 'started',
-    );
-    if (_disposed || _cancelToken.isCancelled) return null;
-    final peers = announce.peers;
-    final found = Completer<TorrentMetadata?>();
-    var next = 0;
-    Future<void> worker() async {
-      while (!_disposed &&
-          !_cancelToken.isCancelled &&
-          !found.isCompleted &&
-          next < min(peers.length, 24)) {
-        final peer = MetadataPeerConnection(
-          address: peers[next++],
-          infoHash: hash,
-          peerId: TrackerClient.peerId,
-        );
-        _metadataPeers.add(peer);
-        try {
-          final bytes = await peer.fetch();
-          if (bytes == null || found.isCompleted) continue;
-          final metadata = TorrentMetadata.fromInfoBytes(
-            bytes,
-            trackers: magnet.trackers,
-          );
-          if (metadata.infoHashHex == magnet.infoHash) found.complete(metadata);
-        } catch (e) {
-          // Try the next peer when this peer's metadata is invalid.
-          Log.w('Torrent', 'Metadata: $e');
-        } finally {
-          _metadataPeers.remove(peer);
-          peer.disconnect();
-        }
-      }
-    }
-
-    return Future.any([
-      found.future,
-      Future.wait([
-        for (var i = 0; i < min(peers.length, 6); i++) worker(),
-      ]).then((_) => found.isCompleted ? found.future : null),
-      _stopped.future.then((_) => null),
-    ]);
-  }
-
-  Future<TorrentMetadata?> _fetchMetadataFromExactSources(
-    MagnetLink magnet,
-  ) async {
-    for (final url in magnet.exactSources) {
-      if (_disposed || _cancelToken.isCancelled) break;
-      try {
-        final metadata = await _fetchTorrent(url, trackers: magnet.trackers);
-        if (metadata.infoHashHex == magnet.infoHash) return metadata;
-      } catch (e) {
-        if (!_cancelToken.isCancelled) Log.w('Torrent', '$url: $e');
-      }
-    }
-    return null;
-  }
-
-  void _setState(TorrentState state) {
-    if (_disposed || _state == state) return;
-    _state = state;
-  }
-
   Future<void> dispose() => _disposing ??= _dispose();
 
   Future<void> _dispose() async {
-    _disposed = true;
     _stopped.complete();
     _cancelToken.cancel();
     _dio.close(force: true);
     _announceTimer?.cancel();
-    for (final peer in _metadataPeers) {
-      peer.disconnect();
-    }
     while (_peers.isNotEmpty) {
       _peers.values.first.disconnect();
     }
-    final meta = _metadata;
     final pm = _pieceManager;
-    if (meta == null || pm == null) {
+    if (pm == null || _peerServer == null) {
       _tracker.dispose();
     } else {
       // Bound this network cleanup; playback switches wait only for local resources.
       final deadline = Timer(const Duration(seconds: 2), _tracker.dispose);
       unawaited(
-        _tracker
-            .announce(
-              infoHash: meta.infoHash,
-              trackers: meta.trackers,
-              left: meta.totalSize - pm.verifiedBytes,
-              downloaded: pm.torrentDownloadedBytes,
-              uploaded: _uploadedBytes,
-              port: _listenPort,
-              event: 'stopped',
-            )
-            .whenComplete(() {
-              deadline.cancel();
-              _tracker.dispose();
-            }),
+        _announce(pm, 'stopped').whenComplete(() {
+          deadline.cancel();
+          _tracker.dispose();
+        }),
       );
     }
-    await _peerServer?.close();
-    await _streamServer.stop();
     pm?.dispose();
+    await _peerServer?.close();
+    await _streamServer?.stop();
     _pieceManager = null;
-    _metadata = null;
   }
 
   TorrentStats getStats() {
@@ -383,16 +326,14 @@ class TorrentEngine {
       _lastUploadBytes = _uploadedBytes;
       _lastSpeedAtMs = now;
     }
-    return TorrentStats(
+    return (
       state: _state,
       peers: _peers.values.where((p) => p.isConnected).length,
-      progress: pm?.progress ?? 0,
       downloadedBytes: pm?.downloadedBytes ?? 0,
       uploadedBytes: _uploadedBytes,
       totalBytes: pm?.targetFile.length ?? 0,
       contiguousBytes: pm?.contiguousBytes ?? 0,
       bufferRequiredBytes: pm?.bufferRequiredBytes ?? 0,
-      readyToPlay: pm?.isReadyToPlay ?? false,
       downloadSpeed: _downloadSpeed,
       uploadSpeed: _uploadSpeed,
       errorMessage: _errorMessage,

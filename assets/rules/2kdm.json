@@ -2,29 +2,19 @@
   "format": "anx-rule/2",
   "id": "2kdm",
   "name": "MuteFun动漫 (2kdm)",
-  "baseUrl": "https://www.2kdm.com",
+  "baseUrl": "https://www.mutedm.com",
   "iconUrl": "https://image1.ljcdn.com/materials/cmsapi/1a5b58f50c23e5475dc6a8bb827035e2.png",
   "description": "MuteFun动漫网站-无声乐趣，提供日漫、美漫、特摄、日剧等高清在线观看。",
-  "useWebview": true,
-  "headers": {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-    "Referer": "https://www.2kdm.com/"
-  },
   "search": [
     {
       "op": "fetch",
-      "url": "/index.php/ajax/suggest?mid=1&wd={keyword}&limit=20",
-      "headers": {
-        "X-Requested-With": "XMLHttpRequest"
-      }
+      "url": "/search?q={keyword}"
     },
     {
-      "op": "jsonSeries",
-      "listPath": "list",
-      "idKey": "id",
-      "nameKey": "name",
-      "imageKey": "pic",
-      "detailUrlTemplate": "/voddetail/{id}.html"
+      "op": "searchList",
+      "selectors": [".search-results-section a.video-card"],
+      "titleSelector": ".video-card-title",
+      "imageSelector": "img.poster-image"
     }
   ],
   "detail": [
@@ -34,12 +24,11 @@
     {
       "op": "episodes",
       "listSelectors": [
-        ".module-play-list"
+        ".episode-list"
       ],
       "tabSelectors": [
-        ".module-tab-item[data-dropdown-value]"
-      ],
-      "tabAttr": "data-dropdown-value"
+        ".episode-source-name"
+      ]
     }
   ],
   "play": [
@@ -47,28 +36,17 @@
       "op": "follow"
     },
     {
-      "op": "setVar",
-      "name": "playerHtml",
-      "value": "{url:raw}"
-    },
-    {
-      "op": "playerAaaa",
-      "var": "player_aaaa",
-      "key": "url"
+      "op": "regex",
+      "pattern": "window\\.MXPRO_DPLAYER_CONFIG\\s*=\\s*\\{([^}]+)\\}"
     },
     {
       "op": "setVar",
-      "name": "mediaToken",
+      "name": "config",
       "value": "{url:raw}"
-    },
-    {
-      "op": "template",
-      "value": "{playerHtml:raw}"
     },
     {
       "op": "regex",
-      "pattern": "\"from\"\\s*:\\s*\"([^\"]+)\"",
-      "group": 1
+      "pattern": "\\bplayerFrom\\s*:\\s*\"([^\"]+)\""
     },
     {
       "op": "setVar",
@@ -77,57 +55,23 @@
     },
     {
       "op": "template",
-      "value": "{playerHtml:raw}"
+      "value": "{config:raw}"
     },
     {
       "op": "regex",
-      "pattern": "\"id\"\\s*:\\s*\"([^\"]+)\"",
-      "group": 1
+      "pattern": "\\bsource\\s*:\\s*(\"(?:\\\\.|[^\"\\\\])*\")"
     },
     {
-      "op": "setVar",
-      "name": "playerId",
-      "value": "{url:raw}"
+      "op": "json",
+      "path": ""
     },
     {
-      "op": "first",
-      "branches": [
-        [
-          {
-            "op": "template",
-            "value": "{mediaToken:raw}"
-          },
-          {
-            "op": "regex",
-            "pattern": "^(https?://\\S+\\.(?:m3u8|mp4|flv|mkv)(?:[?#]\\S*)?)$",
-            "group": 1,
-            "ignoreCase": true
-          }
-        ],
-        [
-          {
-            "op": "fetch",
-            "url": "/addons/dp/player/dp.php?key=0&from={playerFrom}&id={playerId}&api=&url={mediaToken}&jump="
-          },
-          {
-            "op": "videoUrl"
-          }
-        ],
-        [
-          {
-            "op": "sniff",
-            "goal": "video",
-            "url": "{episodeId:raw}"
-          }
-        ]
-      ]
+      "op": "fetch",
+      "url": "/api/playback/resolve?player_from={playerFrom}&url={url}"
     },
     {
-      "op": "setMediaHeaders",
-      "headers": {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-        "Accept": "*/*"
-      }
+      "op": "json",
+      "path": "data.url"
     }
   ]
 }

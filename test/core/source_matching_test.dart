@@ -129,22 +129,14 @@ void main() {
         ),
         ('/bangumi/12/episode/3', MediaTokenKind.needsResolve),
         ('ep-12-line-1', MediaTokenKind.needsResolve),
+        ('', MediaTokenKind.empty),
+        (
+          'https://cdn.example.com/poster.mp4?mime=image',
+          MediaTokenKind.needsResolve,
+        ),
       ]) {
         expect(MediaReadiness.classify(url), kind, reason: url);
       }
-      expect(
-        MediaReadiness.isAcceptablePlaybackUrl(
-          'https://cdn.example.com/hls/index.m3u8',
-        ),
-        isTrue,
-      );
-      expect(
-        MediaReadiness.isAcceptablePlaybackUrl(
-          'https://site.example.com/play/1.html',
-        ),
-        isFalse,
-      );
-      expect(MediaReadiness.isAcceptablePlaybackUrl(''), isFalse);
     },
   );
 

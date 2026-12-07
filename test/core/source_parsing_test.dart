@@ -213,6 +213,48 @@ void main() {
     }
   });
 
+  test(
+    'media classification distinguishes playlists, segments and page parameters',
+    () {
+      const root = 'https://media.test';
+      for (final (path, kind) in [
+        ('/hls/series/part.ts', VideoUrlKind.video),
+        ('/player.html?next=/index.m3u8', VideoUrlKind.nonMedia),
+        ('/episode.php?mode=playlist', VideoUrlKind.playlist),
+        ('/index/listres/video.webp', VideoUrlKind.playlist),
+        ('/unknown?id=123', VideoUrlKind.unknown),
+        ('/img/poster.mp4?mime=image', VideoUrlKind.nonMedia),
+      ]) {
+        expect(VideoUrlExtractor.classify('$root$path'), kind, reason: path);
+        expect(
+          VideoUrlExtractor.isHlsUrl('$root$path'),
+          kind == VideoUrlKind.playlist,
+        );
+      }
+      expect(
+        VideoUrlExtractor.normalizeResolvedUrl('"BLOB:file.mp4"', root),
+        isEmpty,
+      );
+    },
+  );
+
+  test('CSS and XPath apply the same detail link filter', () {
+    final document = html.parse(
+      '<a href="#menu">Menu</a><a href="/about">About</a>'
+      '<a href=" JavaScript:void(0)/detail/ ">Action</a><a href=" /detail/7 ">Seven</a>',
+    );
+    for (final xpath in [false, true]) {
+      final result = HtmlParser.parseSearchResults(
+        document,
+        baseUrl: _baseUrl,
+        selectors: const ['a'],
+        listXPath: xpath ? '//a' : null,
+        detailPattern: '/detail/',
+      );
+      expect(result.map((s) => s.name), ['Seven']);
+    }
+  });
+
   test('normalization preserves endpoints, signed queries and path bytes', () {
     for (final url in [
       'https://media.test/api?url=https%3A%2F%2Fother.test%2F1.m3u8&sign=A%2FB',

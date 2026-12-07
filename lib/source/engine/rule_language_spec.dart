@@ -21,7 +21,7 @@ class RuleLanguageSpec {
     'regex': 'Extract a regex capture from current text.',
     'replace': 'Replace literal or regex text in current.',
     'json': 'Decode current text as JSON.',
-    'pick': 'Read a JSON path or indexed value.',
+    'pick': 'Read a list item by its zero-based index, preserving nested JSON.',
     'crypto': 'Apply base64/hash/AES transformations.',
     'baseN': 'Encode or decode using a custom alphabet.',
     'ecPlayer': 'Resolve an EC player payload.',
@@ -31,8 +31,11 @@ class RuleLanguageSpec {
     'jsonSeries': 'Build Series items from a JSON list.',
     'episodes': 'Build Source and Episode items from HTML.',
     'jsonEpisodes': 'Build Source and Episode items from JSON.',
-    'maccmsApiEpisodes': 'Build episode lines from a MacCMS provide API.',
+    'maccmsApiEpisodes':
+        'Read episode lines from the object at listPath, or the item at index when listPath selects an array.',
     'videoUrl': 'Extract a playable URL from current content.',
+    'hlsManifest':
+        'Play a complete VOD media playlist from the response body of a play-stage fetch. Relative resources resolve against the request URL.',
     'setMediaHeaders':
         'Attach media headers and select session cookies (headers, jsonPath, remove, cookieNames, cookiePrefixes).',
     'playerAaaa': 'Parse the common player_aaaa bootstrap object.',
@@ -51,7 +54,11 @@ class RuleLanguageSpec {
 Format: $kSourceRuleFormatV2
 Root fields: id, name, baseUrl, optional iconUrl/description, and pipeline.
 Pipeline fields: optional recipes, headers, search, detail, play, useWebview,
-directConnection, mediaValidationTimeoutMs. Each stage is an array of objects
+directConnection, stayOnSource, mediaValidationTimeoutMs. Set stayOnSource to
+true to limit automatic playback recovery to the selected catalog's lines.
+Set nativeWebviewUserAgent to true for sites that need the installed browser's
+own User-Agent. HTTP fetch and media headers are configured independently.
+Each stage is an array of objects
 with an op field. Supported recipes: maccms, player_aaaa.
 
 Supported operations:
@@ -68,8 +75,8 @@ Stage flags are optional booleans on play-stage steps (branch steps included):
   requests keep the rule's Referer/Cookie headers.
 - stripHlsTsPrefix: remove an image/junk prefix before MPEG-TS packets in HLS
   segments. Implies materializeHls, including non-m3u8 playlist endpoints.
-  Segments are served in full because removing a prefix changes byte offsets;
-  encryption keys and initialization maps retain their original bytes/ranges.
+  Prefix removal applies to whole segments. Byte-range segments, keys and
+  initialization maps retain their original bytes and offsets.
 - hlsManifestDecode: decode a binary HLS manifest using a declared map, e.g.
   {scheme: xor, prefix: enc, key: [144,223,214,167,22,76,53], period: 10,
    fallbackIndex: 6, xor: 165, skipBytes: 3, trimPrefixBeforeM3u8: true}.
@@ -80,6 +87,8 @@ Stage flags are optional booleans on play-stage steps (branch steps included):
 - resolveMediaRedirects: follow the media URL redirect chain before playback.
 - validateWithCookies: validate the media URL with the play-stage cookies.
 - followEmbeddedPlayer: follow embedded iframe players while sniffing.
+- stopWhenVisible: optional CSS selector on a video sniff step. End this
+  attempt if a matching element is visible in the page.
 - playbackKeepAlive: repeat this step's request while the media is playing.
 - cookieSession: run the play stage one resolution at a time. Use it when the
   play page issues a single-use playback credential (cookie/session) that a
@@ -92,7 +101,9 @@ JSON paths and HTML selectors are exact: a missing path or selector does not
 trigger a search elsewhere. Use explicit pipe-separated JSON paths or first
 branches for known alternatives. An empty JSON path selects the root value.
 searchList requires selectors or listXPath. episodes requires listSelectors
-or roadsXPath with itemsXPath. No site selectors are supplied by the engine;
+or roadsXPath with itemsXPath. A searchList verificationSelector matching the
+source's search page offers the user that page for interactive verification.
+No site selectors are supplied by the engine;
 CSS searchList reads linkSelector (default the row anchor or its a[href]), titleSelector
 (default the link text), titleAttr (default text), imageSelector and imageAttr
 (default src). An empty field selector reads the list item itself. Missing declared
@@ -102,12 +113,18 @@ reads direct text nodes, excluding nested episode counts. Titles are preserved.
 Episodes
 are numbered in document order unless episodeNumberPattern is declared: its
 first capture is the 1-based episode number in href; nonmatching links are skipped.
-videoUrl scans literal media URLs only. Decode encoded fields with explicit
+reverseEpisodes reverses display order and preserves explicitly captured numbers.
+Relative links in HTML resolve against the requested page, including WebView pages.
+videoUrl prefers HLS among literal media links. It also accepts a standalone
+HTTP(S) endpoint with an unrecognized media type. Decode encoded fields with explicit
 json/regex, urlDecode, or crypto steps. Playback URL normalization preserves
 query values and signatures; extracting a nested player URL requires query.
 jsonSeries accepts object rows and array rows; idKey/nameKey/imageKey/urlKey/
 descKey are JSON paths (use [0], [1] for array columns). keywordMatch=true
 filters names by bidirectional substring; caseSensitive defaults to false.
+In detailUrlTemplate, {id} is the transformed ID and {rawId} is the original
+ID. Both use normal template encoding. Use {id:raw} or {rawId:raw} for an
+unescaped value.
 select with all=true returns a list. unique=true removes duplicate values.
 To collect multiple HTML pages, first fetch the initial page, then use select
 with nextSelector (a CSS selector for a link with href) and optional maxPages
@@ -115,7 +132,8 @@ with nextSelector (a CSS selector for a link with href) and optional maxPages
 against each page; repeated URLs stop pagination. Optional headers apply to
 subsequent page requests. Without nextSelector only the initial page is read.
 jsonEpisodes with episodesPath="" reads a root list, including strings/numbers
-as IDs. reverse=true reverses the episode list before numbering, and optional
+as IDs. episodeWhere filters object rows by exact field values (for example
+{"status":1}). reverse=true reverses the episode list before numbering, and optional
 episodeNameTemplate supplies missing titles using {index} (1-based), {index0}
 (0-based), and {id}. Use episodeIdTemplate="{id:raw}" to preserve opaque IDs.
 urlDecode reads current text or an input template and fails on malformed escapes.
@@ -124,8 +142,9 @@ use a raw placeholder in fetch.body; the host performs form encoding.
 setMediaHeaders can select cookies for the resolved media URL by exact
 cookieNames and/or cookiePrefixes. Unspecified selectors persist; [] clears
 them. Cookie selection is independent of cookieSession serialization.
-HTML sniffing has no default settle delay. Declare readyRegex/readyContains for
-dynamic pages; set settleMs only when the site's protocol requires a delay.
+timeoutMs bounds both HTML and video sniffing. HTML sniffing has no default
+settle delay. Declare readyRegex/readyContains for dynamic pages and set
+settleMs only when the site's protocol requires a delay.
 ''';
   }
 }

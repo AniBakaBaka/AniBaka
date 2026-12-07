@@ -1,8 +1,10 @@
-import 'package:baka/source/engine/rule_language_spec.dart';
 import 'package:html/dom.dart';
 
+import 'package:baka/source/engine/rule_language_spec.dart';
 import 'package:baka/source/models/series.dart';
 import 'package:baka/source/models/source.dart';
+import 'package:baka/source/video_url_extractor.dart';
+import 'package:baka/utils/title_matcher.dart' show keepTitleUnits;
 
 /// A normalized release row from an HTML torrent catalogue.
 class _TorrentReleaseRecord {
@@ -33,7 +35,7 @@ class _SeriesSummary {
   _SeriesSummary(this.first);
 
   final _TorrentReleaseRecord first;
-  final Set<String> fansubs = {};
+  Set<String>? fansubs;
   String image = '';
   int count = 0;
 }
@@ -52,8 +54,9 @@ class TorrentRecordParser {
     required this._document,
     required Map<String, dynamic> params,
     required String baseUrl,
+    String? pageUrl,
   }) : _baseUrl = baseUrl,
-       _base = Uri.tryParse(baseUrl),
+       _page = Uri.tryParse(pageUrl ?? baseUrl),
        _config = _configCache[params] ??= _TorrentRecordConfig(params);
 
   final Document _document;
@@ -62,7 +65,7 @@ class TorrentRecordParser {
     _trailingSlashPattern,
     '',
   );
-  final Uri? _base;
+  final Uri? _page;
   final _TorrentRecordConfig _config;
 
   static final Expando<_TorrentRecordConfig> _configCache =
@@ -70,9 +73,6 @@ class TorrentRecordParser {
   static final RegExp _whitespacePattern = RegExp(r'\s+');
   static final RegExp _trailingSlashPattern = RegExp(r'/+$');
   static final RegExp _templatePattern = RuleLanguageSpec.templatePlaceholder;
-  static final RegExp _keyNoisePattern = RegExp(
-    r'[^a-z0-9\u3040-\u30ff\u3400-\u9fff]+',
-  );
   static final RegExp _nthChildPattern = RegExp(
     r'^([a-zA-Z][\w-]*)?:nth-child\((\d+)\)$',
   );
@@ -86,11 +86,14 @@ class TorrentRecordParser {
       final name = record.animeName.isNotEmpty
           ? record.animeName
           : record.title;
-      final key = _normalizeKey(name);
+      final key = keepTitleUnits(name);
       if (key.isEmpty) continue;
       final group = grouped.putIfAbsent(key, () => _SeriesSummary(record));
       group.count++;
-      if (record.sourceName.isNotEmpty) group.fansubs.add(record.sourceName);
+      if (_config.seriesFields.contains('fansubs') &&
+          record.sourceName.isNotEmpty) {
+        (group.fansubs ??= {}).add(record.sourceName);
+      }
       if (group.image.isEmpty && record.image.isNotEmpty) {
         group.image = record.image;
       }
@@ -101,14 +104,17 @@ class TorrentRecordParser {
       final name = first.animeName.isNotEmpty ? first.animeName : first.title;
       final id = _config.seriesIdTemplate.isEmpty
           ? first.resourceId
-          : _render(
-              _config.seriesIdTemplate,
-              first,
-              animeName: name,
-              count: group.count,
-              fansubs: group.fansubs,
+          : VideoUrlExtractor.toAbsolute(
+              _render(
+                _config.seriesIdTemplate,
+                first,
+                animeName: name,
+                count: group.count,
+                fansubs: group.fansubs,
+              ),
+              _baseUrl,
             );
-      if (id.trim().isEmpty) continue;
+      if (id.isEmpty) continue;
       final description = _config.descriptionTemplate.isEmpty
           ? ''
           : _render(
@@ -119,7 +125,7 @@ class TorrentRecordParser {
               fansubs: group.fansubs,
             );
       yield Series(
-        _absolute(id),
+        id,
         name,
         description: description.isEmpty ? null : description,
         image: group.image.isEmpty ? null : group.image,
@@ -127,13 +133,21 @@ class TorrentRecordParser {
     }
   }
 
-  Iterable<Source> parseSources({String contextUrl = ''}) sync* {
-    final expectedKey = _normalizeKey(_expectedAnimeName(contextUrl));
-    final containers = _selectRows(
-      _document.querySelectorAll,
-      _config.sourceContainerSelectors,
+  Iterable<Source> parseSources() sync* {
+    final query = _config.expectedAnimeNameQuery;
+    final expectedKey = keepTitleUnits(
+      _config.expectedAnimeName.isNotEmpty
+          ? _config.expectedAnimeName
+          : query.isEmpty
+          ? ''
+          : _page?.queryParameters[query] ?? '',
     );
-    if (containers.isNotEmpty) {
+    if (_config.sourceContainerSelectors.isNotEmpty) {
+      final containers = _selectRows(
+        _document.querySelectorAll,
+        _config.sourceContainerSelectors,
+      );
+      if (containers.isEmpty) return;
       final labels = _selectRows(
         _document.querySelectorAll,
         _config.sourceLabelSelectors,
@@ -168,7 +182,7 @@ class TorrentRecordParser {
           ? _config.unknownSourceName
           : record.sourceName;
       final group = groups.putIfAbsent(
-        _normalizeKey(name),
+        keepTitleUnits(name),
         () => _ReleaseGroup(name),
       );
       _addRelease(group, record);
@@ -196,13 +210,18 @@ class TorrentRecordParser {
   }) sync* {
     final forSources = expectedKey != null;
     final numbered = forSources && _config.numberedEpisodes;
+    final fields = forSources ? _config.episodeFields : _config.seriesFields;
+    final needSize = fields.contains('size') || fields.contains('sizeSuffix');
+    final needName =
+        !forSources || expectedKey.isNotEmpty || fields.contains('animeName');
+    final needGroup =
+        forSources ||
+        fields.contains('fansubs') ||
+        fields.contains('fansub') ||
+        fields.contains('sourceName');
     for (var i = 0; i < rows.length; i++) {
       final row = rows[i];
-      final title = _firstValue(
-        row,
-        _config.titleSelectors,
-        _config.titleAttrs,
-      );
+      final title = _config.title(row);
       if (title.isEmpty) continue;
       if (_config.excludePatterns.any(
         (pattern) => pattern.regExp.hasMatch(title),
@@ -224,33 +243,25 @@ class TorrentRecordParser {
                   episode != episode.truncate()))) {
         continue;
       }
-      final animeName = _animeName(title, episode);
+      final animeName = needName ? _animeName(title, episode) : '';
       if (expectedKey != null &&
           expectedKey.isNotEmpty &&
-          _normalizeKey(animeName) != expectedKey) {
+          keepTitleUnits(animeName) != expectedKey) {
         continue;
       }
-      final rawId = _firstValue(row, _config.idSelectors, _config.idAttrs);
-      if ((forSources || _config.requireResource) && rawId.isEmpty) continue;
-      final exactSource = _firstValue(
-        row,
-        _config.exactSourceSelectors,
-        _config.exactSourceAttrs,
-      );
-      final resourceId = _attachExactSource(rawId, exactSource: exactSource);
+      final rawId = _config.id(row);
+      final resourceId = _resourceId(rawId, row);
+      if ((forSources || _config.requireResource) && resourceId.isEmpty) {
+        continue;
+      }
       var sourceName = label.isNotEmpty
           ? label
-          : _firstValue(
-              row,
-              _config.sourceNameSelectors,
-              _config.sourceNameAttrs,
-            );
-      final size = _firstValue(row, _config.sizeSelectors, _config.sizeAttrs);
-      final rawImage = forSources
-          ? ''
-          : _firstValue(row, _config.imageSelectors, _config.imageAttrs);
+          : needGroup
+          ? _config.sourceName(row)
+          : '';
+      final rawImage = forSources ? '' : _config.image(row);
       final fansubPattern = _config.fansubPattern;
-      if (sourceName.isEmpty && fansubPattern != null) {
+      if (needGroup && sourceName.isEmpty && fansubPattern != null) {
         final match = fansubPattern.regExp.firstMatch(title);
         if (match != null) sourceName = fansubPattern.group(match).trim();
       }
@@ -259,7 +270,7 @@ class TorrentRecordParser {
         resourceId: resourceId,
         animeName: animeName,
         sourceName: sourceName,
-        size: size,
+        size: needSize ? _config.size(row) : '',
         image: rawImage.isEmpty ? '' : _absolute(rawImage),
         episode: episode,
         score: numbered && _config.dedupeByEpisode
@@ -311,7 +322,7 @@ class TorrentRecordParser {
   int _score(String title, String sourceName) {
     var score = sourceName.isEmpty ? 0 : _config.sourceNameBonus;
     for (final rule in _config.scoreRules) {
-      if (rule.pattern.regExp.hasMatch(title)) score += rule.score;
+      if (rule.pattern.hasMatch(title)) score += rule.score;
     }
     return score;
   }
@@ -388,33 +399,6 @@ class TorrentRecordParser {
     return name.isEmpty ? record.title : name;
   }
 
-  String _expectedAnimeName(String contextUrl) {
-    if (_config.expectedAnimeName.isNotEmpty) {
-      return _config.expectedAnimeName;
-    }
-    final query = _config.expectedAnimeNameQuery;
-    if (query.isEmpty || contextUrl.isEmpty) return '';
-    try {
-      return Uri.parse(contextUrl).queryParameters[query]?.trim() ?? '';
-    } catch (_) {
-      return '';
-    }
-  }
-
-  static String _firstValue(
-    Element row,
-    List<_RowAccessor> accessors,
-    List<String> attrs,
-  ) {
-    for (final accessor in accessors) {
-      final element = accessor(row);
-      if (element == null) continue;
-      final value = _elementValue(element, attrs);
-      if (value.isNotEmpty) return value;
-    }
-    return '';
-  }
-
   static String _elementValue(Element element, List<String> attrs) {
     for (final attr in attrs) {
       final value = attr == 'text'
@@ -463,30 +447,19 @@ class TorrentRecordParser {
 
   String _absolute(String value) {
     final trimmed = value.trim();
-    if (trimmed.isEmpty || trimmed.toLowerCase().startsWith('magnet:')) {
-      return trimmed;
-    }
+    if (trimmed.isEmpty) return '';
     final parsed = Uri.tryParse(trimmed);
-    if (parsed != null && parsed.hasScheme) return trimmed;
-    if (_base != null) {
-      try {
-        return _base.resolve(trimmed).toString();
-      } catch (_) {}
-    }
-    final separator = _baseUrl.endsWith('/') || trimmed.startsWith('/')
-        ? ''
-        : '/';
-    return '$_baseUrl$separator$trimmed';
+    if (parsed == null) return '';
+    return parsed.hasScheme
+        ? trimmed
+        : _page?.resolveUri(parsed).toString() ?? '';
   }
 
-  String _attachExactSource(String resourceId, {required String exactSource}) {
-    final id = resourceId.trim();
-    if (id.isEmpty) return '';
-    if (!id.toLowerCase().startsWith('magnet:') || exactSource.trim().isEmpty) {
-      return _absolute(id);
-    }
+  String _resourceId(String rawId, Element row) {
+    final id = _absolute(rawId);
+    if (!id.toLowerCase().startsWith('magnet:')) return id;
 
-    final exactUrl = _absolute(exactSource);
+    final exactUrl = _absolute(_config.exactSource(row));
     if (exactUrl.isEmpty) return id;
     try {
       final uri = Uri.parse(id);
@@ -501,9 +474,6 @@ class TorrentRecordParser {
     final separator = id.contains('?') ? '&' : '?';
     return '$id${separator}xs=${Uri.encodeQueryComponent(exactUrl)}';
   }
-
-  static String _normalizeKey(String value) =>
-      value.toLowerCase().replaceAll(_keyNoisePattern, '');
 
   static String _formatNumber(double value) {
     final integer = value.truncate();
@@ -521,40 +491,12 @@ class _TorrentRecordConfig {
         'sourceLabelAttr',
         fallback: const <String>['text'],
       ),
-      titleSelectors = _accessors(_aliased(params, 'titleSelector')),
-      titleAttrs = _aliased(
-        params,
-        'titleAttr',
-        fallback: const <String>['text'],
-      ),
-      idSelectors = _accessors(_aliased(params, 'idSelector')),
-      idAttrs = _aliased(params, 'idAttr', fallback: const <String>['href']),
-      exactSourceSelectors = _accessors(
-        _aliased(params, 'exactSourceSelector'),
-      ),
-      exactSourceAttrs = _aliased(
-        params,
-        'exactSourceAttr',
-        fallback: const <String>['href'],
-      ),
-      sourceNameSelectors = _accessors(_aliased(params, 'sourceNameSelector')),
-      sourceNameAttrs = _aliased(
-        params,
-        'sourceNameAttr',
-        fallback: const <String>['text'],
-      ),
-      sizeSelectors = _accessors(_aliased(params, 'sizeSelector')),
-      sizeAttrs = _aliased(
-        params,
-        'sizeAttr',
-        fallback: const <String>['text'],
-      ),
-      imageSelectors = _accessors(_aliased(params, 'imageSelector')),
-      imageAttrs = _aliased(
-        params,
-        'imageAttr',
-        fallback: const <String>['data-src', 'src'],
-      ),
+      title = _field(params, 'title'),
+      id = _field(params, 'id', const ['href']),
+      exactSource = _field(params, 'exactSource', const ['href']),
+      sourceName = _field(params, 'sourceName'),
+      size = _field(params, 'size'),
+      image = _field(params, 'image', const ['data-src', 'src']),
       episodePatterns = _patterns(params['episodePatterns']),
       excludePatterns = _patterns(params['excludePatterns']),
       animeNamePatterns = _patterns(params['animeNamePatterns']),
@@ -584,29 +526,22 @@ class _TorrentRecordConfig {
   final List<String> sourceContainerSelectors;
   final List<String> sourceLabelSelectors;
   final List<String> sourceLabelAttrs;
-  final List<_RowAccessor> titleSelectors;
-  final List<String> titleAttrs;
-  final List<_RowAccessor> idSelectors;
-  final List<String> idAttrs;
-  final List<_RowAccessor> exactSourceSelectors;
-  final List<String> exactSourceAttrs;
-  final List<_RowAccessor> sourceNameSelectors;
-  final List<String> sourceNameAttrs;
-  final List<_RowAccessor> sizeSelectors;
-  final List<String> sizeAttrs;
-  final List<_RowAccessor> imageSelectors;
-  final List<String> imageAttrs;
+  final _RowField title, id, exactSource, sourceName, size, image;
   final List<_PatternSpec> episodePatterns;
   final List<_PatternSpec> excludePatterns;
   final List<_PatternSpec> animeNamePatterns;
-  final List<_ReplacementSpec> titleStripPatterns;
-  final List<_ReplacementSpec> animeCleanupPatterns;
+  final List<({RegExp pattern, String replacement})> titleStripPatterns;
+  final List<({RegExp pattern, String replacement})> animeCleanupPatterns;
   final List<String> animeNameSeparators;
   final _PatternSpec? fansubPattern;
-  final List<_ScoreRule> scoreRules;
+  final List<({RegExp pattern, int score})> scoreRules;
   final String seriesIdTemplate;
   final String descriptionTemplate;
   final String episodeNameTemplate;
+  late final seriesFields = _templateFields(
+    '$seriesIdTemplate $descriptionTemplate',
+  );
+  late final episodeFields = _templateFields(episodeNameTemplate);
   final bool numberedEpisodes;
   final String expectedAnimeName;
   final String expectedAnimeNameQuery;
@@ -625,20 +560,45 @@ class _TorrentRecordConfig {
   }) =>
       _strings(params['${singular}s'] ?? params[singular], fallback: fallback);
 
-  static List<_RowAccessor> _accessors(List<String> selectors) => selectors
-      .map((selector) {
-        final nth = TorrentRecordParser._nthChildPattern.firstMatch(selector);
-        if (nth == null) return (Element row) => row.querySelector(selector);
-        final index = (int.tryParse(nth.group(2)!) ?? 0) - 1;
-        final tag = nth.group(1)?.toLowerCase();
-        return (Element row) {
-          final children = row.children;
-          if (index < 0 || index >= children.length) return null;
-          final child = children[index];
-          return tag == null || child.localName == tag ? child : null;
-        };
-      })
-      .toList(growable: false);
+  static Set<String> _templateFields(String template) => {
+    for (final match in RuleLanguageSpec.templatePlaceholder.allMatches(
+      template,
+    ))
+      match.group(1)!,
+  };
+
+  static _RowField _field(
+    Map<String, dynamic> params,
+    String name, [
+    List<String> defaults = const ['text'],
+  ]) {
+    final selectors = _aliased(params, '${name}Selector');
+    if (selectors.isEmpty) return (_) => '';
+    final attrs = _aliased(params, '${name}Attr', fallback: defaults);
+    final accessors = selectors
+        .map((selector) {
+          final nth = TorrentRecordParser._nthChildPattern.firstMatch(selector);
+          if (nth == null) return (Element row) => row.querySelector(selector);
+          final index = (int.tryParse(nth.group(2)!) ?? 0) - 1;
+          final tag = nth.group(1)?.toLowerCase();
+          return (Element row) {
+            final children = row.children;
+            if (index < 0 || index >= children.length) return null;
+            final child = children[index];
+            return tag == null || child.localName == tag ? child : null;
+          };
+        })
+        .toList(growable: false);
+    return (row) {
+      for (final select in accessors) {
+        final element = select(row);
+        if (element == null) continue;
+        final value = TorrentRecordParser._elementValue(element, attrs);
+        if (value.isNotEmpty) return value;
+      }
+      return '';
+    };
+  }
 
   static List<String> _strings(
     Object? value, {
@@ -666,21 +626,26 @@ class _TorrentRecordConfig {
         .toList(growable: false);
   }
 
-  static List<_ReplacementSpec> _replacements(Object? value) {
-    if (value is! List) return const <_ReplacementSpec>[];
-    return value
-        .map(_ReplacementSpec.fromValue)
-        .whereType<_ReplacementSpec>()
-        .toList(growable: false);
-  }
+  static List<({RegExp pattern, String replacement})> _replacements(
+    Object? value,
+  ) => [
+    if (value is List)
+      for (final entry in value)
+        if (_PatternSpec.fromValue(entry) case final spec?)
+          (
+            pattern: spec.regExp,
+            replacement: entry is Map
+                ? entry['replacement']?.toString() ?? ''
+                : '',
+          ),
+  ];
 
-  static List<_ScoreRule> _scoreRules(Object? value) {
-    if (value is! List) return const <_ScoreRule>[];
-    return value
-        .map(_ScoreRule.fromValue)
-        .whereType<_ScoreRule>()
-        .toList(growable: false);
-  }
+  static List<({RegExp pattern, int score})> _scoreRules(Object? value) => [
+    if (value is List)
+      for (final entry in value.whereType<Map>())
+        if (_PatternSpec.fromValue(entry) case final spec?)
+          (pattern: spec.regExp, score: _integer(entry['score'])),
+  ];
 
   static bool _flag(Object? value, {bool fallback = false}) {
     if (value is bool) return value;
@@ -694,7 +659,7 @@ class _TorrentRecordConfig {
   }
 }
 
-typedef _RowAccessor = Element? Function(Element row);
+typedef _RowField = String Function(Element row);
 
 class _PatternSpec {
   _PatternSpec(this.regExp, this.groupIndex);
@@ -716,8 +681,9 @@ class _PatternSpec {
       pattern = value;
     } else if (value is Map) {
       pattern = value['pattern']?.toString() ?? '';
-      group = _TorrentRecordConfig._integer(value['group']);
-      if (value['group'] == null) group = 1;
+      if (value['group'] != null) {
+        group = _TorrentRecordConfig._integer(value['group']);
+      }
       caseSensitive = _TorrentRecordConfig._flag(value['caseSensitive']);
       multiLine = _TorrentRecordConfig._flag(value['multiLine']);
       dotAll = _TorrentRecordConfig._flag(value['dotAll']);
@@ -734,46 +700,5 @@ class _PatternSpec {
       ),
       group,
     );
-  }
-}
-
-class _ReplacementSpec {
-  _ReplacementSpec(this.pattern, this.replacement);
-
-  final RegExp pattern;
-  final String replacement;
-
-  static _ReplacementSpec? fromValue(Object? value) {
-    String pattern;
-    var replacement = '';
-    var caseSensitive = false;
-    if (value is String) {
-      pattern = value;
-    } else if (value is Map) {
-      pattern = value['pattern']?.toString() ?? '';
-      replacement = value['replacement']?.toString() ?? '';
-      caseSensitive = _TorrentRecordConfig._flag(value['caseSensitive']);
-    } else {
-      return null;
-    }
-    if (pattern.isEmpty) return null;
-    return _ReplacementSpec(
-      RegExp(pattern, caseSensitive: caseSensitive),
-      replacement,
-    );
-  }
-}
-
-class _ScoreRule {
-  _ScoreRule(this.pattern, this.score);
-
-  final _PatternSpec pattern;
-  final int score;
-
-  static _ScoreRule? fromValue(Object? value) {
-    if (value is! Map) return null;
-    final pattern = _PatternSpec.fromValue(value);
-    if (pattern == null) return null;
-    return _ScoreRule(pattern, _TorrentRecordConfig._integer(value['score']));
   }
 }

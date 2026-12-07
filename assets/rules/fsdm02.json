@@ -2,85 +2,87 @@
   "format": "anx-rule/2",
   "id": "fsdm02",
   "name": "番薯动漫",
-  "baseUrl": "https://dm.fsdm02.com",
+  "baseUrl": "https://www.fsdm02.com",
   "iconUrl": "https://p0.ssl.qhimg.com/t016852bd7df93fb9de.png",
-  "description": "番薯动漫视频源",
-  "headers": {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-    "Accept": "application/json, text/plain, */*",
-    "Referer": "https://www.fsdm02.com/",
-    "X-Forwarded-For": "127.0.0.1"
-  },
+  "description": "通过番薯动漫搜索建议 API 查询，分集和播放使用站方详情页和播放器。",
+  "useWebview": true,
   "search": [
+    {
+      "op": "fetch",
+      "url": "/index.php/ajax/suggest?mid=1&wd={keyword}&limit=20"
+    },
+    {
+      "op": "jsonSeries",
+      "listPath": "list",
+      "idKey": "id",
+      "nameKey": "name",
+      "imageKey": "pic",
+      "urlKey": "detail_link"
+    }
+  ],
+  "detail": [
     {
       "op": "first",
       "branches": [
         [
           {
-            "op": "fetch",
-            "url": "/api.php/provide/vod/?ac=list&wd={keyword}"
+            "op": "regex",
+            "pattern": "/(voddetail/[A-Za-z0-9_-]+\\.html)(?:[?#].*)?$"
+          }
+        ],
+        [
+          {
+            "op": "baseN",
+            "alphabet": "Jksw7DXaeFTjl2HRZoqtPgp0NUdiv6AMuKVYmLQWf19IEhxzCnr35GObc48ByS",
+            "suffix": "JJJJJJJ"
           },
           {
-            "op": "jsonSeries",
-            "listPath": "list",
-            "idKey": "vod_id",
-            "nameKey": "vod_name",
-            "imageKey": "vod_pic",
-            "descKey": "vod_remarks"
+            "op": "regex",
+            "pattern": "^([A-Za-z0-9]{7})J*$"
+          },
+          {
+            "op": "template",
+            "value": "voddetail/{url:raw}k.html"
+          }
+        ]
+      ]
+    },
+    {
+      "op": "fetch",
+      "url": "/{url:raw}"
+    },
+    {
+      "op": "episodes",
+      "listSelectors": [
+        ".module-play-list-content"
+      ],
+      "tabSelectors": [
+        "#y-playList .tab-item"
+      ],
+      "tabAttr": "data-dropdown-value"
+    }
+  ],
+  "play": [
+    {
+      "op": "first",
+      "branches": [
+        [
+          {
+            "op": "regex",
+            "pattern": "^(https?://(?![^/]+/vodplay/)[^\\s]+)$",
+            "filterHlsAds": true
           }
         ],
         [
           {
             "op": "sniff",
-            "goal": "html",
-            "url": "/api.php/provide/vod/?ac=list&wd={keyword}",
-            "readyContains": [
-              "\"list\""
-            ],
-            "rejectContains": [
-              "DokiDoki CDN",
-              "dooki.cloud",
-              "X-GE-UA-Step",
-              "__cf_chl_"
-            ],
-            "timeoutMs": 60000,
-            "settleMs": 0
-          },
-          {
-            "op": "select",
-            "css": "body",
-            "attr": "text"
-          },
-          {
-            "op": "jsonSeries",
-            "listPath": "list",
-            "idKey": "vod_id",
-            "nameKey": "vod_name",
-            "imageKey": "vod_pic",
-            "descKey": "vod_remarks"
+            "url": "{episodeId:raw}",
+            "goal": "video",
+            "followEmbeddedPlayer": true,
+            "timeoutMs": 25000
           }
         ]
       ]
     }
-  ],
-  "detail": [
-    {
-      "op": "fetch",
-      "url": "/api.php/provide/vod/?ac=detail&ids={seriesId:raw}"
-    },
-    {
-      "op": "maccmsApiEpisodes",
-      "preferHls": true,
-      "directOnly": true
-    }
-  ],
-  "play": [
-    {
-      "op": "template",
-      "value": "{episodeId:raw}",
-      "filterHlsAds": true
-    }
-  ],
-  "useWebview": true,
-  "directConnection": true
+  ]
 }

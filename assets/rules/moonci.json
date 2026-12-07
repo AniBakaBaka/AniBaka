@@ -4,7 +4,7 @@
   "name": "Moonci",
   "baseUrl": "https://www.moonci.com",
   "iconUrl": "https://www.moonci.com/favicon.ico",
-  "description": "Moonci 动漫视频源。",
+  "description": "支持月之祠的片名和别名搜索。站内解析失败时，可通过该集标注的稀饭动漫线路取流。",
   "headers": {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
     "Referer": "https://www.moonci.com/"
@@ -17,13 +17,12 @@
     {
       "op": "searchList",
       "selectors": [
-        "li.hl-list-item"
+        "ul.hl-one-list > li.hl-list-item"
       ],
       "linkSelector": ".hl-item-title > a",
       "titleSelector": ".hl-item-title > a",
       "imageSelector": "a.hl-item-thumb",
-      "imageAttr": "data-original",
-      "keywordMatch": true
+      "imageAttr": "data-original"
     }
   ],
   "detail": [
@@ -74,7 +73,9 @@
           {
             "op": "fetch",
             "url": "/player/?url={url}",
-            "headers": { "Referer": "{episodeId:raw}" }
+            "headers": {
+              "Referer": "{episodeId:raw}"
+            }
           },
           {
             "op": "setVar",
@@ -113,7 +114,77 @@
           },
           {
             "op": "setMediaHeaders",
-            "headers": { "Referer": "https://www.moonci.com/player/" }
+            "headers": {
+              "Referer": "https://www.moonci.com/player/"
+            }
+          }
+        ],
+        [
+          {
+            "op": "playerAaaa"
+          },
+          {
+            "op": "regex",
+            "pattern": "^(https://next\\.xifanacg\\.com/anime/[0-9]+/play/[0-9]+(?:[?#][^\\s]*)?)$"
+          },
+          {
+            "op": "setVar",
+            "name": "upstreamPage",
+            "value": "{url:raw}"
+          },
+          {
+            "op": "regex",
+            "pattern": "/play/(\\d+)",
+            "group": 1
+          },
+          {
+            "op": "setVar",
+            "name": "xifanEpisodeId",
+            "value": "{url:raw}"
+          },
+          {
+            "op": "fetch",
+            "url": "{upstreamPage:raw}"
+          },
+          {
+            "op": "regex",
+            "pattern": "\\\\?\"initialSourceId\\\\?\"\\s*:\\s*(\\d+)"
+          },
+          {
+            "op": "setVar",
+            "name": "sourceId",
+            "value": "{url:raw}"
+          },
+          {
+            "op": "replace",
+            "regex": true,
+            "pattern": "^\\d+$",
+            "replacement": "https://api.xifanacg.com/functions/v1/issue-web-playback"
+          },
+          {
+            "op": "fetch",
+            "method": "POST",
+            "contentType": "application/json",
+            "headers": {
+              "Accept": "application/json",
+              "apikey": "sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA",
+              "Authorization": "Bearer sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA",
+              "Origin": "https://next.xifanacg.com"
+            },
+            "body": "{\"action\":\"fallback\",\"episode_id\":{xifanEpisodeId:raw},\"source_id\":{sourceId:raw}}"
+          },
+          {
+            "op": "json",
+            "path": "url"
+          },
+          {
+            "op": "videoUrl"
+          },
+          {
+            "op": "setMediaHeaders",
+            "remove": [
+              "Referer"
+            ]
           }
         ],
         [
@@ -123,7 +194,8 @@
             "url": "{episodeId:raw}",
             "resolveMediaRedirects": true,
             "timeoutMs": 60000,
-            "settleMs": 1000
+            "settleMs": 1000,
+            "followEmbeddedPlayer": true
           }
         ]
       ]

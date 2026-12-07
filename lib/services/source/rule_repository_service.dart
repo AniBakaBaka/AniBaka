@@ -38,9 +38,7 @@ class RuleRepositoryService extends ChangeNotifier {
 
   int get updateCount => hubCatalog.updates.length;
   bool get hasIndices => _indices.isNotEmpty;
-  bool get usingCachedIndices =>
-      _offlineSubscriptions.isNotEmpty &&
-      subscriptions.any(_offlineSubscriptions.contains);
+  bool get hasOfflineSubscriptions => _offlineSubscriptions.isNotEmpty;
 
   void _catalogChanged() {
     if (_disposed) return;
@@ -112,46 +110,52 @@ class RuleRepositoryService extends ChangeNotifier {
     super.dispose();
   }
 
-  List<String> get subscriptions {
+  late Set<String> _subscriptions = _readSubscriptions();
+  Set<String> get subscriptions => _subscriptions;
+
+  Set<String> _readSubscriptions() {
     final stored = catalog.preferences.getStringList(_subscriptionsKey);
-    final values = stored == null || stored.isEmpty
-        ? const <String>[defaultSubscription]
-        : stored;
-    final set = <String>{};
-    for (final value in values) {
-      final trimmed = value.trim();
-      set.add(
-        _legacyOfficialSubscriptions.contains(trimmed)
-            ? defaultSubscription
-            : trimmed,
-      );
-    }
-    return set.toList();
+    if (stored == null || stored.isEmpty) return const {defaultSubscription};
+    return Set.unmodifiable(stored.map(_subscriptionUrl));
+  }
+
+  static String _subscriptionUrl(String url) {
+    final trimmed = url.trim();
+    return _legacyOfficialSubscriptions.contains(trimmed)
+        ? defaultSubscription
+        : trimmed;
   }
 
   Future<bool> addSubscription(String url) async {
-    final trimmed = url.trim();
-    final value = _legacyOfficialSubscriptions.contains(trimmed)
-        ? defaultSubscription
-        : trimmed;
-    if (!_isHttpUrl(value)) return false;
-    final current = subscriptions;
-    if (current.contains(value)) return false;
-    current.add(value);
+    final value = _subscriptionUrl(url);
+    if (!_isHttpUrl(value) || subscriptions.contains(value)) return false;
+    _subscriptions = UnmodifiableSetView({...subscriptions, value});
     _lastCheck = null;
-    await catalog.preferences.setStringList(_subscriptionsKey, current);
-    notifyListeners();
+    final saved = catalog.preferences.setStringList(
+      _subscriptionsKey,
+      subscriptions.toList(),
+    );
+    if (!_disposed) notifyListeners();
+    await saved;
     return true;
   }
 
   Future<bool> removeSubscription(String url) async {
-    final value = url.trim();
-    final current = subscriptions;
-    if (!current.remove(value)) return false;
+    final value = _subscriptionUrl(url);
+    if (value == defaultSubscription || !subscriptions.contains(value)) {
+      return false;
+    }
+    _subscriptions = Set.unmodifiable(
+      subscriptions.where((url) => url != value),
+    );
+    if (_subscriptions.isEmpty) _subscriptions = const {defaultSubscription};
     _lastCheck = null;
     _memoryCache.remove(value);
     _offlineSubscriptions.remove(value);
-    final saved = catalog.preferences.setStringList(_subscriptionsKey, current);
+    final saved = catalog.preferences.setStringList(
+      _subscriptionsKey,
+      subscriptions.toList(),
+    );
     _setIndices(_indices.where((index) => index.sourceUrl != value).toList());
     await Future.wait([
       saved,
@@ -164,8 +168,9 @@ class RuleRepositoryService extends ChangeNotifier {
     final generation = ++_fetchGeneration;
     await catalog.init();
     if (_disposed) return;
+    final requested = subscriptions;
     final results = await Future.wait([
-      for (final url in subscriptions)
+      for (final url in requested)
         fetchIndex(url, forceRefresh: forceRefresh).then<RuleHubIndex?>(
           (index) => index,
           onError: (Object error, StackTrace stack) {
@@ -175,11 +180,10 @@ class RuleRepositoryService extends ChangeNotifier {
         ),
     ]);
     if (!_disposed && generation == _fetchGeneration) {
-      final active = subscriptions.toSet();
-      _lastCheck = DateTime.now();
+      if (identical(requested, subscriptions)) _lastCheck = DateTime.now();
       _setIndices([
         for (final index in results)
-          if (index != null && active.contains(index.sourceUrl)) index,
+          if (index != null && subscriptions.contains(index.sourceUrl)) index,
       ]);
     }
   }
@@ -218,7 +222,7 @@ class RuleRepositoryService extends ChangeNotifier {
         }
         return index;
       } catch (_) {
-        _offlineSubscriptions.add(url);
+        if (subscriptions.contains(url)) _offlineSubscriptions.add(url);
         final persisted = local ? null : _loadPersistedIndex(url);
         if (persisted != null) return persisted;
         rethrow;

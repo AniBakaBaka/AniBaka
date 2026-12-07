@@ -14,6 +14,7 @@ import 'package:baka/core/network_service.dart';
 import 'package:baka/models/playback_request.dart' show PlaybackMedia;
 import 'package:baka/services/matching/media_readiness.dart';
 import 'package:baka/services/playback/playback_settings.dart';
+import 'package:baka/services/torrent/torrent_model.dart' show isTorrentLink;
 import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_interpreter.dart';
 import 'package:baka/source/engine/recipes.dart';
@@ -82,11 +83,14 @@ class SourceAdapter implements PipelineHost {
   );
   final _reach = RequestCache<String, bool>(limit: 128);
   final _pendingUrls = <String, SourceOperation>{};
+  int _mediaRevision = 0;
 
   Future<void>? _playBarrier;
   SourceOperation? _keepAlive;
   SourceOperation? _hlsPreparation;
   HlsProxy? _hlsProxy;
+  HlsProxy? _responsePlaylists;
+  Future<HlsProxy>? _bindingPlaylists;
 
   /// Signed media sources opt out when their token and playback requests must
   /// use the same direct network exit.
@@ -95,8 +99,9 @@ class SourceAdapter implements PipelineHost {
   @override
   bool get allowWebview => rule.useWebview;
 
-  late final String _userAgent =
-      _ruleHeader('user-agent') ?? WebViewAdapter.desktopUserAgent;
+  late final String? _userAgent = rule.nativeWebviewUserAgent
+      ? null
+      : _ruleHeader('user-agent') ?? WebViewAdapter.desktopUserAgent;
 
   String? _ruleHeader(String lowerName) {
     for (final entry in rule.headers.entries) {
@@ -213,6 +218,7 @@ class SourceAdapter implements PipelineHost {
     if (_disposed) return;
     stopPlaybackKeepAlive();
     _disposed = true;
+    unawaited(_responsePlaylists?.close());
     onIdle = null;
     _lifetime.cancel();
     _urls.clear();
@@ -257,17 +263,24 @@ class SourceAdapter implements PipelineHost {
     bool forceRefresh = false,
     bool skipValidation = false,
   }) => runOperation(() async {
-    final cacheable = !_features.usesDynamicMetadata;
+    final cacheable = _features.cacheable;
     final pending = SourceOperation.current!;
-    if (cacheable) {
-      final url = forceRefresh ? null : _urls.peek(episodeId);
-      if (url != null) return (url: url, httpHeaders: _mediaHeaders(url));
-      _pendingUrls[episodeId] = pending;
-    }
+    if (forceRefresh) invalidatePlaybackMedia(episodeId);
+    final revision = _mediaRevision;
+    final cached = cacheable ? _urls.peek(episodeId) : null;
+    if (cacheable && cached == null) _pendingUrls[episodeId] = pending;
     try {
-      final media = await _playEpisode(episodeId);
+      final media = cached == null
+          ? await _playEpisode(episodeId)
+          : (url: cached, httpHeaders: _mediaHeaders(cached));
       if (media.url.isEmpty) return _noMedia;
+      if (forceRefresh && revision == _mediaRevision) _reach.remove(media.url);
       if (!skipValidation && !await _reachable(media.url, media.httpHeaders)) {
+        if (revision == _mediaRevision &&
+            cached != null &&
+            _urls.peek(episodeId) == cached) {
+          _urls.remove(episodeId);
+        }
         Log.w('Source', '$name: 媒体被服务器拒绝，丢弃: ${media.url}');
         return _noMedia;
       }
@@ -283,14 +296,15 @@ class SourceAdapter implements PipelineHost {
   });
 
   void invalidatePlaybackMedia(String episodeId) {
+    _mediaRevision++;
     _pendingUrls.remove(episodeId);
+    if (_urls.peek(episodeId) case final url?) _reach.remove(url);
     _urls.remove(episodeId);
   }
 
   Future<PlaybackMedia> resolveLineMedia(String token) =>
       switch (MediaReadiness.classify(token)) {
-        MediaTokenKind.directMedia
-            when !_features.usesDynamicMetadata && !_features.usesCookies =>
+        MediaTokenKind.directMedia when _features.cacheable =>
           resolveDirectMedia(token),
         MediaTokenKind.torrent => Future.value((
           url: token,
@@ -340,19 +354,32 @@ class SourceAdapter implements PipelineHost {
     try {
       final media = await _interpreter.runPlayMedia(rule, this, episodeId);
       SourceOperation.check();
-      if (media.url.isEmpty) {
+      final playlist = media.playlist;
+      final origin = playlist?.uri.toString() ?? media.url;
+      if (origin.isEmpty) {
         Log.w('Source', '$name: 播放管线未得到媒体地址: $episodeId');
         return _noMedia;
       }
-      final headers = _mediaHeaders(media.url, media.mediaHeaders);
+      final headers = _mediaHeaders(origin, media.mediaHeaders);
+      if (playlist != null) {
+        // Segment requests use the adapter's cookie jar for each target host.
+        final proxy =
+            _responsePlaylists ??
+            await (_bindingPlaylists ??= _bindResponsePlaylists());
+        SourceOperation.check();
+        final url = proxy.addPlaylist(
+          playlist,
+          headers: headers,
+          stripTsPrefix: _features.stripsHlsTsPrefix,
+        );
+        return (url: url, httpHeaders: const <String, String>{});
+      }
       final resolved = (url: media.url, httpHeaders: headers);
       if (media.cookieNames.isEmpty && media.cookiePrefixes.isEmpty) {
         return resolved;
       }
       final selected = [
-        for (final cookie in await _cookieJar.loadForRequest(
-          Uri.parse(media.url),
-        ))
+        for (final cookie in await _cookieJar.loadForRequest(Uri.parse(origin)))
           if (cookie.value.isNotEmpty &&
               (media.cookieNames.contains(cookie.name) ||
                   media.cookiePrefixes.any(
@@ -381,6 +408,19 @@ class SourceAdapter implements PipelineHost {
     }
   }
 
+  Future<HlsProxy> _bindResponsePlaylists() async {
+    try {
+      final proxy = await HlsProxy.bind(_fetchTarget);
+      if (_disposed) {
+        await proxy.close();
+        throw const RequestCancelledException();
+      }
+      return _responsePlaylists = proxy;
+    } finally {
+      _bindingPlaylists = null;
+    }
+  }
+
   /// Play pages that issue a single-use credential must resolve one at a time.
   Future<PlaybackMedia> _playEpisode(String episodeId) {
     if (!_features.usesCookies) return _resolveEpisode(episodeId);
@@ -397,47 +437,35 @@ class SourceAdapter implements PipelineHost {
 
   /// Whether the media may play; only a definite server rejection says no.
   Future<bool> _reachable(String url, Map<String, String> headers) async {
-    final lower = url.toLowerCase();
-    if (lower.startsWith('magnet:') || lower.contains('.torrent')) return true;
-    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
-      return false;
+    if (isTorrentLink(url)) return true;
+    if (_features.validatesWithCookies) {
+      final uri = Uri.tryParse(url);
+      return uri != null &&
+          uri.host.isNotEmpty &&
+          (uri.isScheme('http') || uri.isScheme('https'));
     }
-    if (_features.validatesWithCookies ||
-        VideoUrlExtractor.isSignedCdnUrl(url)) {
-      return true;
-    }
-    if (VideoUrlExtractor.looksLikeNonMedia(url)) return false;
-    final cacheable = !_features.usesDynamicMetadata;
+    if (VideoUrlExtractor.classify(url) == VideoUrlKind.nonMedia) return false;
+    if (VideoUrlExtractor.isSignedCdnUrl(url)) return true;
+    final cacheable = _features.cacheable;
+    final revision = _mediaRevision;
     if (cacheable) {
       final cached = _reach.peek(url);
       if (cached != null) return cached;
     }
-    final verdict = await _probe(url, headers);
+    final temporary = VideoUrlExtractor.isOnDemandMediaPath(url);
+    final verdict = await _probe(url, headers, temporary: temporary);
     SourceOperation.check();
     // Only definite verdicts are cached. Temporary media may appear shortly
     // after a rejection, so its rejection is never remembered.
     if (cacheable &&
+        revision == _mediaRevision &&
         (verdict == _Reach.reachable ||
-            verdict == _Reach.rejected &&
-                !VideoUrlExtractor.isOnDemandMediaPath(url))) {
+            verdict == _Reach.rejected && !temporary)) {
       final ok = verdict == _Reach.reachable;
       _reach.put(url, ok, ttl: ok ? _reachTtl : _rejectTtl);
     }
     return verdict != _Reach.rejected;
   }
-
-  /// Statuses where the server says the media is absent or forbidden.
-  static const Set<int> _rejectedStatuses = {
-    HttpStatus.unauthorized,
-    HttpStatus.forbidden,
-    HttpStatus.notFound,
-    HttpStatus.gone,
-    HttpStatus.unavailableForLegalReasons,
-    HttpStatus.internalServerError,
-    HttpStatus.badGateway,
-    HttpStatus.serviceUnavailable,
-    HttpStatus.gatewayTimeout,
-  };
 
   static final RegExp _nonMediaContentType = RegExp(
     r'^\s*(?:text/html|application/xhtml|text/xml|application/xml|'
@@ -453,7 +481,12 @@ class SourceAdapter implements PipelineHost {
 
   /// One ranged GET with the player's headers: the status and the first bytes
   /// tell playable media from an error page.
-  Future<_Reach> _probe(String url, Map<String, String> headers) async {
+  Future<_Reach> _probe(
+    String url,
+    Map<String, String> headers, {
+    required bool temporary,
+  }) async {
+    const prefixBytes = 64;
     final timeout = Duration(
       milliseconds: rule.mediaValidationTimeoutMs > 0
           ? rule.mediaValidationTimeoutMs
@@ -468,7 +501,10 @@ class SourceAdapter implements PipelineHost {
             uri,
             cancelToken: cancel,
             options: Options(
-              headers: {...headers, HttpHeaders.rangeHeader: 'bytes=0-1023'},
+              headers: {
+                ...headers,
+                HttpHeaders.rangeHeader: 'bytes=0-${prefixBytes - 1}',
+              },
               responseType: ResponseType.stream,
               extra: _playExtra,
             ),
@@ -480,13 +516,19 @@ class SourceAdapter implements PipelineHost {
           HttpHeaders.contentTypeHeader,
         );
         if (!_isOk(status)) {
-          // 3xx/405/416/429 are neither success nor a definite rejection.
-          return _rejectedStatuses.contains(status)
-              ? _rejection(url, status!, contentType)
-              : _Reach.unknown;
+          return switch (status) {
+            HttpStatus.unavailableForLegalReasons => _Reach.rejected,
+            HttpStatus.unauthorized || HttpStatus.forbidden
+                when !temporary || _isNonMedia(contentType) =>
+              _Reach.rejected,
+            HttpStatus.notFound ||
+            HttpStatus.gone when !temporary => _Reach.rejected,
+            _ => _Reach.unknown,
+          };
         }
-        final head = Uint8List(64);
+        final head = Uint8List(prefixBytes);
         final length = await _readPrefix(response.data!.stream, head);
+        if (length == 0) return _Reach.rejected;
         final text = utf8
             .decode(
               Uint8List.sublistView(head, 0, length),
@@ -509,20 +551,6 @@ class SourceAdapter implements PipelineHost {
       // A timeout or transport failure does not establish a dead URL.
       return _Reach.unknown;
     }
-  }
-
-  /// Temporary media may not exist yet; only an HTML/JSON auth page or a
-  /// permanent status rejects it.
-  static _Reach _rejection(String url, int status, String? contentType) {
-    final temporary =
-        VideoUrlExtractor.isOnDemandMediaPath(url) &&
-        switch (status) {
-          HttpStatus.unauthorized ||
-          HttpStatus.forbidden => !_isNonMedia(contentType),
-          HttpStatus.unavailableForLegalReasons => false,
-          _ => true,
-        };
-    return temporary ? _Reach.unknown : _Reach.rejected;
   }
 
   /// Copies the stream's first bytes into [buffer] until it is full or
@@ -626,6 +654,7 @@ class SourceAdapter implements PipelineHost {
 
   /// Stops the keep-alive and releases the HLS proxy of the previous media.
   void stopPlaybackKeepAlive() {
+    _responsePlaylists?.releasePlaylist();
     _keepAlive?.cancel();
     _keepAlive = null;
     _hlsPreparation?.cancel();
@@ -670,6 +699,8 @@ class SourceAdapter implements PipelineHost {
           filterHlsAds ??
           PlaybackSettingsService.getFilterHlsAdsOverride() ??
           _features.filtersHlsAds;
+      final fromResponse = _responsePlaylists?.retainPlaylist(uri) ?? false;
+      if (fromResponse && !filtersAds) return prepared;
       if (!_features.materializesHls && !filtersAds) return prepared;
 
       PlaybackMedia skip(String log, [String? status]) {
@@ -678,68 +709,74 @@ class SourceAdapter implements PipelineHost {
         return prepared;
       }
 
-      final budget = SourceOperation(
-        parent: preparation,
-        timeout: filtersAds ? const Duration(seconds: 15) : null,
-      );
       try {
-        return await budget.run(() async {
-          var playlist = await _fetchPlaylist(uri, headers);
-          // Encrypted masters also need a decoded, materialized media variant.
-          if (playlist.isMaster) {
-            if (!filtersAds && _features.hlsManifestDecode == null) {
-              return skip('HLS 主清单不做物化（未开启 filterHlsAds）');
-            }
-            final variant = playlist.variant;
-            if (variant == null) {
-              return skip('HLS 主清单无法选定单一变体', 'HLS 去广告未生效：不支持此多码率清单');
-            }
-            playlist = await _fetchPlaylist(variant.uri, headers);
-            Log.i(
-              'Source',
-              '${rule.id}: HLS 主清单选定变体 ${variant.resolution}@${variant.bandwidth ~/ 1000}kbps',
-            );
+        var playlist = await _fetchPlaylist(uri, headers);
+        // Encrypted masters also need a decoded, materialized media variant.
+        if (playlist.isMaster) {
+          if (!filtersAds && _features.hlsManifestDecode == null) {
+            return skip('HLS 主清单不做物化（未开启 filterHlsAds）');
           }
-          if (!playlist.isVod) {
-            return skip('直播清单无 #EXT-X-ENDLIST', 'HLS 去广告未生效：仅支持完整点播清单');
+          final variant = playlist.variant;
+          if (variant == null) {
+            return skip('HLS 主清单无法选定单一变体', 'HLS 去广告未生效：不支持此多码率清单');
           }
-
-          final outcome = filtersAds
-              ? await HlsAdFilter.apply(
-                  playlist,
-                  probe: (segment) => _fingerprint(segment, headers),
-                )
-              : null;
-          final proxied = _installProxy(
-            await HlsProxy.start(
-              playlist,
-              headers: headers,
-              stripTsPrefix: _features.stripsHlsTsPrefix,
-              fetch: _fetchTarget,
-            ),
+          playlist = await _fetchPlaylist(variant.uri, headers);
+          Log.i(
+            'Source',
+            '${rule.id}: HLS 主清单选定变体 ${variant.resolution}@${variant.bandwidth ~/ 1000}kbps',
           );
-          if (outcome != null) {
-            Log.i('Source', '${rule.id}: HLS 去广告 ${outcome.detail}');
-            onHlsAdFilterStatus?.call(
-              outcome.changed
-                  ? '已过滤 ${outcome.removedSegments} 个广告分片，'
-                        '共 ${outcome.removedSeconds.toStringAsFixed(1)} 秒'
-                  : 'HLS 去广告：${outcome.detail}',
+        }
+        if (!playlist.isVod) {
+          return skip('直播清单无 #EXT-X-ENDLIST', 'HLS 去广告未生效：仅支持完整点播清单');
+        }
+
+        HlsAdFilterOutcome? outcome;
+        if (filtersAds) {
+          final budget = SourceOperation(
+            parent: preparation,
+            timeout: const Duration(seconds: 15),
+          );
+          try {
+            outcome = await budget.run(
+              () => HlsAdFilter.apply(
+                playlist,
+                probe: (segment) => _fingerprint(segment, headers),
+              ),
             );
+          } on RequestCancelledException {
+            if (!budget.timedOut) rethrow;
+            preparation.token.throwIfCancelled();
+            outcome = const HlsAdFilterOutcome(detail: '分片探测超时，保留完整清单');
+          } finally {
+            budget.close();
           }
-          onTimelinePrepared?.call(outcome?.timelineKey ?? 'original');
-          return proxied;
-        });
+        }
+        final proxied = _installProxy(
+          await HlsProxy.start(
+            playlist,
+            headers: headers,
+            stripTsPrefix: !fromResponse && _features.stripsHlsTsPrefix,
+            removed: outcome?.removed,
+            fetch: _fetchTarget,
+          ),
+        );
+        if (outcome != null) {
+          Log.i('Source', '${rule.id}: HLS 去广告 ${outcome.detail}');
+          onHlsAdFilterStatus?.call(
+            outcome.changed
+                ? '已过滤 ${outcome.removedSegments} 个广告分片，'
+                      '共 ${outcome.removedSeconds.toStringAsFixed(1)} 秒'
+                : 'HLS 去广告：${outcome.detail}',
+          );
+        }
+        onTimelinePrepared?.call(outcome?.timelineKey ?? 'original');
+        return proxied;
       } on Exception catch (error) {
         preparation.token.throwIfCancelled();
         return skip(
           'HLS manifest materialization failed: $error',
-          budget.timedOut
-              ? 'HLS 去广告超过15秒，已保留原视频'
-              : 'HLS 去广告未生效：网络或分片处理失败，已保留原视频',
+          'HLS 去广告未生效：网络或分片处理失败，已保留原视频',
         );
-      } finally {
-        budget.close();
       }
     } finally {
       if (identical(_hlsPreparation, preparation)) _hlsPreparation = null;
@@ -985,14 +1022,20 @@ class SourceAdapter implements PipelineHost {
   }
 
   @override
-  Future<String> sniffWithWebview(String url) async {
+  Future<String> sniffWithWebview(
+    String url, {
+    required Duration timeout,
+    String? stopWhenVisible,
+  }) async {
     if (!allowWebview) return '';
     try {
       return await WebViewAdapter.sniff(
         url,
         userAgent: _userAgent,
+        timeout: timeout,
         cookieHeader: _ruleHeader('cookie'),
         followEmbeddedPlayer: _features.followsEmbeddedPlayer,
+        stopWhenVisible: stopWhenVisible,
       );
     } catch (e) {
       SourceOperation.check();
@@ -1013,6 +1056,7 @@ class _PlayFeatures {
 
   bool usesDynamicMetadata = false;
   bool usesCookies = false;
+  bool get cacheable => !usesDynamicMetadata && !usesCookies;
   bool validatesWithCookies = false;
   bool materializesHls = false;
   bool proxiesMedia = false;
@@ -1026,7 +1070,8 @@ class _PlayFeatures {
 
   void _inspect(List<PipelineStep> steps) {
     for (final step in steps) {
-      usesDynamicMetadata |= step.op == 'setMediaHeaders';
+      usesDynamicMetadata |=
+          step.op == 'setMediaHeaders' || step.op == 'hlsManifest';
       // A play page issuing a single-use credential (cookie/session) must run
       // exclusively, or concurrent episodes invalidate each other's token.
       usesCookies |= step.flag('cookieSession');

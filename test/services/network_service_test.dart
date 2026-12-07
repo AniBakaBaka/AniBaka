@@ -10,6 +10,9 @@ import 'package:baka/app/app_runtime.dart' show MonitoredImageCache;
 import 'package:baka/services/account/login_service.dart';
 import 'package:baka/services/account/qr_login_server.dart';
 import 'package:baka/services/account/bangumi_session.dart';
+import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/source/runtime/source_operation.dart';
+import 'package:baka/source/runtime/request_scheduler.dart';
 import 'package:baka/api/playback.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/models/play_history.dart';
@@ -1085,6 +1088,42 @@ void main() {
     await aborted.future;
     expect(notices, [isA<TimeoutException>()]);
   });
+
+  test(
+    'cancelling an internal source search aborts its HTTP request',
+    () async {
+      final catalog = SourceCatalog(Instances.sp);
+      final repository = SourceAdapterService(catalog);
+      addTearDown(catalog.dispose);
+      addTearDown(repository.dispose);
+      final started = Completer<void>();
+      final aborted = Completer<void>();
+      useClient(
+        _StreamingClient((request) async {
+          started.complete();
+          await (request as http.AbortableRequest).abortTrigger!;
+          aborted.complete();
+          throw http.RequestAbortedException(request.url);
+        }),
+      );
+      final search = SourceOperation();
+      addTearDown(search.close);
+      final result = search.run(() => repository.search('internal', 'Example'));
+      final cancelled = expectLater(
+        result,
+        throwsA(
+          anyOf(
+            isA<RequestCancelledException>(),
+            isA<http.RequestAbortedException>(),
+          ),
+        ),
+      );
+      await started.future;
+      search.cancel();
+      await cancelled;
+      await aborted.future;
+    },
+  );
 
   test(
     'Bangumi keeps its own credentials and preserves 404/204 semantics',
