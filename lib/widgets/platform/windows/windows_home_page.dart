@@ -7,6 +7,7 @@ import 'package:baka/widgets/platform/windows/windows_continue_watching.dart';
 import 'package:baka/widgets/platform/windows/windows_home_widgets.dart';
 import 'package:baka/widgets/search/tag_filter_sheet.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 const _weekLabels = <String>['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const _rankLabels = <String>['总榜', '季榜', '月榜', '日榜'];
@@ -34,42 +35,34 @@ class WindowsHomePage extends StatelessWidget {
   final Future<void> Function() onRefresh;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: contentFilter,
-    builder: (context, _) => _buildContent(context),
-  );
-
-  Widget _buildContent(BuildContext context) {
+  Widget build(BuildContext context) {
     final textHeight = windowsTileTextHeight(context);
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      body: LayoutBuilder(
-        builder: (context, constraints) => RefreshWrapper(
-          onLoadMore: svc.loadMore,
-          onRefresh: onRefresh,
-          loadMoreResetListenable: svc.filter,
-          showInitialIndicator: false,
-          child: CustomScrollView(
-            slivers: [
-              _buildBanner(),
-              _buildContinueWatching(),
-              _buildSchedule(textHeight),
-              _buildRanks(textHeight),
-              _buildFeedHeader(),
-              _buildFeedGrid(constraints.maxWidth, textHeight),
-              const SliverToBoxAdapter(child: SizedBox(height: 48)),
-            ],
-          ),
+      body: RefreshWrapper(
+        onLoadMore: svc.loadMore,
+        onRefresh: onRefresh,
+        loadMoreResetListenable: svc.filter,
+        showInitialIndicator: false,
+        child: CustomScrollView(
+          slivers: [
+            _buildBanner(),
+            _buildContinueWatching(),
+            _buildSchedule(textHeight),
+            _buildRanks(textHeight),
+            _buildFeedHeader(),
+            _buildFeedGrid(textHeight),
+            const SliverToBoxAdapter(child: SizedBox(height: 48)),
+          ],
         ),
       ),
     );
   }
 
   Widget _buildBanner() {
-    return ValueListenableBuilder<HomeItems>(
-      valueListenable: svc.swipers,
-      builder: (context, rawSwipers, _) {
-        final swipers = contentFilter.visibleItems(rawSwipers);
+    return ListenableBuilder(
+      listenable: Listenable.merge([svc.swipers, contentFilter]),
+      builder: (context, _) {
+        final swipers = contentFilter.visibleItems(svc.swipers.value);
         if (swipers.isEmpty) {
           return const SliverToBoxAdapter(child: SizedBox.shrink());
         }
@@ -91,16 +84,13 @@ class WindowsHomePage extends StatelessWidget {
     return ValueListenableBuilder<List<HomeItems>>(
       valueListenable: svc.schedule,
       builder: (context, schedule, _) {
-        final today = DateTime.now().weekday - 1;
-        final updated = <int>{};
-        if (today >= 0 && today < schedule.length) {
-          for (final item in schedule[today]) {
-            final id = item['bgmId'];
-            final value = id is int ? id : int.tryParse('$id');
-            if (value != null && value > 0) updated.add(value);
-          }
-        }
-        return WindowsContinueWatching(gutter: _gutter, todaySubjects: updated);
+        return WindowsContinueWatching(
+          gutter: _gutter,
+          todaySubjects: {
+            for (final item in schedule[DateTime.now().weekday - 1])
+              item['bgmId'] as int,
+          },
+        );
       },
     );
   }
@@ -115,9 +105,10 @@ class WindowsHomePage extends StatelessWidget {
         return SliverPadding(
           padding: const EdgeInsets.only(top: _sectionGap),
           sliver: SliverToBoxAdapter(
-            child: ValueListenableBuilder<int>(
-              valueListenable: svc.week,
-              builder: (context, week, _) {
+            child: ListenableBuilder(
+              listenable: Listenable.merge([svc.week, contentFilter]),
+              builder: (context, _) {
+                final week = svc.week.value;
                 final items = contentFilter.visibleItems(schedule[week]);
                 final today = DateTime.now().weekday - 1;
                 final dayName = week == today ? '今天' : _weekLabels[week];
@@ -127,18 +118,16 @@ class WindowsHomePage extends StatelessWidget {
                       ? '$dayName暂无更新'
                       : '$dayName · ${items.length} 部',
                   gutter: _gutter,
-                  resetKey: week,
+                  key: ValueKey(week),
                   height: _shelfPosterWidth * 1.5 + textHeight,
-                  actions: [
-                    WindowsSegmentedTabs(
-                      labels: [
-                        for (var i = 0; i < _weekLabels.length; i++)
-                          i == today ? '今天' : _weekLabels[i],
-                      ],
-                      selected: week,
-                      onChanged: (index) => svc.week.value = index,
-                    ),
-                  ],
+                  action: WindowsSegmentedTabs(
+                    labels: [
+                      for (var i = 0; i < _weekLabels.length; i++)
+                        i == today ? '今天' : _weekLabels[i],
+                    ],
+                    selected: week,
+                    onChanged: (index) => svc.week.value = index,
+                  ),
                   placeholder: const _EmptyShelf(message: '这一天没有番剧更新'),
                   itemCount: items.length,
                   itemBuilder: (context, index) {
@@ -165,46 +154,45 @@ class WindowsHomePage extends StatelessWidget {
     return SliverPadding(
       padding: const EdgeInsets.only(top: _sectionGap),
       sliver: SliverToBoxAdapter(
-        child: ValueListenableBuilder<int>(
-          valueListenable: svc.rankIndex,
-          builder: (context, index, _) =>
-              ValueListenableBuilder<List<HomeItems?>>(
-                valueListenable: svc.ranks,
-                builder: (context, ranks, _) {
-                  final rank = ranks[index];
-                  final items = rank == null
-                      ? const <Map>[]
-                      : contentFilter.visibleItems(rank);
-                  return WindowsShelf(
-                    title: '热门排行',
-                    subtitle: _rankHints[index],
-                    gutter: _gutter,
-                    resetKey: index,
-                    height: _rankPosterWidth * 1.5 + textHeight,
-                    actions: [
-                      WindowsSegmentedTabs(
-                        labels: _rankLabels,
-                        selected: index,
-                        onChanged: svc.selectRank,
-                      ),
-                    ],
-                    placeholder: Center(
-                      child: Text(rank == null ? '正在加载排行…' : '暂无可显示的排行'),
-                    ),
-                    itemCount: items.length,
-                    itemBuilder: (context, rankIndex) {
-                      final item = items[rankIndex];
-                      // 排行与下方信息流可能出现同一部番剧，Hero 标签需要单独的前缀。
-                      return WindowsPosterTile(
-                        data: item,
-                        rank: rankIndex + 1,
-                        heroTag: 'rank_${coverHeroTag(item)}',
-                        posterWidth: _rankPosterWidth,
-                      );
-                    },
-                  );
-                },
+        child: ListenableBuilder(
+          listenable: Listenable.merge([
+            svc.rankIndex,
+            svc.ranks,
+            contentFilter,
+          ]),
+          builder: (context, _) {
+            final index = svc.rankIndex.value;
+            final rank = svc.ranks.value[index];
+            final items = rank == null
+                ? const <Map>[]
+                : contentFilter.visibleItems(rank);
+            return WindowsShelf(
+              title: '热门排行',
+              subtitle: _rankHints[index],
+              gutter: _gutter,
+              key: ValueKey(index),
+              height: _rankPosterWidth * 1.5 + textHeight,
+              action: WindowsSegmentedTabs(
+                labels: _rankLabels,
+                selected: index,
+                onChanged: svc.selectRank,
               ),
+              placeholder: Center(
+                child: Text(rank == null ? '正在加载排行…' : '暂无可显示的排行'),
+              ),
+              itemCount: items.length,
+              itemBuilder: (context, rankIndex) {
+                final item = items[rankIndex];
+                // 排行与下方信息流可能出现同一部番剧，Hero 标签需要单独的前缀。
+                return WindowsPosterTile(
+                  data: item,
+                  rank: rankIndex + 1,
+                  heroTag: 'rank_${coverHeroTag(item)}',
+                  posterWidth: _rankPosterWidth,
+                );
+              },
+            );
+          },
         ),
       ),
     );
@@ -246,29 +234,14 @@ class WindowsHomePage extends StatelessWidget {
     );
   }
 
-  Widget _buildFeedGrid(double width, double textHeight) {
-    // SliverConstraints 随滚动逐帧变化，列数只需要依赖窗口的可用宽度。
-    final available = width - _gutter * 2;
-    if (available < _feedMinTileWidth) {
-      return const SliverToBoxAdapter(child: SizedBox.shrink());
-    }
-    final columns =
-        ((available + _feedColumnGap) / (_feedMinTileWidth + _feedColumnGap))
-            .floor()
-            .clamp(2, 10);
-    final tileWidth = (available - _feedColumnGap * (columns - 1)) / columns;
+  Widget _buildFeedGrid(double textHeight) {
     return ValueListenableBuilder<HomeItems>(
       valueListenable: svc.feed,
       builder: (context, items, _) {
         return SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: _gutter),
           sliver: SliverGrid(
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-              crossAxisSpacing: _feedColumnGap,
-              mainAxisSpacing: _feedRowGap,
-              mainAxisExtent: tileWidth * 1.5 + textHeight,
-            ),
+            gridDelegate: _FeedGridDelegate(textHeight),
             delegate: SliverChildBuilderDelegate(
               (context, index) {
                 final item = items[index];
@@ -286,6 +259,33 @@ class WindowsHomePage extends StatelessWidget {
       },
     );
   }
+}
+
+class _FeedGridDelegate extends SliverGridDelegate {
+  const _FeedGridDelegate(this.textHeight);
+  final double textHeight;
+
+  @override
+  SliverGridLayout getLayout(SliverConstraints constraints) {
+    final width = constraints.crossAxisExtent;
+    final columns =
+        ((width + _feedColumnGap) ~/ (_feedMinTileWidth + _feedColumnGap))
+            .clamp(1, 10);
+    final tileWidth = (width - _feedColumnGap * (columns - 1)) / columns;
+    final tileHeight = tileWidth * 1.5 + textHeight;
+    return SliverGridRegularTileLayout(
+      crossAxisCount: columns,
+      mainAxisStride: tileHeight + _feedRowGap,
+      crossAxisStride: tileWidth + _feedColumnGap,
+      childMainAxisExtent: tileHeight,
+      childCrossAxisExtent: tileWidth,
+      reverseCrossAxis: axisDirectionIsReversed(constraints.crossAxisDirection),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_FeedGridDelegate oldDelegate) =>
+      oldDelegate.textHeight != textHeight;
 }
 
 class _EmptyShelf extends StatelessWidget {

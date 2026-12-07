@@ -25,41 +25,23 @@ class TvSettingsPage extends StatefulWidget {
 
 class _TvSettingsPageState extends State<TvSettingsPage> {
   int _selectedCategoryIndex = 0; // 0: 常规偏好, 1: 缓存与数据, 2: 关于系统
-  String _cacheSize = '计算中...';
+  late Future<int> _cacheSize = AppStorage.getCacheSize();
   bool _isCheckingUpdate = false;
   bool _isClearingCache = false;
 
-  final List<String> _categories = ['常规偏好', '缓存与数据', '关于与更新'];
-
-  @override
-  void initState() {
-    super.initState();
-    _loadCacheSize();
-  }
-
-  Future<void> _loadCacheSize() async {
-    final size = await AppStorage.getCacheSize();
-    if (mounted) {
-      setState(() {
-        _cacheSize = formatBytes(size);
-      });
-    }
-  }
+  static const _categories = ['常规偏好', '缓存与数据', '关于与更新'];
 
   Future<void> _clearCache() async {
     if (_isClearingCache) return;
     HapticFeedback.mediumImpact();
     setState(() => _isClearingCache = true);
     final success = await AppStorage.clearAllCache();
-    if (mounted) {
-      setState(() => _isClearingCache = false);
-      if (success) {
-        showSnackBar('缓存清理成功');
-        _loadCacheSize();
-      } else {
-        showSnackBar('清理失败，请重试', isError: true);
-      }
-    }
+    if (!mounted) return;
+    setState(() {
+      _isClearingCache = false;
+      if (success) _cacheSize = AppStorage.getCacheSize();
+    });
+    showSnackBar(success ? '缓存清理成功' : '清理失败，请重试', isError: !success);
   }
 
   Future<void> _checkUpdate() async {
@@ -68,7 +50,6 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
     try {
       final info = await VersionService.checkUpdateInfo();
       if (!mounted) return;
-      setState(() => _isCheckingUpdate = false);
       if (info.hasUpdate) {
         showAnnouncementDialog(
           content: '发现新版本 ${info.latestVersion}\n\n更新日志:\n${info.changelog}',
@@ -78,8 +59,9 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
         showSnackBar('当前已是最新版本 v${Instances.appVersion}');
       }
     } catch (e) {
+      if (mounted) showSnackBar('检查更新失败: $e', isError: true);
+    } finally {
       if (mounted) setState(() => _isCheckingUpdate = false);
-      showSnackBar('检查更新失败: $e', isError: true);
     }
   }
 
@@ -136,9 +118,9 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
                           padding: const EdgeInsets.only(bottom: 12),
                           child: TvFocusable(
                             onPressed: () {
-                              setState(() {
-                                _selectedCategoryIndex = index;
-                              });
+                              if (_selectedCategoryIndex != index) {
+                                setState(() => _selectedCategoryIndex = index);
+                              }
                             },
                             borderRadius: BorderRadius.circular(12),
                             child: AnimatedContainer(
@@ -247,12 +229,20 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
     return ListView(
       physics: const BouncingScrollPhysics(),
       children: [
-        _buildSettingCard(
-          icon: Icons.cleaning_services_rounded,
-          title: '清理缓存',
-          subtitle: '已占用: $_cacheSize (清理图片及播放器缓冲，不影响数据)',
-          isLoading: _isClearingCache,
-          onPressed: _clearCache,
+        FutureBuilder<int>(
+          future: _cacheSize,
+          builder: (_, snapshot) => _buildSettingCard(
+            icon: Icons.cleaning_services_rounded,
+            title: '清理缓存',
+            subtitle:
+                '已占用: ${snapshot.hasData
+                    ? formatBytes(snapshot.requireData)
+                    : snapshot.hasError
+                    ? '无法读取'
+                    : '计算中…'} (清理图片及播放器缓冲，不影响数据)',
+            isLoading: _isClearingCache,
+            onPressed: _clearCache,
+          ),
         ),
         const SizedBox(height: 16),
         _buildSettingCard(

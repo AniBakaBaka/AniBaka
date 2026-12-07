@@ -8,6 +8,7 @@ import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/source_registry.dart';
@@ -40,8 +41,10 @@ class AnimeSearchController {
   final history = ValueNotifier(_readHistory());
 
   late final Future<void> _ready;
-  ({String query, SourceOperation operation, Future<void> done})? _active;
+  ({String query, int? postId, SourceOperation operation, Future<void> done})?
+  _active;
   Timer? _debounce;
+  Uri? verificationPage;
   bool _disposed = false;
 
   Future<void> reloadSources({int? initialSource}) async {
@@ -53,13 +56,7 @@ class AnimeSearchController {
     }
     if (_disposed) return;
     final previous = sources.value;
-    final items = [
-      ..._defaultSources,
-      for (final source in sourceCatalog.enabledBuiltinSources)
-        (key: source.key, label: source.displayName),
-      for (final source in sourceCatalog.enabledCustomSources)
-        (key: AdapterRegistry.customSourceKey(source.id), label: source.name),
-    ];
+    final items = [..._defaultSources, ...sourceCatalog.searchSources];
     final selectedKey = previous.items[previous.selected].key;
     final index = initialSource != null && previous.selected == 0
         ? initialSource
@@ -73,7 +70,8 @@ class AnimeSearchController {
   void selectSource(int index) {
     final current = sources.value;
     if (current.selected == index) return;
-    cancel();
+    // A gv link resolves to the same post on every source.
+    if (_active?.postId == null) cancel();
     sources.value = (items: current.items, selected: index);
     submit();
   }
@@ -90,12 +88,14 @@ class AnimeSearchController {
   }
 
   void cancel() {
+    verificationPage = null;
     _debounce?.cancel();
     _active?.operation.cancel();
     _active = null;
   }
 
-  Future<void> submit() {
+  Future<void> submit([String? term]) {
+    if (term != null && input.text != term) input.text = term;
     final query = input.text.trim();
     final active = _active;
     if (active != null && query == active.query) return active.done;
@@ -107,18 +107,18 @@ class AnimeSearchController {
     }
 
     final operation = SourceOperation();
-    final done = _search(query, operation);
-    _active = (query: query, operation: operation, done: done);
+    final digits = _postId.firstMatch(query)?.group(1);
+    final postId = digits == null ? null : int.tryParse(digits);
+    final done = _search(query, postId, operation);
+    _active = (query: query, postId: postId, operation: operation, done: done);
     status.value = SearchStatus.loading;
     return done;
   }
 
-  Future<void> _search(String query, SourceOperation operation) async {
+  Future<void> _search(String query, int? id, SourceOperation operation) async {
     var statusAfterSearch = SearchStatus.done;
     var failedSources = 0;
     try {
-      final digits = _postId.firstMatch(query)?.group(1);
-      final id = digits == null ? null : int.tryParse(digits);
       if (id == null) await _ready;
       if (operation.isCancelled) return;
       final catalog = sources.value;
@@ -169,6 +169,9 @@ class AnimeSearchController {
           } catch (error) {
             failedSources++;
             if (!operation.isCancelled) {
+              if (!all && error is SourceSearchVerificationRequired) {
+                verificationPage = error.page;
+              }
               Log.w('Search', '搜索 $source 失败: $error');
             }
           }

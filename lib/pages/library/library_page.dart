@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
@@ -12,6 +11,7 @@ import 'package:baka/services/playback/history_repository.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/anime/post_card.dart';
+import 'package:baka/widgets/anime/collection_poster.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -33,6 +33,7 @@ class _LibraryPageState extends State<LibraryPage> {
   // Collection IDs may be zero, shared, or repeated in another mounted library.
   final int _heroScope = _nextHeroScope++;
   int? _historyAccount;
+  bool _deletingHistory = false;
   final _collections = FilteredPages<AnimeCollection>((item) => item.nsfw);
   CollectionStats? _stats;
   late int _selectedIndex = widget.initialIndex;
@@ -108,7 +109,7 @@ class _LibraryPageState extends State<LibraryPage> {
           final cached = collections.cachedCloudCollections.take(20);
           if (cached.isNotEmpty) {
             _collections.addPage(cached, reset: true);
-            HistoryRepository.prefetchWatchedCounts(
+            historyRepository.prefetchWatchedCounts(
               cached.map((item) => item.bgmId).whereType<int>(),
             );
           }
@@ -155,7 +156,7 @@ class _LibraryPageState extends State<LibraryPage> {
           status: status,
         );
         if (!mounted || generation != _collectionGeneration) return;
-        HistoryRepository.prefetchWatchedCounts(
+        historyRepository.prefetchWatchedCounts(
           response.list.map((item) => item.bgmId).whereType<int>(),
         );
         pages.add(response.list);
@@ -196,6 +197,111 @@ class _LibraryPageState extends State<LibraryPage> {
     _fetchCollectionData();
   }
 
+  List<AnimeHistoryGroup> _visibleHistory() => groupAnimeHistory(
+    contentFilter.visibleItems(historyRepository.getHistoryList()),
+  );
+
+  Future<void> _selectHistoryToDelete() async {
+    final account = historyRepository.session.generation;
+    final groups = _visibleHistory();
+    if (groups.isEmpty) {
+      showSnackBar('暂无可选择的观看历史');
+      return;
+    }
+    final selected = <AnimeHistoryGroup>{};
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('选择要删除的观看历史'),
+          content: SizedBox(
+            width: 360,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: groups.length,
+              itemBuilder: (_, index) {
+                final group = groups[index];
+                final record = group.latest;
+                final episode = _historyEpisodeNumber(record);
+                return CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(trimmed(record['title']) ?? '未知番剧'),
+                  subtitle: episode == null ? null : Text('看到第$episode集'),
+                  value: selected.contains(group),
+                  onChanged: (checked) => setDialogState(() {
+                    if (checked == true) {
+                      selected.add(group);
+                    } else {
+                      selected.remove(group);
+                    }
+                  }),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+              ),
+              onPressed: selected.isEmpty
+                  ? null
+                  : () => Navigator.pop(context, true),
+              child: Text(
+                selected.isEmpty ? '删除所选' : '删除所选（${selected.length} 部）',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted ||
+        confirmed != true ||
+        account != historyRepository.session.generation) {
+      return;
+    }
+    await _deleteHistoryGroups(selected);
+  }
+
+  Future<void> _confirmHistoryDeletion(AnimeHistoryGroup group) async {
+    final account = historyRepository.session.generation;
+    HapticFeedback.mediumImpact();
+    final title = trimmed(group.latest['title']) ?? '这部番剧';
+    final confirmed = await showAppConfirmDialog(
+      context,
+      title: '删除观看历史',
+      content: '删除《$title》的所有分集记录？',
+      confirmText: '删除',
+      cancelText: '取消',
+      isDestructive: true,
+    );
+    if (mounted &&
+        confirmed &&
+        account == historyRepository.session.generation) {
+      await _deleteHistoryGroups([group]);
+    }
+  }
+
+  Future<void> _deleteHistoryGroups(
+    Iterable<AnimeHistoryGroup> selected,
+  ) async {
+    if (_deletingHistory) return;
+    setState(() => _deletingHistory = true);
+    try {
+      await historyRepository.deleteHistory([
+        for (final group in selected) ...group.records,
+      ]);
+    } catch (error) {
+      if (mounted) showSnackBar('删除历史失败：$error', isError: true);
+    } finally {
+      if (mounted) setState(() => _deletingHistory = false);
+    }
+  }
+
   Future<void> _clearHistory() async {
     final confirmed = await showAppConfirmDialog(
       context,
@@ -234,12 +340,23 @@ class _LibraryPageState extends State<LibraryPage> {
             scrolledUnderElevation: 0,
             actions: [
               if (_selectedIndex == 0 &&
-                  historyRepository.getHistoryList().isNotEmpty)
+                  historyRepository.getHistoryList().isNotEmpty) ...[
+                IconButton(
+                  icon: _deletingHistory
+                      ? const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.checklist_rounded),
+                  onPressed: _deletingHistory ? null : _selectHistoryToDelete,
+                  tooltip: '选择删除历史',
+                ),
                 IconButton(
                   icon: const Icon(Icons.delete_outline_rounded),
-                  onPressed: _clearHistory,
+                  onPressed: _deletingHistory ? null : _clearHistory,
                   tooltip: '清空历史',
                 ),
+              ],
               if (_selectedIndex == 1)
                 IconButton(
                   icon: const Icon(Icons.refresh_rounded),
@@ -432,21 +549,23 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Widget _buildHistoryContent() {
-    final groups = groupAnimeHistory(
-      contentFilter.visibleItems(historyRepository.getHistoryList()),
-    );
+    final groups = _visibleHistory();
     if (groups.isEmpty) {
       return _buildEmptyState(Icons.history_toggle_off, '暂无历史记录');
     }
     return _buildGrid(groups.length, (context, index) {
       final group = groups[index];
+      final episodes = group.episodes;
       return _HistoryCard(
         data: group.latest,
         onTap: () => _navigateToPlayer(
           PlaybackRequest.fromHistory(group.latest, bgmId: group.bgmId),
         ),
-        episodeCount: group.records.length,
-        onEpisodes: () => _openHistoryEpisodes(group),
+        episodeCount: episodes.length,
+        onDelete: _deletingHistory
+            ? null
+            : () => _confirmHistoryDeletion(group),
+        onEpisodes: () => _openHistoryEpisodes(episodes, group.bgmId),
       );
     });
   }
@@ -513,34 +632,63 @@ class _LibraryPageState extends State<LibraryPage> {
     return 3;
   }
 
-  Future<void> _openHistoryEpisodes(AnimeHistoryGroup group) async {
+  Future<void> _openHistoryEpisodes(
+    List<HistoryRecord> episodes,
+    int? bgmId,
+  ) async {
     final record = await showModalBottomSheet<HistoryRecord>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
-        child: ListView.builder(
-          shrinkWrap: true,
-          itemCount: group.records.length,
-          itemBuilder: (context, index) {
-            final record = group.records[index];
-            final episode = _historyEpisodeNumber(record);
-            final info = resolveProgressInfo(record);
-            final detail = [
-              if (info.positionText.isNotEmpty) info.positionText,
-              if (info.watchTimeText.isNotEmpty) info.watchTimeText,
-            ].join(' · ');
-            return ListTile(
-              title: Text(episode == null ? '播放记录' : '第$episode集'),
-              subtitle: detail.isEmpty ? null : Text(detail),
-              onTap: () => Navigator.pop(context, record),
-            );
-          },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              child: Text(
+                trimmed(episodes.first['title']) ?? '分集记录',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: episodes.length,
+                itemBuilder: (context, index) {
+                  final record = episodes[index];
+                  final episode = _historyEpisodeNumber(record);
+                  final info = resolveProgressInfo(record);
+                  final detail = [
+                    ?trimmed(record['sourceDisplayName']),
+                    if (info.positionText.isNotEmpty) info.positionText,
+                    if (info.watchTimeText.isNotEmpty) info.watchTimeText,
+                  ].join(' · ');
+                  return ListTile(
+                    leading: Icon(
+                      index == 0
+                          ? Icons.play_circle_filled_rounded
+                          : Icons.play_circle_outline_rounded,
+                      color: index == 0
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
+                    ),
+                    title: Text(episode == null ? '播放记录' : '第$episode集'),
+                    subtitle: detail.isEmpty ? null : Text(detail),
+                    onTap: () => Navigator.pop(context, record),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );
     if (mounted && record != null) {
       await _navigateToPlayer(
-        PlaybackRequest.fromHistory(record, bgmId: group.bgmId),
+        PlaybackRequest.fromHistory(record, bgmId: bgmId),
       );
     }
   }
@@ -562,6 +710,7 @@ int? _historyEpisodeNumber(HistoryRecord record) {
 class _HistoryCard extends StatelessWidget {
   final HistoryRecord data;
   final VoidCallback onTap;
+  final VoidCallback? onDelete;
 
   final int episodeCount;
   final VoidCallback onEpisodes;
@@ -569,6 +718,7 @@ class _HistoryCard extends StatelessWidget {
   const _HistoryCard({
     required this.data,
     required this.onTap,
+    required this.onDelete,
     required this.episodeCount,
     required this.onEpisodes,
   });
@@ -577,81 +727,77 @@ class _HistoryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final progressInfo = resolveProgressInfo(data);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final colors = theme.colorScheme;
     final episode = _historyEpisodeNumber(data);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Stack(
-          children: [
-            PostCard(data, onTap: onTap),
-            if (episode != null)
-              Positioned(
-                top: 8,
-                right: 8,
-                child: Container(
+    final detail = [
+      if (progressInfo.watchTimeText.isNotEmpty) progressInfo.watchTimeText,
+      if (progressInfo.positionText.isNotEmpty) progressInfo.positionText,
+    ].join(' · ');
+    return GestureDetector(
+      onLongPress: onDelete,
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          PostCard(data, onTap: onTap),
+          Semantics(
+            label: '分集记录 · $episodeCount',
+            button: true,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: onEpisodes,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
+                    horizontal: 2,
+                    vertical: 5,
                   ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.65),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    '看到第$episode集',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                    ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              episode == null ? '分集记录' : '看到第$episode集',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelMedium,
+                            ),
+                          ),
+                          Icon(
+                            Icons.expand_more_rounded,
+                            size: 17,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                      if (detail.isNotEmpty)
+                        Text(
+                          detail,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      const SizedBox(height: 4),
+                      LinearProgressIndicator(
+                        value: progressInfo.progress,
+                        minHeight: 2,
+                        borderRadius: BorderRadius.circular(2),
+                        backgroundColor: colors.surfaceContainerHighest,
+                      ),
+                    ],
                   ),
                 ),
               ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              progressInfo.watchTimeText,
-              style: TextStyle(
-                color: theme.colorScheme.onSurfaceVariant,
-                fontSize: 10,
-              ),
             ),
-            Text(
-              progressInfo.positionText,
-              style: TextStyle(
-                color: theme.colorScheme.primary,
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(2),
-          child: LinearProgressIndicator(
-            value: progressInfo.progress,
-            backgroundColor: isDark
-                ? Colors.white12
-                : Colors.black.withValues(alpha: 0.08),
-            valueColor: AlwaysStoppedAnimation<Color>(
-              theme.colorScheme.primary,
-            ),
-            minHeight: 3,
           ),
-        ),
-        if (episodeCount > 0)
-          TextButton(
-            onPressed: onEpisodes,
-            child: Text('分集记录 · $episodeCount'),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -667,87 +813,27 @@ class _CollectionCard extends StatelessWidget {
     required this.onTap,
   });
 
-  static const _statusColors = {
-    1: Color(0xFF34D399),
-    2: Color(0xFFA78BFA),
-    3: Color(0xFF60A5FA),
-    4: Color(0xFFFBBF24),
-    5: Color(0xFFF87171),
-  };
-
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<int>(
-    valueListenable: historyRepository.revision,
-    builder: (context, _, _) => _buildCard(context),
-  );
-
-  Widget _buildCard(BuildContext context) {
-    final statusColor = _statusColors[collection.status] ?? Colors.grey;
-    final statusText =
-        CollectionStatus.fromValue(collection.status)?.label ?? '';
-    final title = collection.displayTitle;
-    final bgmId = collection.bgmId;
-    final localWatched = bgmId == null
-        ? 0
-        : HistoryRepository.watchedCountForBgm(bgmId);
-    final epWatched = math.max(collection.epWatched ?? 0, localWatched);
-    final hasEp = epWatched > 0;
-    final hasTotal = collection.epTotal != null && collection.epTotal! > 0;
-
-    final mapData = {
-      'title': title.isNotEmpty ? title : '未知番剧',
-      'image': collection.displayCover,
-      '_heroTag': heroTag,
-    };
-
-    String? remainingText;
-    if (hasTotal && hasEp && collection.epTotal! >= epWatched) {
-      final remain = collection.epTotal! - epWatched;
-      remainingText = remain > 0 ? '剩 $remain 集' : '已看完';
-    } else if (hasTotal) {
-      remainingText = '全 ${collection.epTotal} 集';
-    } else if (hasEp) {
-      remainingText = '已看 $epWatched 集';
-    }
-
-    return Stack(
+  Widget build(BuildContext context) => InkWell(
+    borderRadius: BorderRadius.circular(12),
+    onTap: onTap,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        PostCard(mapData, onTap: onTap),
-        Positioned(
-          top: 8,
-          left: 8,
-          right: 8,
-          child: Wrap(
-            spacing: 4,
-            runSpacing: 2,
-            children: [
-              if (statusText.isNotEmpty) _badge(statusText, statusColor),
-              if ((collection.bgmRating ?? 0) > 0)
-                _badge(
-                  '★ ${collection.bgmRating!.toStringAsFixed(1)}',
-                  Colors.amber,
-                ),
-              if (remainingText != null) _badge(remainingText, statusColor),
-            ],
+        AspectRatio(
+          aspectRatio: 2 / 3,
+          child: CollectionPoster(collection: collection, heroTag: heroTag),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(2, 7, 2, 0),
+          child: Text(
+            trimmed(collection.displayTitle) ?? '未知番剧',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleSmall,
           ),
         ),
       ],
-    );
-  }
-
-  Widget _badge(String text, Color color) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.9),
-      borderRadius: BorderRadius.circular(6),
-    ),
-    child: Text(
-      text,
-      style: const TextStyle(
-        color: Colors.white,
-        fontSize: 10,
-        fontWeight: FontWeight.w600,
-      ),
     ),
   );
 }

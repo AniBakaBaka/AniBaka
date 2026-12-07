@@ -1,5 +1,4 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -12,8 +11,8 @@ import 'package:baka/widgets/common/scale_button.dart';
 
 class AnimeDetailHeader extends StatelessWidget {
   final AnimeDetailViewData detail;
-  final ValueListenable<AnimeCollection?> collection;
-  final VoidCallback onCollectionTap;
+  final Future<AnimeCollection?> collection;
+  final ValueChanged<AsyncSnapshot<AnimeCollection?>> onCollectionTap;
   final VoidCallback onSearchTap;
 
   /// 播放按钮上的字；播放页的详情面板里它做的事是换线路，由那一层改名。
@@ -31,41 +30,33 @@ class AnimeDetailHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final title = detail.title;
-    final alias = detail.alias;
-    final score = detail.score;
-    final scoreCount = detail.scoreCount;
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth > 800;
         final coverWidth = isWide ? 270.0 : 130.0;
         final coverHeight = isWide ? 378.0 : 182.0;
-        final hasScore = score != null && score > 0;
         final cover = _buildCover(isDark, coverWidth, coverHeight);
         final tagList = _buildTags(isDark, limit: isWide ? null : 5);
-        final collectionButton = ValueListenableBuilder<AnimeCollection?>(
-          valueListenable: collection,
-          builder: (context, value, _) {
-            final status = value != null
-                ? CollectionStatus.fromValue(value.status)
-                : null;
-            if (status != null) {
-              final visual = collectionStatusVisuals[status]!;
-              return _buildActionButton(
-                icon: visual.$2,
-                label: status.label,
-                bgColor: visual.$1.withValues(alpha: isDark ? 0.15 : 0.1),
-                textColor: visual.$1,
-                onTap: onCollectionTap,
-                animated: true,
-              );
-            }
+        final collectionButton = FutureBuilder<AnimeCollection?>(
+          future: collection,
+          builder: (context, snapshot) {
+            final status = CollectionStatus.fromValue(snapshot.data?.status);
+            final visual = collectionStatusVisuals[status];
             return _buildActionButton(
-              icon: Icons.add_rounded,
-              label: '追番',
-              bgColor: isDark ? Colors.white : Colors.black,
-              textColor: isDark ? Colors.black : Colors.white,
-              onTap: onCollectionTap,
+              icon: visual?.$2 ?? Icons.add_rounded,
+              label: snapshot.hasError
+                  ? '重试收藏状态'
+                  : status?.label ??
+                        (snapshot.connectionState == ConnectionState.done
+                            ? '追番'
+                            : '读取收藏…'),
+              bgColor:
+                  visual?.$1.withValues(alpha: isDark ? 0.15 : 0.1) ??
+                  (isDark ? Colors.white : Colors.black),
+              textColor: visual?.$1 ?? (isDark ? Colors.black : Colors.white),
+              onTap: snapshot.connectionState == ConnectionState.done
+                  ? () => onCollectionTap(snapshot)
+                  : null,
               animated: true,
             );
           },
@@ -78,6 +69,7 @@ class AnimeDetailHeader extends StatelessWidget {
           onTap: onSearchTap,
         );
         final actionsRow = Row(
+          mainAxisSize: isWide ? MainAxisSize.min : MainAxisSize.max,
           children: [
             isWide
                 ? SizedBox(width: 160, child: collectionButton)
@@ -89,137 +81,70 @@ class AnimeDetailHeader extends StatelessWidget {
           ],
         );
 
-        if (isWide) {
-          return SizedBox(
-            height: coverHeight,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                cover,
-                const SizedBox(width: 48),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildTitleOrLogo(title, detail.logoUrl, true, isDark),
-                      if (alias.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Text(
-                          alias,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w500,
-                            height: 1.3,
-                            color: isDark
-                                ? Colors.white54
-                                : const Color(0xFF8E8E93),
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                      const SizedBox(height: 16),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          minHeight: 36,
-                          maxHeight: 96,
-                        ),
-                        child: SingleChildScrollView(
-                          physics: const BouncingScrollPhysics(),
-                          child: tagList,
-                        ),
-                      ),
-                      const Spacer(),
-                      const SizedBox(height: 12),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          actionsRow,
-                          const Spacer(),
-                          _buildDesktopScoreCorner(isDark),
-                        ],
-                      ),
-                    ],
-                  ),
+        final heading = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildTitleOrLogo(detail.title, detail.logoUrl, isWide, isDark),
+            if (detail.alias.isNotEmpty) ...[
+              SizedBox(height: isWide ? 12 : 6),
+              Text(
+                detail.alias,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: isWide ? 16 : 13,
+                  height: 1.3,
+                  fontWeight: FontWeight.w500,
+                  color: isDark ? Colors.white54 : const Color(0xFF8E8E93),
                 ),
-              ],
+              ),
+            ],
+            if (isWide) ...[
+              const SizedBox(height: 16),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 96),
+                child: SingleChildScrollView(primary: false, child: tagList),
+              ),
+            ],
+          ],
+        );
+        final score = _buildScore(isDark, isWide);
+        final body = Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            cover,
+            SizedBox(width: isWide ? 48 : 20),
+            Expanded(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: coverHeight),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    heading,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: isWide
+                          ? Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.end,
+                              spacing: 16,
+                              runSpacing: 12,
+                              children: [actionsRow, score],
+                            )
+                          : score,
+                    ),
+                  ],
+                ),
+              ),
             ),
-          );
-        }
-
+          ],
+        );
+        if (isWide) return body;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                cover,
-                const SizedBox(width: 20),
-                Expanded(
-                  child: SizedBox(
-                    height: coverHeight,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildTitleOrLogo(title, detail.logoUrl, false, isDark),
-                        if (alias.isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            alias,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              height: 1.3,
-                              color: isDark
-                                  ? Colors.white54
-                                  : const Color(0xFF8E8E93),
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                        const Spacer(),
-                        if (hasScore)
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.baseline,
-                            textBaseline: TextBaseline.alphabetic,
-                            children: [
-                              Text(
-                                score.toStringAsFixed(1),
-                                style: TextStyle(
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: -0.5,
-                                  color: isDark ? Colors.white : Colors.black,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              const Icon(
-                                Icons.star_rounded,
-                                size: 16,
-                                color: Color(0xFFFF9500),
-                              ),
-                              if (scoreCount > 0) ...[
-                                const SizedBox(width: 8),
-                                Text(
-                                  '$scoreCount 人评价',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w500,
-                                    color: isDark
-                                        ? Colors.white38
-                                        : const Color(0xFF8E8E93),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            body,
             const SizedBox(height: 24),
             tagList,
             const SizedBox(height: 24),
@@ -311,7 +236,6 @@ class AnimeDetailHeader extends StatelessWidget {
                   ),
                   fit: BoxFit.cover,
                   filterQuality: FilterQuality.low,
-                  gaplessPlayback: true,
                   frameBuilder: (_, child, frame, sync) =>
                       sync || frame != null ? child : fallback,
                   errorBuilder: (_, _, _) => fallback,
@@ -321,29 +245,30 @@ class AnimeDetailHeader extends StatelessWidget {
     );
   }
 
-  Widget _buildDesktopScoreCorner(bool isDark) {
+  Widget _buildScore(bool isDark, bool isWide) {
     final score = detail.score;
     final scoreCount = detail.scoreCount;
     final rank = detail.rank;
-    final hasChart = detail.hasScoreDistribution;
+    final hasChart = isWide && detail.hasScoreDistribution;
     final hasScore = score != null && score > 0;
     if (!hasChart && !hasScore) return const SizedBox.shrink();
 
     final subColor = isDark ? Colors.white38 : const Color(0xFF8E8E93);
-    final hasRank = rank != null && rank > 0;
+    final hasRank = isWide && rank != null && rank > 0;
     final scoreCol = hasScore
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               Row(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic,
                 children: [
                   Text(
                     score.toStringAsFixed(1),
                     style: TextStyle(
-                      fontSize: 36,
+                      fontSize: isWide ? 36 : 24,
                       fontWeight: FontWeight.w900,
                       letterSpacing: -1,
                       height: 1,
@@ -351,10 +276,10 @@ class AnimeDetailHeader extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  const Icon(
+                  Icon(
                     Icons.star_rounded,
-                    size: 22,
-                    color: Color(0xFFFF9500),
+                    size: isWide ? 22 : 16,
+                    color: const Color(0xFFFF9500),
                   ),
                 ],
               ),
@@ -362,9 +287,7 @@ class AnimeDetailHeader extends StatelessWidget {
                 const SizedBox(height: 6),
                 Text(
                   hasRank
-                      ? (scoreCount > 0
-                            ? '#$rank · $scoreCount 人评价'
-                            : '#$rank')
+                      ? (scoreCount > 0 ? '#$rank · $scoreCount 人评价' : '#$rank')
                       : '$scoreCount 人评价',
                   style: TextStyle(
                     fontSize: 12,
@@ -379,12 +302,12 @@ class AnimeDetailHeader extends StatelessWidget {
 
     if (!hasChart) return scoreCol ?? const SizedBox.shrink();
 
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.end,
+    return Wrap(
+      spacing: 20,
+      crossAxisAlignment: WrapCrossAlignment.end,
       children: [
         ScoreDistributionChart(counts: detail.scoreDistribution),
-        if (scoreCol != null) ...[const SizedBox(width: 20), scoreCol],
+        ?scoreCol,
       ],
     );
   }
@@ -431,7 +354,7 @@ class AnimeDetailHeader extends StatelessWidget {
     required String label,
     required Color bgColor,
     required Color textColor,
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
     bool animated = false,
   }) {
     final decoration = BoxDecoration(
@@ -455,10 +378,12 @@ class AnimeDetailHeader extends StatelessWidget {
       ],
     );
     return ScaleButton(
-      onTap: () {
-        HapticFeedback.lightImpact();
-        onTap();
-      },
+      onTap: onTap == null
+          ? null
+          : () {
+              HapticFeedback.lightImpact();
+              onTap();
+            },
       child: animated
           ? AnimatedContainer(
               duration: const Duration(milliseconds: 200),

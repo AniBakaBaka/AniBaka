@@ -1,17 +1,16 @@
 import 'package:baka/app/navigation.dart';
-import 'package:baka/core/content_filter.dart';
-import 'package:baka/models/anime_filter.dart';
+import 'package:baka/widgets/common/refresh.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import 'package:baka/api/bgm.dart';
+import 'package:baka/widgets/platform/tv/tv_anime_header.dart';
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/models/anime_detail_view_data.dart';
 import 'package:baka/pages/home/home_controller.dart';
 import 'package:baka/widgets/anime/post_card.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_my_page.dart';
 import 'package:baka/widgets/platform/tv/tv_search_page.dart';
@@ -30,60 +29,16 @@ class TvHomePage extends StatefulWidget {
 
 class _TvHomePageState extends State<TvHomePage> {
   _TvSection _selectedSection = _TvSection.home;
-  final _focusedItem = ValueNotifier<Map?>(null);
-  final ScrollController _scrollController = ScrollController();
-  final _loadingMore = ValueNotifier(false);
-  AnimeFilter? _exhaustedFilter;
-
-  @override
-  void initState() {
-    super.initState();
-    _scrollController.addListener(_onScroll);
-  }
+  final _focusedIndex = ValueNotifier(0);
 
   @override
   void dispose() {
-    _scrollController.dispose();
-    _focusedItem.dispose();
-    _loadingMore.dispose();
+    _focusedIndex.dispose();
     super.dispose();
   }
 
-  void _onScroll() {
-    if (_loadingMore.value) return;
-    if (_exhaustedFilter == widget.svc.filter.value) return;
-    if (!_scrollController.hasClients) return;
-    final pos = _scrollController.position;
-    if (pos.pixels >= pos.maxScrollExtent - 500) {
-      _loadMore();
-    }
-  }
-
-  Future<void> _loadMore() async {
-    if (_loadingMore.value || _exhaustedFilter == widget.svc.filter.value) {
-      return;
-    }
-    _loadingMore.value = true;
-    final filter = widget.svc.filter.value;
-    try {
-      final hasMore = await widget.svc.loadMore();
-      if (!hasMore && widget.svc.filter.value == filter) {
-        _exhaustedFilter = filter;
-      }
-    } finally {
-      if (mounted) {
-        _loadingMore.value = false;
-      }
-    }
-  }
-
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: contentFilter,
-    builder: (context, _) => _buildContent(context),
-  );
-
-  Widget _buildContent(BuildContext context) {
+  Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: context.tvBgColor,
       body: SafeArea(
@@ -181,17 +136,14 @@ class _TvHomePageState extends State<TvHomePage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ValueListenableBuilder<Map?>(
-              valueListenable: _focusedItem,
-              builder: (context, focused, _) {
-                final item = focused != null && contentFilter.allows(focused)
-                    ? focused
-                    : (items.isEmpty ? null : items.first);
-                return item == null
-                    ? const SizedBox.shrink()
-                    : _TvHomeHero(key: ObjectKey(item), item: item);
-              },
-            ),
+            if (items.isNotEmpty)
+              ValueListenableBuilder<int>(
+                valueListenable: _focusedIndex,
+                builder: (_, index, _) {
+                  final item = items[index < items.length ? index : 0];
+                  return _TvHomeHero(key: ObjectKey(item), item: item);
+                },
+              ),
 
             const SizedBox(height: 8),
 
@@ -206,90 +158,93 @@ class _TvHomePageState extends State<TvHomePage> {
             const SizedBox(height: 10),
 
             Expanded(
-              child: CustomScrollView(
-                controller: _scrollController,
-                physics: const BouncingScrollPhysics(),
-                slivers: [
-                  items.isEmpty
-                      ? SliverToBoxAdapter(
-                          child: AppSkeletonizer(
-                            enabled: true,
-                            child: GridView.builder(
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              gridDelegate:
-                                  const SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: 7,
-                                    crossAxisSpacing: 14,
-                                    mainAxisSpacing: 16,
-                                    childAspectRatio: 1 / 1.45,
+              child: items.isEmpty
+                  ? ValueListenableBuilder<bool>(
+                      valueListenable: widget.svc.loadingFeed,
+                      builder: (_, loading, _) {
+                        final moreHidden =
+                            widget.svc.hasMore && widget.svc.feed.length > 0;
+                        return Center(
+                          child: loading
+                              ? const CircularProgressIndicator()
+                              : TvFocusableChip(
+                                  label: moreHidden
+                                      ? '暂无可显示的推荐，加载更多'
+                                      : '暂无推荐，重新加载',
+                                  onPressed: moreHidden
+                                      ? widget.svc.loadMore
+                                      : () => widget.svc.loadFeed(force: true),
+                                ),
+                        );
+                      },
+                    )
+                  : NotificationListener<ScrollNotification>(
+                      onNotification: (event) {
+                        if (approachesListEnd(event)) widget.svc.loadMore();
+                        return false;
+                      },
+                      child: CustomScrollView(
+                        physics: const BouncingScrollPhysics(),
+                        slivers: [
+                          SliverGrid(
+                            gridDelegate:
+                                const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 7,
+                                  crossAxisSpacing: 14,
+                                  mainAxisSpacing: 16,
+                                  childAspectRatio: 1 / 1.45,
+                                ),
+                            delegate: SliverChildBuilderDelegate((
+                              context,
+                              index,
+                            ) {
+                              final item = items[index];
+
+                              return _TvPosterCard(
+                                key: ValueKey(
+                                  'waterfall_${item['bgmId'] ?? item['id'] ?? index}',
+                                ),
+                                data: item,
+                                autofocus: index == 0,
+                                onFocused: () {
+                                  _focusedIndex.value = index;
+                                  if (index >= items.length - 7) {
+                                    widget.svc.loadMore();
+                                  }
+                                },
+                              );
+                            }, childCount: items.length),
+                          ),
+
+                          SliverToBoxAdapter(
+                            child: ValueListenableBuilder<bool>(
+                              valueListenable: widget.svc.loadingFeed,
+                              builder: (_, loading, child) =>
+                                  loading ? child! : const SizedBox.shrink(),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 20,
+                                ),
+                                child: Center(
+                                  child: SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        Theme.of(context).colorScheme.primary,
+                                      ),
+                                    ),
                                   ),
-                              itemCount: 14,
-                              itemBuilder: (context, index) => Container(
-                                decoration: BoxDecoration(
-                                  color: Colors.white10,
-                                  borderRadius: BorderRadius.circular(12),
                                 ),
                               ),
                             ),
                           ),
-                        )
-                      : SliverGrid(
-                          gridDelegate:
-                              const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 7,
-                                crossAxisSpacing: 14,
-                                mainAxisSpacing: 16,
-                                childAspectRatio: 1 / 1.45,
-                              ),
-                          delegate: SliverChildBuilderDelegate((
-                            context,
-                            index,
-                          ) {
-                            final item = items[index];
 
-                            return _TvPosterCard(
-                              key: ValueKey(
-                                'waterfall_${item['bgmId'] ?? item['id'] ?? index}',
-                              ),
-                              data: item,
-                              autofocus: index == 0,
-                              onFocused: () {
-                                _focusedItem.value = item;
-                                if (index >= items.length - 7) {
-                                  _loadMore();
-                                }
-                              },
-                            );
-                          }, childCount: items.length),
-                        ),
-
-                  SliverToBoxAdapter(
-                    child: ValueListenableBuilder<bool>(
-                      valueListenable: _loadingMore,
-                      builder: (_, loading, child) =>
-                          loading ? child! : const SizedBox.shrink(),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 20),
-                        child: Center(
-                          child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.5,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                Theme.of(context).colorScheme.primary,
-                              ),
-                            ),
-                          ),
-                        ),
+                          const SliverToBoxAdapter(child: SizedBox(height: 40)),
+                        ],
                       ),
                     ),
-                  ),
-
-                  const SliverToBoxAdapter(child: SizedBox(height: 40)),
-                ],
-              ),
             ),
           ],
         );
@@ -313,15 +268,13 @@ class _TvHomeHeroState extends State<_TvHomeHero> {
     final item = widget.item;
     final subjectId = toInt(item['bgmId']);
     if (subjectId == null || subjectId <= 0) return null;
-    final data = await Future.wait([
-      getBgmSubject(subjectId),
-      AniBakaApi.getAnimeDetail(subjectId),
-    ]);
+    final data = await AniBakaApi.getAnimeDetail(subjectId);
+    if (!mounted) return null;
     return AnimeDetailViewData.from(
       source: item,
-      bgmInfo: BgmInfo(score: toDouble(item['score']), subjectId: subjectId),
-      bgm: data[0],
-      anibaka: data[1],
+      bgmInfo: BgmInfo.fromData(item),
+      bgm: peekBgmSubject(subjectId),
+      anibaka: data,
     );
   }
 
@@ -341,11 +294,10 @@ class _TvHomeHeroState extends State<_TvHomeHero> {
     final backdropUrl =
         detail?.backgroundUrl ??
         item['backdropUrl']?.toString() ??
-        item['bgmImageUrl']?.toString() ??
-        item['content']?.toString() ??
+        resolveCoverImage(item) ??
         '';
     final logoUrl = detail?.logoUrl ?? item['logoUrl']?.toString() ?? '';
-    final rankNum = toInt(item['rank']) ?? 0;
+    final rankNum = detail?.rank ?? toInt(item['rank']) ?? 0;
 
     return SizedBox(
       height: 370,
@@ -406,7 +358,7 @@ class _TvHomeHeroState extends State<_TvHomeHero> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _buildTitleOrLogo(title, logoUrl),
+                      TvAnimeTitle(title, logoUrl, fontSize: 44),
 
                       const SizedBox(height: 14),
 
@@ -452,7 +404,7 @@ class _TvHomeHeroState extends State<_TvHomeHero> {
                           ),
                           const SizedBox(width: 12),
 
-                          _buildStarRating(scoreNum),
+                          TvRatingStars(scoreNum, size: 20),
 
                           if (rankNum > 0) ...[
                             const SizedBox(width: 28),
@@ -478,64 +430,6 @@ class _TvHomeHeroState extends State<_TvHomeHero> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildTitleOrLogo(String title, String logoUrl) {
-    final text = Text(
-      title,
-      style: TextStyle(
-        color: context.tvTextColor,
-        fontSize: 44,
-        fontWeight: FontWeight.w900,
-        letterSpacing: -0.5,
-        height: 1.1,
-      ),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    );
-    if (logoUrl.isEmpty) return text;
-    return SizedBox(
-      height: 85,
-      child: CachedNetworkImage(
-        key: ValueKey(logoUrl),
-        imageUrl: logoUrl,
-        memCacheHeight: (85 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-        fit: BoxFit.contain,
-        alignment: Alignment.centerLeft,
-        errorWidget: (context, url, error) => text,
-      ),
-    );
-  }
-
-  Widget _buildStarRating(double score) {
-    final stars = (score / 2.0).clamp(0.0, 5.0);
-    final fullStars = stars.floor();
-    final hasHalf = (stars - fullStars) >= 0.5;
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: List.generate(5, (index) {
-        if (index < fullStars) {
-          return const Icon(
-            Icons.star_rounded,
-            color: Color(0xFFFFB300),
-            size: 20,
-          );
-        } else if (index == fullStars && hasHalf) {
-          return const Icon(
-            Icons.star_half_rounded,
-            color: Color(0xFFFFB300),
-            size: 20,
-          );
-        } else {
-          return const Icon(
-            Icons.star_outline_rounded,
-            color: Color(0xFFFFB300),
-            size: 20,
-          );
-        }
-      }),
     );
   }
 }

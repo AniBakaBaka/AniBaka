@@ -107,11 +107,24 @@ final class AniBakaApi {
     );
   }
 
-  static Future<List<PlayHistory>> getPlayHistory({int pageSize = 20}) async {
+  static Future<List<PlayHistory>> getPlayHistory({
+    int pageSize = 20,
+    int page = 1,
+  }) async {
     final json = await apiTransport.getData<Map<String, dynamic>>(
-      '$_baseUrl/play-history?page_size=$pageSize',
+      '$_baseUrl/play-history?page_size=$pageSize&page=$page',
     );
     return parseList(json['list'], PlayHistory.fromJson);
+  }
+
+  static Future<void> deletePlayHistory(Set<int> ids) async {
+    final data = await apiTransport.postData<Map<String, dynamic>>(
+      '$_baseUrl/play-history/batch-delete',
+      {'ids': ids.toList()},
+    );
+    if (data['count'] != ids.length) {
+      throw StateError('部分云端记录未删除，请重试');
+    }
   }
 
   static Future<bool> clearPlayHistory() =>

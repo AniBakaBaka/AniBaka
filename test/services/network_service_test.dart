@@ -76,6 +76,39 @@ void main() {
     addTearDown(client.close);
   }
 
+  test(
+    'related anime without a cover shares the converted card list',
+    () async {
+      var requests = 0;
+      useClient(
+        MockClient((request) async {
+          requests++;
+          expect(request.url.path, '/v0/subjects/71234/subjects');
+          return http.Response(
+            jsonEncode([
+              {'type': 1},
+              {
+                'id': 42,
+                'type': 2,
+                'name': 'Sequel',
+                'name_cn': '',
+                'relation': 'sequel',
+              },
+            ]),
+            200,
+          );
+        }),
+      );
+      final cards = await getRelatedAnimeCards(71234);
+      expect(cards.single['bgmId'], 42);
+      expect(cards.single['title'], 'Sequel');
+      expect(cards.single['info'], 'sequel');
+      expect(cards.single['bgmImageUrl'], isEmpty);
+      expect(await getRelatedAnimeCards(71234), same(cards));
+      expect(requests, 1);
+    },
+  );
+
   test('network notices throttle bursts while requests still fail', () async {
     var now = DateTime.utc(2026);
     var notices = 0;

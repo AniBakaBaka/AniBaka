@@ -56,13 +56,8 @@ class WindowsContinueWatching extends StatelessWidget {
   }
 
   List<AnimeHistoryGroup> _entries() {
-    final recent = groupAnimeHistory(
-      contentFilter.visibleItems(historyRepository.getHistoryList()),
-      include: (record) =>
-          (toInt(record['index']) ?? -1) >= 0 &&
-          (toInt(record['position']) ?? 0) >= 10000 &&
-          (toInt(record['duration']) ?? 0) > 0,
-    ).take(12);
+    final recent = historyRepository.continueWatching(limit: 12);
+    if (todaySubjects.isEmpty) return recent;
     return [
       for (final group in recent)
         if (todaySubjects.contains(group.bgmId)) group,
@@ -74,6 +69,7 @@ class WindowsContinueWatching extends StatelessWidget {
   Widget _card(BuildContext context, AnimeHistoryGroup group) {
     final record = group.latest;
     final finished = record['isFinished'] == true;
+    final position = toInt(record['position']);
     final number = toInt(record['episodeNumber'])?.toString().padLeft(2, '0');
     final subtitle = finished
         ? (number == null ? '上集已看完' : '第$number集已看完')
@@ -92,14 +88,17 @@ class WindowsContinueWatching extends StatelessWidget {
               tagText: todaySubjects.contains(group.bgmId) ? '今日更新' : '',
               scoreText: null,
             ),
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: LinearProgressIndicator(
-                value: (toInt(record['position'])! / toInt(record['duration'])!)
-                    .clamp(0.0, 1.0),
-                minHeight: 3,
+            if (position != null)
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: LinearProgressIndicator(
+                  value: (position / toInt(record['duration'])!).clamp(
+                    0.0,
+                    1.0,
+                  ),
+                  minHeight: 3,
+                ),
               ),
-            ),
             Material(
               type: MaterialType.transparency,
               child: InkWell(

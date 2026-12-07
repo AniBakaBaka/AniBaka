@@ -1,12 +1,11 @@
-import 'dart:collection';
-
 import 'package:baka/models/anime_filter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-const _categories = <(String, List<String>)>[
+const _categories = <(String, IconData, List<String>)>[
   (
     '题材',
+    Icons.interests_rounded,
     [
       '日常',
       '搞笑',
@@ -30,18 +29,20 @@ const _categories = <(String, List<String>)>[
       '职场',
     ],
   ),
-  ('类型', ['TV', 'OVA', '剧场版', 'Web', '泡面番']),
-  ('改编', ['原创', '漫画改', '小说改', '轻小说改', '游戏改']),
-  ('受众', ['后宫', '百合', '耽美', '乙女', '萌', '燃', '致郁', '催泪']),
+  ('类型', Icons.movie_filter_rounded, ['TV', 'OVA', '剧场版', 'Web', '泡面番']),
+  ('改编', Icons.auto_stories_rounded, ['原创', '漫画改', '小说改', '轻小说改', '游戏改']),
+  (
+    '受众',
+    Icons.favorite_outline_rounded,
+    ['后宫', '百合', '耽美', '乙女', '萌', '燃', '致郁', '催泪'],
+  ),
 ];
 
 class TagFilterSheet extends StatefulWidget {
-  const TagFilterSheet({required this.filter, super.key}) : _dialog = false;
-
-  const TagFilterSheet._dialog({required this.filter}) : _dialog = true;
+  const TagFilterSheet._(this.filter, {this.dialog = false});
 
   final AnimeFilter filter;
-  final bool _dialog;
+  final bool dialog;
 
   static Future<AnimeFilter?> show(BuildContext context, AnimeFilter filter) {
     final size = MediaQuery.sizeOf(context);
@@ -59,7 +60,7 @@ class TagFilterSheet extends StatefulWidget {
           child: SizedBox(
             width: 880,
             height: size.height * 0.86,
-            child: TagFilterSheet._dialog(filter: filter),
+            child: TagFilterSheet._(filter, dialog: true),
           ),
         ),
       );
@@ -75,7 +76,7 @@ class TagFilterSheet extends StatefulWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
       ),
-      builder: (_) => TagFilterSheet(filter: filter),
+      builder: (_) => TagFilterSheet._(filter),
     );
   }
 
@@ -84,38 +85,20 @@ class TagFilterSheet extends StatefulWidget {
 }
 
 class _TagFilterSheetState extends State<TagFilterSheet> {
-  late final Set<String> _tags;
-  late final int _currentYear;
-  int? _year;
-  AnimeSeason? _season;
-
-  @override
-  void initState() {
-    super.initState();
-    _tags = widget.filter.tags.toSet();
-    _year = widget.filter.year;
-    _season = widget.filter.season;
-    _currentYear = DateTime.now().year;
-  }
+  static final _noSelectionAnimation = ChipAnimationStyle(
+    selectAnimation: AnimationStyle.noAnimation,
+  );
+  late final _tags = widget.filter.tags.toSet();
+  final _currentYear = DateTime.now().year;
+  late int? _year = widget.filter.year;
+  late AnimeSeason? _season = widget.filter.season;
 
   int get _selectionCount =>
       _tags.length + (_year == null ? 0 : 1) + (_season == null ? 0 : 1);
 
-  void _apply() {
-    final tags = _tags.toList()..sort();
-    Navigator.pop(
-      context,
-      AnimeFilter(
-        year: _year,
-        season: _season,
-        tags: UnmodifiableListView(tags),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    if (widget._dialog) return _buildPanel(null);
+    if (widget.dialog) return _buildPanel(null);
     return DraggableScrollableSheet(
       expand: false,
       initialChildSize: 0.9,
@@ -130,7 +113,7 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
     final colors = theme.colorScheme;
     return Column(
       children: [
-        if (!widget._dialog)
+        if (!widget.dialog)
           Padding(
             padding: const EdgeInsets.only(top: 12),
             child: Container(
@@ -178,11 +161,21 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
         ),
         Expanded(
           child: LayoutBuilder(
-            builder: (context, constraints) => ListView(
-              controller: scrollController,
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              children: [
-                if (constraints.maxWidth >= 700)
+            builder: (context, constraints) {
+              const padding = EdgeInsets.fromLTRB(16, 0, 16, 8);
+              if (constraints.maxWidth < 700) {
+                return ListView.builder(
+                  controller: scrollController,
+                  padding: padding,
+                  itemCount: _categories.length + 1,
+                  itemBuilder: (_, i) =>
+                      i == 0 ? _buildAirDate(theme) : _buildCategory(i - 1),
+                );
+              }
+              return ListView(
+                controller: scrollController,
+                padding: padding,
+                children: [
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -202,14 +195,10 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
                         ),
                       ),
                     ],
-                  )
-                else ...[
-                  _buildAirDate(theme),
-                  for (var i = 0; i < _categories.length; i++)
-                    _buildCategory(i),
+                  ),
                 ],
-              ],
-            ),
+              );
+            },
           ),
         ),
         _buildActions(theme),
@@ -221,7 +210,8 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
     required String title,
     required IconData icon,
     required Widget child,
-    int selectedCount = 0,
+    required String hint,
+    required int selectedCount,
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -248,9 +238,7 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
                 ),
               ),
               Text(
-                selectedCount == 0
-                    ? (title == '首播时间' ? '单选' : '多选')
-                    : '已选 $selectedCount',
+                selectedCount == 0 ? hint : '已选 $selectedCount',
                 style: theme.textTheme.labelMedium?.copyWith(
                   color: selectedCount == 0
                       ? colors.onSurfaceVariant
@@ -289,27 +277,18 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
       materialTapTargetSize: MaterialTapTargetSize.padded,
-      chipAnimationStyle: ChipAnimationStyle(
-        selectAnimation: AnimationStyle(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 220),
-        ),
-      ),
+      chipAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? _noSelectionAnimation
+          : null,
     );
   }
 
   Widget _buildCategory(int index) {
-    const icons = [
-      Icons.interests_rounded,
-      Icons.movie_filter_rounded,
-      Icons.auto_stories_rounded,
-      Icons.favorite_outline_rounded,
-    ];
-    final (title, tags) = _categories[index];
+    final (title, icon, tags) = _categories[index];
     return _section(
       title: title,
-      icon: icons[index],
+      icon: icon,
+      hint: '多选',
       selectedCount: tags.where(_tags.contains).length,
       child: Wrap(
         spacing: 8,
@@ -334,6 +313,7 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
 
   Widget _buildAirDate(ThemeData theme) => _section(
     title: '首播时间',
+    hint: '年份 / 季度',
     icon: Icons.calendar_month_rounded,
     selectedCount: (_year == null ? 0 : 1) + (_season == null ? 0 : 1),
     child: Column(
@@ -447,7 +427,10 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    onPressed: _apply,
+                    onPressed: () => Navigator.pop(
+                      context,
+                      AnimeFilter(year: _year, season: _season, tags: _tags),
+                    ),
                     icon: const Icon(Icons.check_rounded),
                     label: const Text('应用筛选'),
                   ),

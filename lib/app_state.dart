@@ -5,13 +5,10 @@ import 'package:baka/theme.dart';
 import 'package:baka/core/content_filter.dart';
 
 /// 应用级共享状态：主界面壳和主题。
-class AppState extends GetxService with WidgetsBindingObserver {
+class AppState extends GetxService {
   static const themeModeLabels = <String>['跟随系统', '浅色模式', '深色模式'];
-  static const _themeModes = [
-    ThemeMode.system,
-    ThemeMode.light,
-    ThemeMode.dark,
-  ];
+  static const minFontScale = 0.8;
+  static const maxFontScale = 1.4;
   static const _themeModeKey = 'theme_mode';
   static const _dynamicColorKey = 'dynamic_color';
   static const _reduceVisualEffectsKey = 'reduce_visual_effects';
@@ -19,43 +16,42 @@ class AppState extends GetxService with WidgetsBindingObserver {
 
   final currentPageIndex = 0.obs;
   final isBottomNavVisible = true.obs;
-  final isHideBottomNavOnScroll = true.obs;
+  final isHideBottomNavOnScroll =
+      (Instances.sp.getBool(_hideBottomNavKey) ?? true).obs;
 
-  final _themeMode = 1.obs;
-  final _dynamicColor = false.obs;
-  final _fontFamily = ''.obs;
-  final _fontScale = 1.0.obs;
-  final _fontWeightIndex = 3.obs;
-  final _reduceVisualEffects = false.obs;
+  final _themeMode =
+      (Instances.sp.getInt(_themeModeKey) ?? ThemeMode.light.index)
+          .clamp(0, ThemeMode.values.length - 1)
+          .obs;
+  final _dynamicColor = (Instances.sp.getBool(_dynamicColorKey) ?? false).obs;
+  final _fontFamily = AppFonts.normalizeFont(
+    Instances.sp.getString(AppFonts.spKey),
+  ).obs;
+  final _fontScale = (Instances.sp.getDouble(AppFonts.fontScaleKey) ?? 1.0)
+      .clamp(minFontScale, maxFontScale)
+      .obs;
+  final _fontWeightIndex =
+      (Instances.sp.getInt(AppFonts.fontWeightKey) ??
+              FontWeight.values.indexOf(FontWeight.normal))
+          .clamp(0, FontWeight.values.length - 1)
+          .obs;
+  final _reduceVisualEffects =
+      (Instances.sp.getBool(_reduceVisualEffectsKey) ?? false).obs;
 
   String get fontFamily => _fontFamily.value;
   double get fontScale => _fontScale.value;
   int get fontWeightIndex => _fontWeightIndex.value;
-  FontWeight get fontWeight => AppFonts.availableWeights[fontWeightIndex];
+  FontWeight get fontWeight => FontWeight.values[fontWeightIndex];
   int get themeMode => _themeMode.value;
   bool get dynamicColor => _dynamicColor.value;
   bool get reduceVisualEffects => _reduceVisualEffects.value;
   String get themeModeLabel => themeModeLabels[themeMode];
-  ThemeMode get currentThemeMode => _themeModes[themeMode];
+  ThemeMode get currentThemeMode => ThemeMode.values[themeMode];
 
   @override
   void onInit() {
     super.onInit();
     contentFilter.load();
-    final sp = Instances.sp;
-    isHideBottomNavOnScroll.value = sp.getBool(_hideBottomNavKey) ?? true;
-    _themeMode.value = (sp.getInt(_themeModeKey) ?? 1).clamp(0, 2);
-    _dynamicColor.value = sp.getBool(_dynamicColorKey) ?? false;
-    _fontFamily.value = AppFonts.getSavedFont();
-    _fontScale.value = AppFonts.getSavedFontScale();
-    _fontWeightIndex.value = AppFonts.getSavedFontWeightIndex();
-    _reduceVisualEffects.value = sp.getBool(_reduceVisualEffectsKey) ?? false;
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void didChangePlatformBrightness() {
-    if (_themeMode.value == 0) _themeMode.refresh();
   }
 
   void changePage(int index) => currentPageIndex.value = index;
@@ -74,7 +70,11 @@ class AppState extends GetxService with WidgetsBindingObserver {
   }
 
   void setThemeMode(int mode) {
-    if (mode < 0 || mode > 2 || _themeMode.value == mode) return;
+    if (mode < 0 ||
+        mode >= ThemeMode.values.length ||
+        _themeMode.value == mode) {
+      return;
+    }
     _themeMode.value = mode;
     Instances.sp.setInt(_themeModeKey, mode);
   }
@@ -93,14 +93,14 @@ class AppState extends GetxService with WidgetsBindingObserver {
   }
 
   void setFontScale(double scale) {
-    final next = scale.clamp(0.8, 1.4);
+    final next = scale.clamp(minFontScale, maxFontScale);
     if (_fontScale.value == next) return;
     _fontScale.value = next;
     Instances.sp.setDouble(AppFonts.fontScaleKey, next);
   }
 
   void setFontWeightIndex(int index) {
-    final next = index.clamp(0, AppFonts.availableWeights.length - 1);
+    final next = index.clamp(0, FontWeight.values.length - 1);
     if (_fontWeightIndex.value == next) return;
     _fontWeightIndex.value = next;
     Instances.sp.setInt(AppFonts.fontWeightKey, next);
@@ -110,11 +110,5 @@ class AppState extends GetxService with WidgetsBindingObserver {
     if (_reduceVisualEffects.value == value) return;
     _reduceVisualEffects.value = value;
     Instances.sp.setBool(_reduceVisualEffectsKey, value);
-  }
-
-  @override
-  void onClose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.onClose();
   }
 }

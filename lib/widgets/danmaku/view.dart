@@ -585,14 +585,9 @@ class _DanmakuViewState extends State<DanmakuView>
   TextStyle _fontStyle(String fontFamily) {
     if (_cachedFontFamily != fontFamily) {
       _cachedFontFamily = fontFamily;
-      _cachedFontStyle = AppFonts.isSystemFont(fontFamily)
-          ? const TextStyle(fontWeight: FontWeight.bold, letterSpacing: 2)
-          : GoogleFonts.getFont(
-              fontFamily,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 2,
-            );
-      if (!AppFonts.isSystemFont(fontFamily)) {
+      const base = TextStyle(fontWeight: FontWeight.bold, letterSpacing: 2);
+      if (AppFonts.usesGoogleFont(fontFamily)) {
+        _cachedFontStyle = GoogleFonts.getFont(fontFamily, textStyle: base);
         GoogleFonts.pendingFonts().then((_) {
           if (!mounted || _cachedFontFamily != fontFamily || !_hasViewport) {
             return;
@@ -602,6 +597,10 @@ class _DanmakuViewState extends State<DanmakuView>
           _relayout(option, relayoutText: true);
           _repaint.value++;
         });
+      } else {
+        _cachedFontStyle = fontFamily == AppFonts.systemFont
+            ? base
+            : base.copyWith(fontFamily: fontFamily);
       }
     }
     return _cachedFontStyle!;

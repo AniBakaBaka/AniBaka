@@ -2,7 +2,6 @@ import 'dart:io';
 import 'dart:ui' show loadFontFromList;
 
 import 'package:baka/app/page_routes.dart';
-import 'package:baka/instance.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -12,8 +11,6 @@ import 'package:path_provider/path_provider.dart';
 
 class ThemeColors {
   static const primary = Color.fromRGBO(0, 119, 182, 1);
-  static const contentLight = Color.fromARGB(255, 25, 25, 25);
-  static const contentDark = Color(0xfff3f3f3);
   static const error = Color(0xFFF03738);
 }
 
@@ -37,18 +34,12 @@ class AppFonts {
 
   static String? _importedFont;
 
-  static Map<String, String> get fontOptions => {
-    ..._builtInFonts,
-    ?_importedFont: '自定义字体',
-  };
+  static Map<String, String> get fontOptions => _importedFont == null
+      ? _builtInFonts
+      : {..._builtInFonts, _importedFont!: '自定义字体'};
 
   static const String fontScaleKey = 'app_font_scale';
   static const String fontWeightKey = 'app_font_weight';
-  static const double defaultFontScale = 1.0;
-  static const int defaultFontWeightIndex = 3;
-
-  static const List<FontWeight> availableWeights = FontWeight.values;
-
   static const List<String> weightLabels = [
     '极细 W100',
     '特细 W200',
@@ -61,12 +52,12 @@ class AppFonts {
     '极粗 W900',
   ];
 
-  static bool isSystemFont(String fontName) => fontName == systemFont;
-  static bool isImportedFont(String fontName) => fontName == _importedFont;
+  static bool usesGoogleFont(String family) =>
+      family != systemFont && _builtInFonts.containsKey(family);
 
   static String normalizeFont(String? fontName) =>
       fontName != null &&
-          (_builtInFonts.containsKey(fontName) || isImportedFont(fontName))
+          (_builtInFonts.containsKey(fontName) || fontName == _importedFont)
       ? fontName
       : defaultFont;
 
@@ -97,7 +88,7 @@ class AppFonts {
       throw const FormatException('字体文件无效或已损坏');
     }
     final family = 'baka-custom-${sha256.convert(bytes)}';
-    if (!isImportedFont(family)) {
+    if (family != _importedFont) {
       await loadFontFromList(bytes, fontFamily: family);
     }
     if (destination != null) {
@@ -107,14 +98,6 @@ class AppFonts {
     }
     return _importedFont = family;
   }
-
-  static String getSavedFont() => normalizeFont(Instances.sp.getString(spKey));
-
-  static double getSavedFontScale() =>
-      Instances.sp.getDouble(fontScaleKey) ?? defaultFontScale;
-
-  static int getSavedFontWeightIndex() =>
-      Instances.sp.getInt(fontWeightKey) ?? defaultFontWeightIndex;
 }
 
 const _pageTransitionsTheme = PageTransitionsTheme(
@@ -127,14 +110,7 @@ const _pageTransitionsTheme = PageTransitionsTheme(
 );
 
 class AppTheme {
-  // Keep only the current color bases; font changes reuse their typography.
-  static ThemeData _lightBase = _baseTheme(Brightness.light);
-  static ThemeData _darkBase = _baseTheme(Brightness.dark);
-
-  static String? _cachedFontFamily;
-  static FontWeight? _cachedFontWeight;
-  static ColorScheme? _cachedLightColorScheme;
-  static ColorScheme? _cachedDarkColorScheme;
+  static (String, FontWeight, ColorScheme?, ColorScheme?)? _themeKey;
   static ({ThemeData light, ThemeData dark})? _cachedThemes;
 
   static ({ThemeData light, ThemeData dark}) resolve({
@@ -143,31 +119,18 @@ class AppTheme {
     ColorScheme? lightColorScheme,
     ColorScheme? darkColorScheme,
   }) {
-    final cached = _cachedThemes;
-    if (cached != null &&
-        _cachedFontFamily == fontFamily &&
-        _cachedFontWeight == fontWeight &&
-        _cachedLightColorScheme == lightColorScheme &&
-        _cachedDarkColorScheme == darkColorScheme) {
-      return cached;
-    }
-
-    final lightBase = _cachedLightColorScheme == lightColorScheme
-        ? _lightBase
-        : _baseTheme(Brightness.light, dynamicColorScheme: lightColorScheme);
-    final darkBase = _cachedDarkColorScheme == darkColorScheme
-        ? _darkBase
-        : _baseTheme(Brightness.dark, dynamicColorScheme: darkColorScheme);
-    final themes = (
-      light: _withFont(lightBase, fontFamily, fontWeight),
-      dark: _withFont(darkBase, fontFamily, fontWeight),
+    final key = (fontFamily, fontWeight, lightColorScheme, darkColorScheme);
+    if (key == _themeKey) return _cachedThemes!;
+    ThemeData build(Brightness brightness, ColorScheme? scheme) => _withFont(
+      _baseTheme(brightness, dynamicColorScheme: scheme),
+      fontFamily,
+      fontWeight,
     );
-    _lightBase = lightBase;
-    _darkBase = darkBase;
-    _cachedFontFamily = fontFamily;
-    _cachedFontWeight = fontWeight;
-    _cachedLightColorScheme = lightColorScheme;
-    _cachedDarkColorScheme = darkColorScheme;
+    final themes = (
+      light: build(Brightness.light, lightColorScheme),
+      dark: build(Brightness.dark, darkColorScheme),
+    );
+    _themeKey = key;
     return _cachedThemes = themes;
   }
 
@@ -177,11 +140,6 @@ class AppTheme {
     FontWeight fontWeight,
   ) {
     var textTheme = base.textTheme;
-    if (AppFonts.isImportedFont(fontFamily)) {
-      textTheme = textTheme.apply(fontFamily: fontFamily);
-    } else if (!AppFonts.isSystemFont(fontFamily)) {
-      textTheme = GoogleFonts.getTextTheme(fontFamily, textTheme);
-    }
     if (fontWeight != FontWeight.w400) {
       TextStyle? apply(TextStyle? style) =>
           style?.copyWith(fontWeight: fontWeight);
@@ -202,6 +160,11 @@ class AppTheme {
         labelMedium: apply(textTheme.labelMedium),
         labelSmall: apply(textTheme.labelSmall),
       );
+    }
+    if (AppFonts.usesGoogleFont(fontFamily)) {
+      textTheme = GoogleFonts.getTextTheme(fontFamily, textTheme);
+    } else if (fontFamily != AppFonts.systemFont) {
+      textTheme = textTheme.apply(fontFamily: fontFamily);
     }
     return identical(textTheme, base.textTheme)
         ? base

@@ -99,13 +99,17 @@ Future<List<Map<String, dynamic>>> getBgmCharacters(int subjectId) =>
       )).cast<Map<String, dynamic>>(),
     );
 
-Future<List<Map<String, dynamic>>> getBgmRelatedSubjects(int subjectId) =>
-    _relatedCache.get(
-      subjectId,
-      () async => (await apiTransport.getJson<List<dynamic>>(
+Future<List<Map<String, dynamic>>> getRelatedAnimeCards(int subjectId) =>
+    _relatedCache.get(subjectId, () async {
+      final subjects = await apiTransport.getJson<List<dynamic>>(
         '$_bgmApiBase/v0/subjects/$subjectId/subjects',
-      )).cast<Map<String, dynamic>>(),
-    );
+      );
+      return convertBgmSubjectsToAppFormat(
+        subjects.cast<Map<String, dynamic>>().where(
+          (item) => item['type'] == 2,
+        ),
+      ).toList();
+    });
 
 Future<List<Map<String, dynamic>>> getTrendingSubjects({
   int type = 2,
@@ -148,7 +152,7 @@ Future<List<List<Map>>> getBgmCalendar({bool force = false}) {
       days[int.parse(entry.key) - 1] = convertBgmSubjectsToAppFormat(
         (entry.value as List).cast<Map<String, dynamic>>(),
         trending: true,
-      );
+      ).toList();
     }
     await AppStorage.homeCache.write(_calendarKey, days);
     return days;

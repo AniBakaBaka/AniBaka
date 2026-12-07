@@ -105,6 +105,7 @@ class AnimeDetailViewData {
     final backdrops = _imageUrls(images?['backdrops'] as List<dynamic>?);
     final cover =
         resolveCoverImage(source, bgmInfo: bgmInfo) ??
+        trimmed((bgm?['images'] as Map?)?['large']) ??
         (posters.isNotEmpty ? posters.first : '');
 
     final genres =
@@ -157,12 +158,15 @@ class AnimeDetailViewData {
     final scoreCounts = bgmRating?['count'] as Map<String, dynamic>?;
     return AnimeDetailViewData._(
       title: title,
-      nsfw: bgm?['nsfw'] == true || ContentFilter.isNsfw(source),
+      nsfw:
+          bgmInfo.nsfw || bgm?['nsfw'] == true || ContentFilter.isNsfw(source),
       bgmTitle: bgmTitle ?? title,
       alias: alias,
       summary:
           trimmed(anibaka?['overview'] as String?) ??
           trimmed(bgm?['summary'] as String?) ??
+          bgmInfo.summary ??
+          trimmed(source['summary'] as String?) ??
           trimmed(source['content'] as String?) ??
           '暂无简介',
       coverUrl: cover,
@@ -180,7 +184,7 @@ class AnimeDetailViewData {
           ? const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
           : [
               for (var score = 1; score <= 10; score++)
-                scoreCounts['$score'] as int,
+                scoreCounts['$score'] as int? ?? 0,
             ],
       rank: rank ?? bgmRating?['rank'] as int?,
       backdrops: backdrops,

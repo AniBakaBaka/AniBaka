@@ -95,7 +95,7 @@ class PlaybackContent {
     return findBgmEpisode(bgmEpisodes, number) == null ? null : number;
   }
 
-  bool isEpisodeWatched(int index) => HistoryRepository.isEpisodeWatched(
+  bool isEpisodeWatched(int index) => history.isEpisodeWatched(
     data['id'].toString(),
     index,
     bgmId: bgmInfo.subjectId,

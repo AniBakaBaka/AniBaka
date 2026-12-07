@@ -16,13 +16,12 @@ class AnimeCommentsTab extends StatefulWidget {
   State<AnimeCommentsTab> createState() => _AnimeCommentsTabState();
 }
 
+enum _PageState { more, loading, done, failed }
+
 class _AnimeCommentsTabState extends State<AnimeCommentsTab>
     with AutomaticKeepAliveClientMixin {
   List<Map<String, dynamic>> _comments = [];
-  bool _isCommentsLoading = false;
-  bool _hasMoreComments = true;
-  bool _failed = false;
-  static const int _commentPageSize = 20;
+  var _pageState = _PageState.more;
 
   @override
   bool get wantKeepAlive => true;
@@ -30,50 +29,44 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
   @override
   void initState() {
     super.initState();
-    _reset();
+    _fetchComments();
   }
 
   @override
   void didUpdateWidget(covariant AnimeCommentsTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.subjectId != widget.subjectId) _reset();
-  }
-
-  void _reset() {
-    _comments = [];
-    _hasMoreComments = true;
-    _isCommentsLoading = false;
-    _failed = false;
-    _fetchComments();
+    if (oldWidget.subjectId != widget.subjectId) {
+      _comments = [];
+      _pageState = _PageState.more;
+      _fetchComments();
+    }
   }
 
   Future<void> _fetchComments() async {
-    if (_isCommentsLoading || !_hasMoreComments) return;
+    if (_pageState == _PageState.loading || _pageState == _PageState.done) {
+      return;
+    }
     final subjectId = widget.subjectId;
     // Each subject owns its growable list; cached pages remain read-only.
     final comments = _comments;
-    setState(() {
-      _isCommentsLoading = true;
-      _failed = false;
-    });
+    setState(() => _pageState = _PageState.loading);
 
     try {
       final page = await getBgmSubjectComments(
         subjectId,
-        limit: _commentPageSize,
         offset: comments.length,
       );
       if (!mounted || !identical(comments, _comments)) return;
-      comments.addAll(page.comments);
-      _hasMoreComments =
-          page.comments.isNotEmpty && comments.length < page.total;
+      setState(() {
+        comments.addAll(page.comments);
+        _pageState = page.comments.isEmpty || comments.length >= page.total
+            ? _PageState.done
+            : _PageState.more;
+      });
     } catch (e) {
+      if (!mounted || !identical(comments, _comments)) return;
       Log.w('Comment', '获取番剧评论失败: $e');
-      if (identical(comments, _comments)) _failed = true;
-    } finally {
-      if (mounted && identical(comments, _comments)) {
-        setState(() => _isCommentsLoading = false);
-      }
+      setState(() => _pageState = _PageState.failed);
     }
   }
 
@@ -86,7 +79,7 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
         if (notification.depth == 0 &&
             notification is ScrollUpdateNotification &&
             notification.metrics.extentAfter < 200 &&
-            !_failed) {
+            _pageState == _PageState.more) {
           _fetchComments();
         }
         return false;
@@ -94,7 +87,7 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
       child: CustomScrollView(
         key: PageStorageKey(widget.subjectId),
         slivers: [
-          if (_isCommentsLoading && _comments.isEmpty)
+          if (_pageState == _PageState.loading && _comments.isEmpty)
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(4, 16, 4, 0),
               sliver: SliverList.builder(
@@ -102,7 +95,7 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
                 itemBuilder: (_, _) => _loadingComment(isDark),
               ),
             )
-          else if (_comments.isEmpty && !_failed)
+          else if (_comments.isEmpty && _pageState == _PageState.done)
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(4, 24, 4, 0),
               sliver: SliverToBoxAdapter(
@@ -120,15 +113,20 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
               sliver: SliverList.builder(
-                itemCount: _comments.length + (_hasMoreComments ? 1 : 0),
+                itemCount:
+                    _comments.length + (_pageState == _PageState.done ? 0 : 1),
                 itemBuilder: (context, index) {
                   if (index >= _comments.length) {
-                    return _isCommentsLoading
+                    return _pageState == _PageState.loading
                         ? _loadingComment(isDark)
                         : Center(
                             child: TextButton(
                               onPressed: _fetchComments,
-                              child: Text(_failed ? '加载失败，点击重试' : '加载更多'),
+                              child: Text(
+                                _pageState == _PageState.failed
+                                    ? '加载失败，点击重试'
+                                    : '加载更多',
+                              ),
                             ),
                           );
                   }

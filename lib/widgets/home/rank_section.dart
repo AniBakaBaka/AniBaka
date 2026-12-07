@@ -24,12 +24,14 @@ class RankSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = this.items;
+    final titleHeight = (MediaQuery.textScalerOf(context).scale(12) * 1.2 * 2)
+        .ceilToDouble();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildHeader(context),
         SizedBox(
-          height: _cardHeight + 42,
+          height: _cardHeight + 4 + 8 + titleHeight,
           child: items == null || items.isEmpty
               ? Center(child: Text(items == null ? '正在加载排行…' : '暂无可显示的排行'))
               : ListView.builder(
@@ -48,10 +50,12 @@ class RankSection extends StatelessWidget {
   }
 
   Widget _buildHeader(BuildContext context) {
+    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: OverflowBar(
+        alignment: MainAxisAlignment.spaceBetween,
+        overflowSpacing: 6,
         children: [
           Text(
             '热门排行',
@@ -59,41 +63,39 @@ class RankSection extends StatelessWidget {
               fontSize: 18,
               fontWeight: FontWeight.w900,
               letterSpacing: 0.5,
-              color: Theme.of(context).textTheme.titleLarge?.color,
+              color: theme.textTheme.titleLarge?.color,
             ),
           ),
-          _buildRankSelector(context),
+          Wrap(
+            children: List.generate(_rankNames.length, (index) {
+              final isSelected = selectedIndex == index;
+              return GestureDetector(
+                onTap: isSelected ? null : () => onTypeChanged(index),
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: EdgeInsets.only(left: index == 0 ? 0 : 16),
+                  child: AnimatedDefaultTextStyle(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: isSelected
+                          ? FontWeight.bold
+                          : FontWeight.w500,
+                      color: isSelected
+                          ? theme.colorScheme.primary
+                          : theme.textTheme.bodyMedium?.color?.withValues(
+                              alpha: 0.5,
+                            ),
+                    ),
+                    child: Text(_rankNames[index]),
+                  ),
+                ),
+              );
+            }),
+          ),
         ],
       ),
-    );
-  }
-
-  Widget _buildRankSelector(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: List.generate(_rankNames.length, (index) {
-        final isSelected = selectedIndex == index;
-        return GestureDetector(
-          onTap: isSelected ? null : () => onTypeChanged(index),
-          behavior: HitTestBehavior.opaque,
-          child: Padding(
-            padding: EdgeInsets.only(left: index == 0 ? 0 : 16),
-            child: AnimatedDefaultTextStyle(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                color: isSelected
-                    ? theme.colorScheme.primary
-                    : theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.5),
-              ),
-              child: Text(_rankNames[index]),
-            ),
-          ),
-        );
-      }),
     );
   }
 

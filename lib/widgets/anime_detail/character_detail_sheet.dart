@@ -7,18 +7,10 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-String _voiceActorNames(Map<String, dynamic> character) {
-  final actors = character['actors'] as List?;
-  if (actors == null || actors.isEmpty) return '';
-
-  final names = StringBuffer();
-  for (final actor in actors) {
-    final name = (actor as Map<String, dynamic>)['name'] as String;
-    if (names.isNotEmpty) names.write(' / ');
-    names.write(name);
-  }
-  return names.toString();
-}
+String _voiceActorNames(Map<String, dynamic> character) =>
+    (character['actors'] as List? ?? const [])
+        .map((actor) => actor['name'] as String)
+        .join(' / ');
 
 /// 统一的网络图片组件（封装 wsrv.nl 图片代理 + 缓存 + 错误处理）
 class _NetImage extends StatelessWidget {
@@ -167,7 +159,7 @@ class _CharactersSectionState extends State<CharactersSection>
                       backgroundColor: Colors.transparent,
                       barrierColor: Colors.black.withValues(alpha: 0.8),
                       builder: (_) =>
-                          CharacterDetailSheet(character: character),
+                          _CharacterDetailSheet(character: character),
                     );
                   },
                   behavior: HitTestBehavior.opaque,
@@ -249,17 +241,23 @@ class _CharactersSectionState extends State<CharactersSection>
 }
 
 /// 角色详情 + 评论底部弹窗
-class CharacterDetailSheet extends StatelessWidget {
+class _CharacterDetailSheet extends StatefulWidget {
   final Map<String, dynamic> character;
 
-  const CharacterDetailSheet({required this.character, super.key});
+  const _CharacterDetailSheet({required this.character});
+  @override
+  State<_CharacterDetailSheet> createState() => _CharacterDetailSheetState();
+}
+
+class _CharacterDetailSheetState extends State<_CharacterDetailSheet> {
+  late final _info = getBgmCharacterInfo(widget.character['id'] as int);
+  late final _comments = getBgmCharacterComments(widget.character['id'] as int);
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fgColor = isDark ? Colors.white : Colors.black;
     final textColor = isDark ? Colors.white : Colors.black87;
-    final id = character['id'] as int;
 
     return DraggableScrollableSheet(
       initialChildSize: 0.85,
@@ -290,14 +288,11 @@ class CharacterDetailSheet extends StatelessWidget {
                 ),
               ),
               FutureBuilder<Map<String, dynamic>>(
-                future: getBgmCharacterInfo(id),
+                future: _info,
                 builder: (context, snapshot) {
                   final info = snapshot.data;
                   final summary =
-                      (info == null
-                              ? character['summary'] as String? ?? ''
-                              : info['summary'] as String)
-                          .trim();
+                      ((info ?? widget.character)['summary'] as String).trim();
                   return SliverMainAxisGroup(
                     slivers: [
                       SliverToBoxAdapter(
@@ -351,7 +346,7 @@ class CharacterDetailSheet extends StatelessWidget {
                 ),
               ),
               FutureBuilder<List<Map<String, dynamic>>>(
-                future: getBgmCharacterComments(id),
+                future: _comments,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState != ConnectionState.done) {
                     return const SliverToBoxAdapter(
@@ -381,7 +376,7 @@ class CharacterDetailSheet extends StatelessWidget {
                     );
                   }
                   return SliverList.builder(
-                    itemCount: math.min(comments.length, 50),
+                    itemCount: comments.length,
                     itemBuilder: (context, index) => _buildCommentItem(
                       comments[index],
                       fgColor: fgColor,
@@ -403,6 +398,7 @@ class CharacterDetailSheet extends StatelessWidget {
     bool isDark,
     Color textColor,
   ) {
+    final character = widget.character;
     final name = (detail ?? character)['name'] as String;
     final nameCN = detail == null ? '' : detail['nameCN'] as String;
     final role = character['relation'] as String;

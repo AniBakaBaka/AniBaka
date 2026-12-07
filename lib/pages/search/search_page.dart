@@ -1,6 +1,7 @@
 import 'package:baka/app/navigation.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/search/search_controller.dart';
+import 'package:baka/pages/search/search_verification_page.dart';
 import 'package:baka/pages/source/source_management_page.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
@@ -74,8 +75,7 @@ class _SearchPageState extends State<SearchPage> {
                           tooltip: '清空搜索词',
                           icon: const Icon(Icons.close, size: 20),
                           onPressed: () {
-                            _search.input.clear();
-                            _search.submit();
+                            _search.submit('');
                           },
                         ),
                 ),
@@ -236,8 +236,7 @@ class _SearchPageState extends State<SearchPage> {
                   InputChip(
                     label: Text(term),
                     onPressed: () {
-                      _search.input.text = term;
-                      _search.submit();
+                      _search.submit(term);
                     },
                     onDeleted: () => _search.removeHistory(term),
                   ),
@@ -272,10 +271,13 @@ class _SearchPageState extends State<SearchPage> {
       builder: (context, items, _) {
         final loading = status == SearchStatus.loading;
         if (status == SearchStatus.failed) {
+          final verify = _search.verificationPage != null;
           return Center(
             child: TextButton(
-              onPressed: _search.submit,
-              child: const Text('搜索失败，点击重试'),
+              onPressed: verify
+                  ? () => verifySearch(context, _search)
+                  : _search.submit,
+              child: Text(verify ? '站点要求验证，打开搜索页' : '搜索失败，点击重试'),
             ),
           );
         }

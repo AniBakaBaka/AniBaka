@@ -1,13 +1,24 @@
-import 'package:baka/api/anime_schedule.dart';
+import 'package:baka/api/api_config.dart';
 import 'package:baka/api/bgm.dart';
+import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/models/anime_schedule.dart';
 import 'package:baka/utils/json_values.dart';
 
 class ScheduleService {
+  const ScheduleService();
+
   Future<ScheduleWeek> loadWeek(DateTime monday, {bool force = false}) async {
+    // 两端各取一天，才能区分周日深夜放送和周一提前上线。
+    final start = scheduleDate(monday.subtract(const Duration(days: 1)));
     final (timetable, calendar) = await (
-      _loadSource('放送排期', () => getAnimeSchedule(monday)),
+      _loadSource(
+        '放送排期',
+        () => apiTransport.getData<Map<String, dynamic>>(
+          '${ApiConfig.host}/api/v1/anime/schedule?date=$start&days=9&tz=Asia/Shanghai',
+          notifyOnError: false,
+        ),
+      ),
       _loadSource('番剧日历', () => getBgmCalendar(force: force)),
     ).wait;
     if (timetable == null && calendar == null) {

@@ -129,78 +129,6 @@ class AppDialogActions extends StatelessWidget {
   }
 }
 
-class _InputDialog extends StatefulWidget {
-  final String title;
-  final String? hintText;
-  final String confirmText;
-  final bool obscureText;
-  final int maxLines;
-
-  const _InputDialog({
-    required this.title,
-    required this.hintText,
-    required this.confirmText,
-    required this.obscureText,
-    required this.maxLines,
-  });
-
-  @override
-  State<_InputDialog> createState() => _InputDialogState();
-}
-
-class _InputDialogState extends State<_InputDialog> {
-  final _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _confirm() => Navigator.pop(context, _controller.text);
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return AppDialog(
-      title: widget.title,
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        obscureText: widget.obscureText,
-        maxLines: widget.maxLines,
-        autocorrect: !widget.obscureText,
-        enableSuggestions: !widget.obscureText,
-        decoration: InputDecoration(
-          hintText: widget.hintText,
-          filled: true,
-          fillColor:
-              theme.inputDecorationTheme.fillColor ??
-              theme.colorScheme.surfaceContainerHighest,
-          border: const OutlineInputBorder(
-            borderRadius: BorderRadius.all(Radius.circular(12)),
-            borderSide: BorderSide.none,
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: const BorderRadius.all(Radius.circular(12)),
-            borderSide: BorderSide(color: theme.colorScheme.primary, width: 2),
-          ),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 12,
-          ),
-        ),
-        onSubmitted: widget.maxLines == 1 ? (_) => _confirm() : null,
-      ),
-      actions: AppDialogActions(
-        cancelText: '取消',
-        confirmText: widget.confirmText,
-        onConfirm: _confirm,
-      ),
-    );
-  }
-}
-
 /// 确认返回输入内容，取消或关闭返回 null。
 Future<String?> showAppInputDialog(
   BuildContext context, {
@@ -209,16 +137,56 @@ Future<String?> showAppInputDialog(
   String confirmText = '确定',
   bool obscureText = false,
   int maxLines = 1,
-}) => showDialog<String>(
-  context: context,
-  builder: (context) => _InputDialog(
-    title: title,
-    hintText: hintText,
-    confirmText: confirmText,
-    obscureText: obscureText,
-    maxLines: maxLines,
-  ),
-);
+}) {
+  var input = '';
+  return showDialog<String>(
+    context: context,
+    builder: (context) {
+      final theme = Theme.of(context);
+      return AppDialog(
+        title: title,
+        content: TextField(
+          autofocus: true,
+          obscureText: obscureText,
+          maxLines: maxLines,
+          autocorrect: !obscureText,
+          enableSuggestions: !obscureText,
+          decoration: InputDecoration(
+            hintText: hintText,
+            filled: true,
+            fillColor:
+                theme.inputDecorationTheme.fillColor ??
+                theme.colorScheme.surfaceContainerHighest,
+            border: const OutlineInputBorder(
+              borderRadius: BorderRadius.all(Radius.circular(12)),
+              borderSide: BorderSide.none,
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: const BorderRadius.all(Radius.circular(12)),
+              borderSide: BorderSide(
+                color: theme.colorScheme.primary,
+                width: 2,
+              ),
+            ),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 12,
+            ),
+          ),
+          onChanged: (value) => input = value,
+          onSubmitted: maxLines == 1
+              ? (value) => Navigator.pop(context, value)
+              : null,
+        ),
+        actions: AppDialogActions(
+          cancelText: '取消',
+          confirmText: confirmText,
+          onConfirm: () => Navigator.pop(context, input),
+        ),
+      );
+    },
+  );
+}
 
 /// 确认返回 true，取消或关闭返回 false。
 Future<bool> showAppConfirmDialog(

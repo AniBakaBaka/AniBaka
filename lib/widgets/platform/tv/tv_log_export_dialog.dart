@@ -40,15 +40,9 @@ class _TvLogExportDialogState extends State<TvLogExportDialog> {
   }
 
   Future<void> _prepare() async {
-    await _server?.stop();
-    _server = null;
-    if (!mounted) return;
-    setState(() {
-      _info = null;
-      _error = null;
-    });
-
+    if (_server != null) return;
     final server = _server = LogShareServer();
+    if (_error != null) setState(() => _error = null);
     try {
       final info = await server.start();
       if (!mounted) {
@@ -59,7 +53,12 @@ class _TvLogExportDialogState extends State<TvLogExportDialog> {
     } catch (error, stackTrace) {
       Log.e('LogShare', 'TV log export failed', error, stackTrace);
       await server.stop();
-      if (mounted) setState(() => _error = error);
+      if (mounted) {
+        setState(() {
+          _server = null;
+          _error = error;
+        });
+      }
     }
   }
 
@@ -275,7 +274,7 @@ class _TvLogExportDialogState extends State<TvLogExportDialog> {
       autofocus: autofocus,
       onPressed: onPressed,
       borderRadius: BorderRadius.circular(12),
-      enableScale: false,
+      focusScale: 1,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
         decoration: BoxDecoration(

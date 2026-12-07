@@ -123,7 +123,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   void didHaveMemoryPressure() {
     final current = _appState.currentPageIndex.value;
     setState(() {
-      for (var i = 1; i < _pages.length; i++) {
+      for (var i = 0; i < _pages.length; i++) {
         if (i != current) _pages[i] = null;
       }
     });

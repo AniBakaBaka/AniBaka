@@ -14,7 +14,6 @@ import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/app/navigation.dart';
-import 'package:baka/app/page_routes.dart';
 
 import 'dart:async';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -63,9 +62,7 @@ class AnimeDetailPlaceholder extends StatefulWidget {
 
 class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
   int _loadGeneration = 0;
-  int _collectionRevision = 0;
-
-  final _collection = ValueNotifier<AnimeCollection?>(null);
+  late Future<AnimeCollection?> _collection;
   bool _isStatusUpdating = false;
 
   late BgmInfo _bgmInfo;
@@ -96,13 +93,13 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.data, widget.data)) {
       _initializeData(BgmInfo.fromData(widget.data));
+    } else if (widget.heroTag != oldWidget.heroTag) {
+      _cachedDetail = null;
     }
   }
 
   void _initializeData(BgmInfo bgmInfo) {
     _loadGeneration++;
-    _collectionRevision = 0;
-    _collection.value = null;
     _isStatusUpdating = false;
     final subjectId = bgmInfo.subjectId;
     _anibakaData = subjectId == null
@@ -114,19 +111,14 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
     _bgmInfo = bgmInfo;
     _cachedDetail = null;
 
-    unawaited(_loadInitialData(_loadGeneration));
-  }
-
-  @override
-  void dispose() {
-    _collection.dispose();
-    super.dispose();
+    _collection = _loadInitialData(_loadGeneration)..ignore();
   }
 
   void _startWatching() {
     final request = PlaybackRequest.fromMap(
       widget.data,
       metadataUpdates: {
+        'nsfw': _detail.nsfw,
         if (_subjectId != null) 'bgmId': _subjectId,
         if (_bgmInfo.score != null) 'score': _bgmInfo.score,
         if (_bgmInfo.imageUrl != null) 'bgmImageUrl': _bgmInfo.imageUrl,
@@ -138,10 +130,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
     NavigationService.toPlayback(context, request);
   }
 
-  /// Defer rebuilding details until the opening motion settles.
-  Future<void> _apply(int generation, VoidCallback update) async {
-    if (!mounted || generation != _loadGeneration) return;
-    await pageSettled(context);
+  void _apply(int generation, VoidCallback update) {
     if (!mounted || generation != _loadGeneration) return;
     setState(() {
       update();
@@ -149,28 +138,27 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
     });
   }
 
-  Future<void> _loadInitialData(int generation) async {
-    final collectionRevision = _collectionRevision;
+  Future<AnimeCollection?> _loadInitialData(int generation) async {
     var bgmId = _subjectId;
     if (bgmId == null) {
       try {
         final resolved = await resolveBgmSubject(
           title: widget.data['title'] as String? ?? '',
         );
-        if (!mounted || generation != _loadGeneration) return;
+        if (!mounted || generation != _loadGeneration) return null;
         if (resolved != null) {
           bgmId = resolved.subjectId;
-          unawaited(_apply(generation, () => _bgmInfo = resolved));
+          _apply(generation, () => _bgmInfo = resolved);
         }
       } catch (e) {
-        if (!mounted || generation != _loadGeneration) return;
+        if (!mounted || generation != _loadGeneration) return null;
         Log.w('Detail', '解析bgmId失败: $e');
       }
     }
     if (bgmId != null && _anibakaData == null) {
       unawaited(
-        AniBakaApi.getAnimeDetail(bgmId).then((data) async {
-          if (data != null) await _apply(generation, () => _anibakaData = data);
+        AniBakaApi.getAnimeDetail(bgmId).then((data) {
+          if (data != null) _apply(generation, () => _anibakaData = data);
         }, onError: (Object e) => Log.w('Detail', '获取 AniBaka 详情失败: $e')),
       );
     }
@@ -184,43 +172,49 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
       );
     }
 
-    unawaited(
-      collections
-          .find(bgmId: bgmId, postId: _validPostId)
-          .then((collection) {
-            if (!mounted ||
-                generation != _loadGeneration ||
-                collectionRevision != _collectionRevision) {
-              return;
-            }
-            _collection.value = collection;
-          })
-          .catchError((Object e) {
-            Log.w('Detail', '获取收藏状态失败: $e');
-          }),
-    );
+    return collections.find(bgmId: bgmId, postId: _validPostId);
   }
 
-  Future<void> _updateCollectionStatus(CollectionStatus? status) async {
-    if (!mounted || _isStatusUpdating) return;
-    final collection = _collection.value;
-    final removing = status == null || collection?.status == status.value;
-    if (removing && collection == null) return;
-    final generation = _loadGeneration;
-    // This is only a request guard; changing it has no visible UI effect.
+  Future<void> _editCollection(AsyncSnapshot<AnimeCollection?> snapshot) async {
+    if (_isStatusUpdating) return;
     _isStatusUpdating = true;
-    HapticFeedback.mediumImpact();
-
+    final generation = _loadGeneration;
     try {
-      if (removing) {
-        final success = await collections.delete(collection!);
-        if (!mounted || generation != _loadGeneration) return;
-        if (success) {
-          _collectionRevision++;
-          _collection.value = null;
-          showSnackBar('已取消收藏');
-        }
+      if (snapshot.hasError) {
+        setState(() {
+          _collection = collections.find(
+            bgmId: _subjectId,
+            postId: _validPostId,
+          )..ignore();
+        });
+        return;
+      }
+      final collection = snapshot.data;
+      final current = CollectionStatus.fromValue(collection?.status);
+      CollectionStatus? status = CollectionStatus.doing;
+      if (collection != null) {
+        final picked = await CollectionStatusSheet.show(
+          context,
+          currentStatus: current,
+          canRemove: !collections.isBangumiMode,
+        );
+        if (!mounted || generation != _loadGeneration || picked == null) return;
+        status = picked.status;
+        if (status == current) return;
+      }
+
+      if (status == null) {
+        final removed = await collections.delete(collection!);
+        if (!mounted || generation != _loadGeneration || !removed) return;
+        setState(() {
+          _collection = Future.value();
+        });
+        showSnackBar('已取消收藏');
       } else {
+        if (_validPostId == null && _subjectId == null) {
+          showSnackBar('缺少条目标识，无法收藏', isError: true);
+          return;
+        }
         final result = await collections.addOrUpdate(
           AnimeCollection(
             postId: _validPostId ?? collection?.postId,
@@ -235,57 +229,18 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
           statusOnly: true,
         );
         if (!mounted || generation != _loadGeneration) return;
-        _collectionRevision++;
-        _collection.value = result;
+        setState(() {
+          _collection = Future.value(result);
+        });
         showSnackBar('已标记为「${status.label}」');
       }
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
-      if (removing) {
-        showSnackBar(e.toString(), isError: true);
-      } else {
-        Log.w('Detail', '更新收藏状态失败: $e');
-        showSnackBar('操作失败: $e');
-      }
+      Log.w('Detail', '更新收藏状态失败: $e');
+      showSnackBar('操作失败: $e', isError: true);
     } finally {
       if (generation == _loadGeneration) _isStatusUpdating = false;
     }
-  }
-
-  void _handleCollectionTap() {
-    if (_collection.value?.status == CollectionStatus.doing.value) {
-      _showCollectionSheet();
-      return;
-    }
-    _updateCollectionStatus(CollectionStatus.doing);
-  }
-
-  void _showCollectionSheet() {
-    final collection = _collection.value;
-    final generation = _loadGeneration;
-    HapticFeedback.selectionClick();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => CollectionStatusSheet(
-        currentStatus: collection != null
-            ? CollectionStatus.fromValue(collection.status)
-            : null,
-        onSelect: (status) {
-          Navigator.pop(ctx);
-          if (generation == _loadGeneration) _updateCollectionStatus(status);
-        },
-        // 只有本地收藏 + Bangumi 才删不掉；云端收藏可以取消。
-        onRemove: collection != null && !collections.isBangumiMode
-            ? () {
-                Navigator.pop(ctx);
-                if (generation == _loadGeneration) {
-                  _updateCollectionStatus(null);
-                }
-              }
-            : null,
-      ),
-    );
   }
 
   bool get _isDark => Theme.of(context).brightness == Brightness.dark;
@@ -332,32 +287,9 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
                 left: 0,
                 right: 0,
                 height: isWide ? 560 : 420,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    AnimeDetailBackground(
-                      url: useBackdrop
-                          ? _detail.backgroundUrl
-                          : _detail.coverUrl,
-                      cacheWidth: isWide ? 1280 : 300,
-                    ),
-                    Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              surfaceColor.withValues(alpha: 0.2),
-                              surfaceColor.withValues(alpha: 0.8),
-                              surfaceColor,
-                            ],
-                            stops: const [0.0, 0.5, 1.0],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                child: AnimeDetailBackground(
+                  url: useBackdrop ? _detail.backgroundUrl : _detail.coverUrl,
+                  cacheWidth: isWide ? 1280 : 300,
                 ),
               ),
               SafeArea(
@@ -432,9 +364,10 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
                               padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                               sliver: SliverToBoxAdapter(
                                 child: AnimeDetailHeader(
+                                  key: ObjectKey(widget.data),
                                   detail: _detail,
                                   collection: _collection,
-                                  onCollectionTap: _handleCollectionTap,
+                                  onCollectionTap: _editCollection,
                                   onSearchTap:
                                       widget.onSearchTap ?? _startWatching,
                                   searchLabel: widget.searchLabel,
@@ -525,10 +458,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
                                   ),
                                 ),
                                 const SizedBox(height: 12),
-                                _buildInfoSection(
-                                  _detail.infobox,
-                                  isWide: true,
-                                ),
+                                _buildInfoSection(preview: true),
                               ],
                             ),
                           ),
@@ -559,10 +489,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
     ));
 
     if (_detail.infobox.isNotEmpty) {
-      tabs.add((
-        '信息',
-        (_) => _wrapTabContent(_buildInfoSection(_detail.infobox)),
-      ));
+      tabs.add(('信息', (_) => _buildInfoSection()));
     }
 
     if (_detail.backdrops.isNotEmpty || _detail.posters.length > 1) {
@@ -767,11 +694,8 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
     );
   }
 
-  Widget _buildInfoSection(
-    List<Map<String, dynamic>> infobox, {
-    bool isWide = false,
-  }) {
-    final itemCount = infobox.length < 30 ? infobox.length : 30;
+  Widget _buildInfoSection({bool preview = false}) {
+    final infobox = _detail.infobox;
     final labelStyle = TextStyle(
       color: _subtitleColor,
       fontSize: 14,
@@ -785,41 +709,43 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
       fontWeight: FontWeight.w500,
       letterSpacing: 0.2,
     );
-    final dividerColor = _dividerColor;
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: isWide ? 0 : 20),
-      child: Column(
+    final divider = Divider(
+      color: _dividerColor,
+      height: 1,
+      thickness: 0.5,
+      indent: 106,
+    );
+    Widget row(Map<String, dynamic> item) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (var i = 0; i < itemCount; i++) ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 90,
-                    child: Text(infobox[i]['key'] as String, style: labelStyle),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Text(
-                      _formatInfoboxValue(infobox[i]['value']),
-                      style: valueStyle,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (i < itemCount - 1)
-              Divider(
-                color: dividerColor,
-                height: 1,
-                thickness: 0.5,
-                indent: 106,
-              ),
-          ],
+          SizedBox(
+            width: 90,
+            child: Text(item['key'] as String, style: labelStyle),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Text(_formatInfoboxValue(item['value']), style: valueStyle),
+          ),
         ],
       ),
+    );
+    if (preview) {
+      return Column(
+        children: [
+          for (var i = 0; i < infobox.length && i < 30; i++) ...[
+            if (i > 0) divider,
+            row(infobox[i]),
+          ],
+        ],
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      itemCount: infobox.length,
+      itemBuilder: (_, index) => row(infobox[index]),
+      separatorBuilder: (_, _) => divider,
     );
   }
 

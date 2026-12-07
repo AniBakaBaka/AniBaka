@@ -1,18 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:baka/app/navigation.dart';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/models/anime_filter.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/search/search_page.dart';
 import 'package:baka/pages/search/tag_page.dart';
 import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/models/series.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/source/runtime/source_operation.dart';
+import 'package:baka/widgets/search/tag_filter_sheet.dart';
+import 'package:baka/widgets/platform/tv/tv_search_page.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -21,6 +28,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _Repository extends SourceAdapterService {
   _Repository(super.catalog);
   late final ready = Completer<void>();
+  final catalogReads = <Completer<PlaybackRequest?>>[];
+
+  @override
+  Future<PlaybackRequest?> buildPlaybackRequest(
+    SourceSearchResult item, {
+    Map<String, dynamic> metadata = const {},
+  }) {
+    final result = Completer<PlaybackRequest?>();
+    catalogReads.add(result);
+    return result.future;
+  }
+
   final requests =
       <
         ({
@@ -63,6 +82,46 @@ void main() {
     addTearDown(repository.dispose);
   });
 
+  testWidgets('filter drafts apply or cancel on both layouts', (tester) async {
+    final tags = {'热血', 'TV'};
+    final original = AnimeFilter(tags: tags);
+    tags.clear();
+    expect(original, AnimeFilter(tags: {'TV', '热血'}));
+    expect(original.tags, ['TV', '热血']);
+    expect(() => original.tags.clear(), throwsUnsupportedError);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    for (final size in [const Size(420, 800), const Size(1100, 800)]) {
+      await tester.binding.setSurfaceSize(size);
+      AnimeFilter? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                result = await TagFilterSheet.show(context, original);
+              },
+              child: const Text('筛选'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('筛选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('重置'));
+      await tester.tap(find.byTooltip('关闭筛选'));
+      await tester.pumpAndSettle();
+      expect(result, isNull);
+      await tester.tap(find.text('筛选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('春季 · 4月'));
+      await tester.tap(find.text('应用筛选'));
+      await tester.pumpAndSettle();
+      expect(result!.tags, original.tags);
+      expect(result!.year, DateTime.now().year);
+      expect(result!.season, AnimeSeason.spring);
+    }
+  });
+
   testWidgets(
     'numeric gv links open the post API and share the normal search history',
     (tester) async {
@@ -91,6 +150,143 @@ void main() {
       repository.ready.complete();
     },
   );
+
+  testWidgets('TV 光标和遥控器移动不搜索，切换源复用同一个 gv 请求', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final paths = <String>[];
+    final response = Completer<http.Response>();
+    apiTransport = ApiTransport(
+      session: AccountSession(Instances.sp, refreshTokens: (_) async => null),
+      client: MockClient((request) {
+        paths.add(request.url.path);
+        return response.future;
+      }),
+      version: 'test',
+      credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
+    );
+    addTearDown(apiTransport.close);
+    repository.ready.complete();
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: TvSearchPage())),
+    );
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'gv73');
+    await tester.pump();
+    final clearIcon = tester.widget(find.byIcon(Icons.close));
+    tester.widget<TextField>(field).controller!.selection =
+        const TextSelection.collapsed(offset: 2);
+    await tester.pump();
+    expect(tester.widget(find.byIcon(Icons.close)), same(clearIcon));
+    expect(paths, isEmpty);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    Focus.of(tester.element(find.text('BGM'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(find.text('聚合搜索'))).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(paths, ['/post/73']);
+    response.complete(
+      http.Response('{"code":0,"data":{"id":73,"title":"Post"}}', 200),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Post'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(paths, ['/post/73']);
+    expect(repository.requests, isEmpty);
+
+    Focus.of(tester.element(find.byIcon(Icons.close))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(
+      Focus.of(tester.element(find.byIcon(Icons.search))).hasPrimaryFocus,
+      isTrue,
+    );
+    expect(find.text('搜索你想看的番剧'), findsOneWidget);
+  });
+
+  testWidgets('TV 搜索沿用指定的片源与关键词，连按结果只读取一次剧集目录', (tester) async {
+    Instances.isTV = true;
+    addTearDown(() => Instances.isTV = false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => NavigationService.toSearch(
+              context,
+              keyword: 'Show',
+              initialSource: 2,
+            ),
+            child: const Text('搜索'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('搜索'));
+    repository.ready.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(TvSearchPage), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'Show',
+    );
+    final request = repository.requests.single;
+    expect(request.key, sourceCatalog.enabledBuiltinSources.first.key);
+    expect(request.query, 'Show');
+    request.response.complete([
+      SourceSearchResult(
+        Series('s1', '匹配番剧'),
+        source: request.key,
+        displayName: '来源',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    Focus.of(tester.element(find.text('匹配番剧'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    expect(repository.catalogReads, hasLength(1));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    repository.catalogReads.single.complete(null);
+    await tester.pump();
+    expect(find.byType(TvSearchPage), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('returning from verification retries the selected search', (
+    tester,
+  ) async {
+    repository.ready.complete();
+    await tester.pumpWidget(
+      const MaterialApp(home: SearchPage(k: 'one', initialSource: 2)),
+    );
+    await tester.pump();
+    final first = repository.requests.single;
+    first.response.completeError(
+      SourceSearchVerificationRequired(
+        Uri.https('search.test', '/search', {'wd': 'one'}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('站点要求验证，打开搜索页'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('search.test'), findsOneWidget);
+    await tester.tap(find.text('完成并重试'));
+    await tester.pump();
+    expect(repository.requests, hasLength(2));
+    final retried = repository.requests.last;
+    expect((retried.key, retried.query), (first.key, first.query));
+    retried.response.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text('未找到结果'), findsOneWidget);
+  });
 
   testWidgets(
     'gv words use the selected source and retries retain the original result',
@@ -208,7 +404,7 @@ void main() {
         final offset = request.url.queryParameters['offset']!;
         offsets.add(offset);
         if (offset == '15' && offsets.length == 2) {
-          return http.Response('', 503);
+          return http.Response('', 429);
         }
         final rows = offset == '0' ? List.generate(15, (id) => {'id': id}) : [];
         return http.Response(jsonEncode({'data': rows}), 200);

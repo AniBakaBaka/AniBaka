@@ -37,22 +37,18 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
   int _index = 0;
   final _hovered = ValueNotifier(false);
   bool _hidden = BannerVisibility.isHidden;
-  bool _reduceMotion = false;
-  bool _tickerEnabled = true;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduceMotion = context.reduceMotion;
-    _tickerEnabled = TickerMode.valuesOf(context).enabled;
     _syncAutoplay();
   }
 
   @override
   void didUpdateWidget(covariant WindowsHeroBanner oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (identical(oldWidget.items, widget.items)) return;
     final count = widget.items.length;
+    if (oldWidget.items.length == count) return;
     _index = count == 0 ? 0 : _index.clamp(0, count - 1);
     _syncAutoplay();
   }
@@ -65,15 +61,16 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
   }
 
   void _syncAutoplay() {
-    _autoplay?.cancel();
-    if (!_tickerEnabled ||
-        _reduceMotion ||
+    if (!TickerMode.valuesOf(context).enabled ||
+        context.reduceMotion ||
         _hidden ||
         _hovered.value ||
         widget.items.length < 2) {
+      _autoplay?.cancel();
+      _autoplay = null;
       return;
     }
-    _autoplay = Timer.periodic(const Duration(seconds: 7), (_) {
+    _autoplay ??= Timer.periodic(const Duration(seconds: 7), (_) {
       final scroll = Scrollable.maybeOf(context, axis: Axis.vertical);
       if (scroll?.position.isScrollingNotifier.value ?? false) return;
       final sliver = context.findAncestorRenderObjectOfType<RenderSliver>();
@@ -86,6 +83,8 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
     final count = widget.items.length;
     if (count == 0) return;
     setState(() => _index = index % count);
+    _autoplay?.cancel();
+    _autoplay = null;
     _syncAutoplay();
   }
 
@@ -102,6 +101,7 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
     );
     if (!confirmed || !mounted) return;
     setState(() => _hidden = !_hidden);
+    _hovered.value = false;
     BannerVisibility.setHidden(_hidden);
     _syncAutoplay();
   }
@@ -333,12 +333,12 @@ class _SlideIndicator extends StatelessWidget {
 class WindowsSectionHeader extends StatelessWidget {
   final String title;
   final String? subtitle;
-  final List<Widget> trailing;
+  final Widget? action;
 
   const WindowsSectionHeader({
     required this.title,
     this.subtitle,
-    this.trailing = const [],
+    this.action,
     super.key,
   });
 
@@ -377,7 +377,8 @@ class WindowsSectionHeader extends StatelessWidget {
         ],
       ],
     );
-    if (trailing.isEmpty) return heading;
+    final action = this.action;
+    if (action == null) return heading;
 
     // 窄窗口下星期选择器与翻页按钮会挤占标题，改为放到标题下方。
     return LayoutBuilder(
@@ -387,7 +388,7 @@ class WindowsSectionHeader extends StatelessWidget {
             children: [
               Expanded(child: heading),
               const SizedBox(width: 12),
-              ...trailing,
+              action,
             ],
           );
         }
@@ -398,7 +399,7 @@ class WindowsSectionHeader extends StatelessWidget {
             const SizedBox(height: 12),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              child: Row(children: trailing),
+              child: action,
             ),
           ],
         );
@@ -502,7 +503,7 @@ class _Segment extends StatelessWidget {
 class WindowsShelf extends StatefulWidget {
   final String title;
   final String? subtitle;
-  final List<Widget> actions;
+  final Widget? action;
   final double height;
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
@@ -512,9 +513,6 @@ class WindowsShelf extends StatefulWidget {
   /// 条目为空时显示在货架区域内的内容。
   final Widget? placeholder;
 
-  /// 值变化时回到起点，例如切换星期或榜单。
-  final Object? resetKey;
-
   const WindowsShelf({
     required this.title,
     required this.height,
@@ -522,10 +520,9 @@ class WindowsShelf extends StatefulWidget {
     required this.itemBuilder,
     required this.gutter,
     this.subtitle,
-    this.actions = const [],
+    this.action,
     this.spacing = 18,
     this.placeholder,
-    this.resetKey,
     super.key,
   });
 
@@ -534,17 +531,11 @@ class WindowsShelf extends StatefulWidget {
 }
 
 class _WindowsShelfState extends State<WindowsShelf> {
-  final ScrollController _controller = ScrollController();
+  final ScrollController _controller = ScrollController(
+    keepScrollOffset: false,
+  );
   final ValueNotifier<(bool, bool)> _edges = ValueNotifier((false, false));
   final ValueNotifier<bool> _hover = ValueNotifier(false);
-
-  @override
-  void didUpdateWidget(covariant WindowsShelf oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.resetKey != widget.resetKey && _controller.hasClients) {
-      _controller.jumpTo(0);
-    }
-  }
 
   @override
   void dispose() {
@@ -629,7 +620,6 @@ class _WindowsShelfState extends State<WindowsShelf> {
         ),
       );
     }
-    final actions = widget.actions;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -638,12 +628,7 @@ class _WindowsShelfState extends State<WindowsShelf> {
           child: WindowsSectionHeader(
             title: widget.title,
             subtitle: widget.subtitle,
-            trailing: [
-              for (var i = 0; i < actions.length; i++) ...[
-                actions[i],
-                if (i < actions.length - 1) const SizedBox(width: 12),
-              ],
-            ],
+            action: widget.action,
           ),
         ),
         const SizedBox(height: 16),

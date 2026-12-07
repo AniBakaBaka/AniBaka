@@ -45,7 +45,16 @@ class _AppBottomNavigationState extends State<AppBottomNavigation> {
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(covariant AppBottomNavigation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.visible || widget.items.length != oldWidget.items.length) {
+      _dragIndex.value = null;
+    }
+  }
+
   void _onDragUpdate(Offset pos, double width) {
+    if (!widget.visible) return;
     final count = widget.items.length;
     final dx = Directionality.of(context) == TextDirection.rtl
         ? width - pos.dx - _padding
@@ -65,7 +74,7 @@ class _AppBottomNavigationState extends State<AppBottomNavigation> {
   }
 
   void _select(int index) {
-    if (index == widget.currentIndex) return;
+    if (!widget.visible || index == widget.currentIndex) return;
     HapticFeedback.lightImpact();
     widget.onTap(index);
   }
@@ -158,16 +167,23 @@ class _AppBottomNavigationState extends State<AppBottomNavigation> {
                       children: [
                         for (var i = 0; i < count; i++)
                           Expanded(
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () => _select(i),
-                              child: _NavItem(
-                                item: widget.items[i],
-                                selected: highlighted == i,
-                                color: highlighted == i
-                                    ? selectedColor
-                                    : unselectedColor,
-                                reduceMotion: reduceMotion,
+                            child: Semantics(
+                              selected: widget.currentIndex == i,
+                              button: true,
+                              child: InkWell(
+                                canRequestFocus: widget.visible,
+                                borderRadius: const BorderRadius.all(
+                                  Radius.circular(26),
+                                ),
+                                onTap: () => _select(i),
+                                child: _NavItem(
+                                  item: widget.items[i],
+                                  selected: highlighted == i,
+                                  color: highlighted == i
+                                      ? selectedColor
+                                      : unselectedColor,
+                                  reduceMotion: reduceMotion,
+                                ),
                               ),
                             ),
                           ),

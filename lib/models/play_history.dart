@@ -1,5 +1,6 @@
 /// 播放历史数据模型
 class PlayHistory {
+  final int? id;
   final int videoId;
   final String videoTitle;
   final String? videoCover;
@@ -17,6 +18,7 @@ class PlayHistory {
     required this.videoTitle,
     required this.videoDuration,
     required this.playProgress,
+    this.id,
     this.videoCover,
     this.episodeId,
     this.episodeTitle,
@@ -27,6 +29,7 @@ class PlayHistory {
   });
 
   factory PlayHistory.fromJson(Map<String, dynamic> json) => PlayHistory(
+    id: json['id'] as int?,
     videoId: json['video_id'] as int,
     videoTitle: json['video_title'] as String,
     videoCover: json['video_cover'] as String?,

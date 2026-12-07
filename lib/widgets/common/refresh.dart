@@ -39,9 +39,9 @@ class RefreshWrapper extends StatefulWidget {
 
 class _RefreshWrapperState extends State<RefreshWrapper> {
   final _refreshIndicatorKey = GlobalKey<RefreshIndicatorState>();
-  int? _loadingGeneration;
+  Future<void>? _pending;
   bool _hasMore = true;
-  int _loadMoreGeneration = 0;
+  int _revision = 0;
 
   @override
   void initState() {
@@ -76,28 +76,31 @@ class _RefreshWrapperState extends State<RefreshWrapper> {
   }
 
   void _resetLoadMore() {
+    _revision++;
+    _pending = null;
     _hasMore = true;
-    _loadMoreGeneration++;
   }
 
-  Future<void> _load({bool refresh = false}) async {
-    if (_loadingGeneration == _loadMoreGeneration || (!refresh && !_hasMore)) {
-      return;
-    }
-    final generation = _loadingGeneration = _loadMoreGeneration;
+  Future<void> _loadMore(int revision) async {
     try {
-      if (refresh) {
-        _hasMore = true;
-        await widget.onRefresh();
-      } else {
-        final hasMore = await widget.onLoadMore();
-        if (generation == _loadMoreGeneration) _hasMore = hasMore;
-      }
-    } catch (e) {
-      if (refresh) rethrow;
-      Log.w('Refresh', 'load more error: $e');
+      final more = await Future.sync(widget.onLoadMore);
+      if (revision == _revision) _hasMore = more;
+    } catch (error) {
+      Log.w('Refresh', 'load more error: $error');
     } finally {
-      if (_loadingGeneration == generation) _loadingGeneration = null;
+      if (revision == _revision) _pending = null;
+    }
+  }
+
+  Future<void> _refresh() async {
+    final revision = ++_revision;
+    // The current page owns its writes. Let it finish before replacing page one.
+    _hasMore = false;
+    try {
+      await _pending;
+      if (mounted && revision == _revision) await widget.onRefresh();
+    } finally {
+      if (revision == _revision) _resetLoadMore();
     }
   }
 
@@ -105,11 +108,13 @@ class _RefreshWrapperState extends State<RefreshWrapper> {
   Widget build(BuildContext context) {
     return RefreshIndicator(
       key: _refreshIndicatorKey,
-      onRefresh: () => _load(refresh: true),
+      onRefresh: _refresh,
       child: NotificationListener<ScrollNotification>(
         child: widget.child,
         onNotification: (event) {
-          if (approachesListEnd(event)) _load();
+          if (_hasMore && _pending == null && approachesListEnd(event)) {
+            _pending = _loadMore(_revision);
+          }
           return false;
         },
       ),

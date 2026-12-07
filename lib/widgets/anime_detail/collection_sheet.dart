@@ -20,15 +20,28 @@ const collectionStatusVisuals = <CollectionStatus, (Color, IconData, String)>{
 
 class CollectionStatusSheet extends StatelessWidget {
   final CollectionStatus? currentStatus;
-  final ValueChanged<CollectionStatus> onSelect;
-  final VoidCallback? onRemove;
+  final bool canRemove;
 
-  const CollectionStatusSheet({
+  const CollectionStatusSheet._({
     required this.currentStatus,
-    required this.onSelect,
-    this.onRemove,
-    super.key,
+    required this.canRemove,
   });
+
+  /// Closing the sheet has no result. Only the remove button returns a null status.
+  static Future<({CollectionStatus? status})?> show(
+    BuildContext context, {
+    required CollectionStatus? currentStatus,
+    required bool canRemove,
+    BoxConstraints? constraints,
+  }) => showModalBottomSheet<({CollectionStatus? status})>(
+    context: context,
+    constraints: constraints,
+    backgroundColor: Colors.transparent,
+    builder: (_) => CollectionStatusSheet._(
+      currentStatus: currentStatus,
+      canRemove: currentStatus != null && canRemove,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -88,6 +101,7 @@ class CollectionStatusSheet extends StatelessWidget {
                       children: [
                         for (final status in CollectionStatus.values)
                           _buildStatusChip(
+                            context,
                             status: status,
                             width: chipWidth,
                             isDark: isDark,
@@ -98,14 +112,14 @@ class CollectionStatusSheet extends StatelessWidget {
                   },
                 ),
               ),
-              if (onRemove != null) ...[
+              if (canRemove) ...[
                 const SizedBox(height: 12),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: GestureDetector(
                     onTap: () {
                       HapticFeedback.heavyImpact();
-                      onRemove!();
+                      Navigator.pop(context, (status: null));
                     },
                     child: Container(
                       width: double.infinity,
@@ -175,7 +189,8 @@ class CollectionStatusSheet extends StatelessWidget {
     );
   }
 
-  Widget _buildStatusChip({
+  Widget _buildStatusChip(
+    BuildContext context, {
     required CollectionStatus status,
     required double width,
     required bool isDark,
@@ -185,7 +200,7 @@ class CollectionStatusSheet extends StatelessWidget {
     return GestureDetector(
       onTap: () {
         HapticFeedback.selectionClick();
-        onSelect(status);
+        Navigator.pop(context, (status: status));
       },
       child: Container(
         width: width,

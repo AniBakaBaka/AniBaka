@@ -1,103 +1,46 @@
-import 'package:baka/instance.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 
-class AppShimmer extends StatefulWidget {
+class AppSkeletonizer extends StatelessWidget {
+  const AppSkeletonizer({required this.child, this.enabled = true, super.key});
+
   final Widget child;
-  final Color? baseColor;
-  final Color? highlightColor;
-  final Duration duration;
   final bool enabled;
 
-  const AppShimmer({
-    required this.child,
-    this.baseColor,
-    this.highlightColor,
-    this.duration = const Duration(milliseconds: 1400),
-    this.enabled = true,
-    super.key,
-  });
-
-  static Color defaultBaseColor(ThemeData theme) {
-    return theme.brightness == Brightness.dark
-        ? const Color(0xFF24262B)
-        : const Color(0xFFE7EAF0);
-  }
-
-  static Color defaultHighlightColor(ThemeData theme) {
-    return theme.brightness == Brightness.dark
-        ? const Color(0xFF343741)
-        : const Color(0xFFF8FAFC);
-  }
-
-  @override
-  State<AppShimmer> createState() => _AppShimmerState();
-}
-
-class _AppShimmerState extends State<AppShimmer> {
-  bool _usesClock = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _syncClock();
-  }
-
-  @override
-  void didUpdateWidget(covariant AppShimmer oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _syncClock();
-  }
-
-  @override
-  void dispose() {
-    if (_usesClock) _ShimmerClock.instance.detach();
-    super.dispose();
-  }
-
-  void _syncClock() {
-    final shouldUseClock =
-        widget.enabled &&
-        !context.reduceMotion &&
-        TickerMode.valuesOf(context).enabled;
-    if (_usesClock == shouldUseClock) return;
-    _usesClock = shouldUseClock;
-    if (shouldUseClock) {
-      _ShimmerClock.instance.attach();
-    } else {
-      _ShimmerClock.instance.detach();
-    }
-  }
+  static Color baseColor(ThemeData theme) => theme.brightness == Brightness.dark
+      ? const Color(0xFF24262B)
+      : const Color(0xFFE7EAF0);
 
   @override
   Widget build(BuildContext context) {
-    if (!_usesClock) return widget.child;
-
+    if (!enabled) return child;
     final theme = Theme.of(context);
-    final baseColor = widget.baseColor ?? AppShimmer.defaultBaseColor(theme);
-    final highlightColor =
-        widget.highlightColor ?? AppShimmer.defaultHighlightColor(theme);
-    final colors = [baseColor, highlightColor, baseColor];
-    final durationMicros = widget.duration.inMicroseconds;
-
-    return RepaintBoundary(
-      child: _ShimmerMask(
-        shaderCallback: (bounds) {
-          final elapsedMicros =
-              _ShimmerClock.instance.elapsed.value.inMicroseconds;
-          final progress = durationMicros <= 0
-              ? 1.0
-              : (elapsedMicros % durationMicros) / durationMicros;
-          return LinearGradient(
-            begin: Alignment.centerLeft,
-            end: Alignment.centerRight,
-            colors: colors,
-            stops: const [0.1, 0.5, 0.9],
-            transform: _ShimmerGradientTransform(progress),
-          ).createShader(bounds);
-        },
-        child: widget.child,
+    final base = baseColor(theme);
+    if (MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.valuesOf(context).enabled) {
+      return IgnorePointer(
+        child: ColorFiltered(
+          colorFilter: ColorFilter.mode(base, BlendMode.srcIn),
+          child: child,
+        ),
+      );
+    }
+    final highlight = theme.brightness == Brightness.dark
+        ? const Color(0xFF343741)
+        : const Color(0xFFF8FAFC);
+    final gradient = LinearGradient(
+      colors: [base, highlight, base],
+      stops: const [0.1, 0.5, 0.9],
+    );
+    return IgnorePointer(
+      child: RepaintBoundary(
+        child: _ShimmerMask(
+          shaderCallback: (bounds) => gradient.createShader(
+            bounds.translate(bounds.width * _RenderShimmerMask.offset, 0),
+          ),
+          child: RepaintBoundary(child: child),
+        ),
       ),
     );
   }
@@ -105,115 +48,43 @@ class _AppShimmerState extends State<AppShimmer> {
 
 class _ShimmerMask extends ShaderMask {
   const _ShimmerMask({required super.shaderCallback, required super.child})
-    : super(blendMode: BlendMode.srcATop);
+    : super(blendMode: BlendMode.srcIn);
 
   @override
-  RenderShaderMask createRenderObject(BuildContext context) {
-    return _RenderShimmerMask(shaderCallback: shaderCallback);
-  }
+  RenderShaderMask createRenderObject(BuildContext context) =>
+      _RenderShimmerMask(shaderCallback: shaderCallback);
 }
 
 class _RenderShimmerMask extends RenderShaderMask {
   _RenderShimmerMask({required super.shaderCallback})
-    : super(blendMode: BlendMode.srcATop);
+    : super(blendMode: BlendMode.srcIn);
+
+  // All visible masks share a ticker. The child layer survives each repaint.
+  static final _attached = <_RenderShimmerMask>{};
+  static const _period = Duration(milliseconds: 1400);
+  static double offset = -1;
+  static final _ticker = Ticker((elapsed) {
+    final phase = elapsed.inMicroseconds % _period.inMicroseconds;
+    offset = 2 * phase / _period.inMicroseconds - 1;
+    for (final mask in _attached) {
+      mask.markNeedsPaint();
+    }
+  });
 
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    // Clock ticks only invalidate paint; the widget subtree stays unchanged.
-    _ShimmerClock.instance.elapsed.addListener(markNeedsPaint);
+    _attached.add(this);
+    if (_attached.length == 1) _ticker.start();
   }
 
   @override
   void detach() {
-    _ShimmerClock.instance.elapsed.removeListener(markNeedsPaint);
-    super.detach();
-  }
-}
-
-class _ShimmerClock {
-  _ShimmerClock._();
-
-  static final instance = _ShimmerClock._();
-
-  final ValueNotifier<Duration> elapsed = ValueNotifier(Duration.zero);
-  int _users = 0;
-  int? _frameCallbackId;
-  Duration? _startedAt;
-
-  void attach() {
-    _users++;
-    if (_users == 1) _scheduleFrame();
-  }
-
-  void detach() {
-    if (_users == 0) return;
-    _users--;
-    if (_users != 0) return;
-
-    final callbackId = _frameCallbackId;
-    if (callbackId != null) {
-      SchedulerBinding.instance.cancelFrameCallbackWithId(callbackId);
+    _attached.remove(this);
+    if (_attached.isEmpty) {
+      _ticker.stop();
+      offset = -1;
     }
-    _frameCallbackId = null;
-    _startedAt = null;
-    elapsed.value = Duration.zero;
-  }
-
-  void _scheduleFrame() {
-    _frameCallbackId = SchedulerBinding.instance.scheduleFrameCallback(_tick);
-  }
-
-  void _tick(Duration timestamp) {
-    _frameCallbackId = null;
-    if (_users == 0) return;
-    final startedAt = _startedAt ??= timestamp;
-    elapsed.value = timestamp - startedAt;
-    if (_users > 0) _scheduleFrame();
-  }
-}
-
-class AppSkeletonizer extends StatelessWidget {
-  final Widget child;
-  final bool enabled;
-  final Color? baseColor;
-  final Color? highlightColor;
-
-  const AppSkeletonizer({
-    required this.child,
-    this.enabled = true,
-    this.baseColor,
-    this.highlightColor,
-    super.key,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    if (!enabled) return child;
-
-    final theme = Theme.of(context);
-    final base = baseColor ?? AppShimmer.defaultBaseColor(theme);
-
-    return IgnorePointer(
-      child: AppShimmer(
-        baseColor: base,
-        highlightColor: highlightColor,
-        child: ColorFiltered(
-          colorFilter: ColorFilter.mode(base, BlendMode.srcIn),
-          child: child,
-        ),
-      ),
-    );
-  }
-}
-
-class _ShimmerGradientTransform extends GradientTransform {
-  final double percent;
-
-  const _ShimmerGradientTransform(this.percent);
-
-  @override
-  Matrix4 transform(Rect bounds, {TextDirection? textDirection}) {
-    return Matrix4.translationValues(bounds.width * (percent * 2 - 1), 0, 0);
+    super.detach();
   }
 }

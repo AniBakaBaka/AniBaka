@@ -1,25 +1,39 @@
+import 'package:baka/core/account_session.dart';
+import 'package:baka/core/api_transport.dart';
+import 'package:baka/core/content_filter.dart';
+import 'package:baka/instance.dart';
 import 'package:baka/models/anime_schedule.dart';
 import 'package:baka/pages/schedule/schedule_service.dart';
 import 'package:baka/pages/schedule/update_schedule_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _Schedule extends ScheduleService {
   final requests = <int>[];
+  String episodePrefix = 'Episode';
+  final weeks = <DateTime, ScheduleWeek>{};
+  int loads = 0;
 
   @override
-  Future<ScheduleWeek> loadWeek(DateTime monday, {bool force = false}) async =>
-      ScheduleWeek(
+  Future<ScheduleWeek> loadWeek(DateTime monday, {bool force = false}) async {
+    loads++;
+    return weeks.putIfAbsent(
+      monday,
+      () => ScheduleWeek(
         days: [
           List.generate(
             100,
             (id) => ScheduleEntry(
               key: 'show-$id',
-              date: monday,
+              episodeDate: scheduleDate(monday),
               time: '12:00',
               post: {
                 'bgmId': id,
                 'title': 'Show $id',
+                'nsfw': id.isOdd,
                 'image': 'https://example.test/cover',
               },
             ),
@@ -28,7 +42,9 @@ class _Schedule extends ScheduleService {
         ],
         stale: false,
         checkedAt: null,
-      );
+      ),
+    );
+  }
 
   @override
   Future<Map<String, String>> loadEpisodeLabels(
@@ -37,11 +53,50 @@ class _Schedule extends ScheduleService {
     bool refresh = false,
   }) async {
     requests.add(id);
-    return {scheduleDate(monday): 'Episode $id'};
+    return {scheduleDate(monday): '$episodePrefix $id'};
   }
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'service requests both week boundaries and tolerates a calendar outage',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      Instances.sp = await SharedPreferences.getInstance();
+      late Uri timetable;
+      final client = MockClient((request) async {
+        if (request.url.path == '/p1/calendar') return http.Response('', 503);
+        timetable = request.url;
+        return http.Response(
+          '{"code":0,"data":{"source":{"checked_at":"2026-11-16T00:00:00Z","stale":false},"items":[],"events":[],"site_meta":{}}}',
+          200,
+        );
+      });
+      apiTransport = ApiTransport(
+        session: AccountSession(Instances.sp, refreshTokens: (_) async => null),
+        client: client,
+        version: 'test',
+        credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
+      );
+      addTearDown(client.close);
+      final week = await const ScheduleService().loadWeek(
+        DateTime.utc(2026, 11, 16),
+        force: true,
+      );
+      expect(timetable.path, '/api/v1/anime/schedule');
+      expect(timetable.queryParameters, {
+        'date': '2026-11-15',
+        'days': '9',
+        'tz': 'Asia/Shanghai',
+      });
+      expect(week.calendarUnavailable, isTrue);
+      expect(week.timingUnavailable, isFalse);
+      expect(week.days, hasLength(7));
+    },
+  );
+
   test(
     'midnight platform releases belong to one broadcast across the week boundary',
     () {
@@ -88,6 +143,9 @@ void main() {
             },
           ],
           'events': [
+            event(-1, '23:30'),
+            event(0, '00:10', platform: true),
+            event(0, '23:30'),
             event(1, '12:00', seconds: '00.25'),
             event(2, '12:00', seconds: '00.2501', platform: true),
             event(5, '23:30'),
@@ -100,13 +158,59 @@ void main() {
         },
       );
       expect(week.calendarUnavailable, isTrue);
-      expect(week.days[0], isEmpty);
+      expect(week.days[0].single.platforms, isEmpty);
       expect(week.days[1].single.platforms, isEmpty);
       expect(week.days[5].single.platforms.single.time, '次日 00:15');
       expect(week.days[6].single.platforms.single.time, '次日 00:20');
       expect(week.days[6].single.episodeDate, '2026-11-23');
     },
   );
+
+  testWidgets('refresh updates labels even when entries are reused', (
+    tester,
+  ) async {
+    final service = _Schedule();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UpdateSchedulePage(
+          service: service,
+          now: () => DateTime.utc(2026, 11, 16),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Episode 0'), findsOneWidget);
+    service.episodePrefix = 'Updated';
+    final refresh = tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh;
+    await Future.wait([refresh(), refresh()]);
+    await tester.pumpAndSettle();
+    expect(service.loads, 2);
+    expect(find.text('Updated 0'), findsOneWidget);
+    expect(service.requests.where((id) => id == 0), hasLength(2));
+  });
+
+  testWidgets('filter changes update the visible time group', (tester) async {
+    addTearDown(() => contentFilter.value = false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UpdateSchedulePage(
+          service: _Schedule(),
+          now: () => DateTime.utc(2026, 11, 16),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    contentFilter.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('同一时刻 · 50部'), findsOneWidget);
+    expect(find.text('Show 1'), findsNothing);
+    contentFilter.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('同一时刻 · 100部'), findsOneWidget);
+    expect(find.text('Show 1'), findsOneWidget);
+  });
 
   testWidgets(
     'resuming follows today across midnight and preserves a manually selected day',

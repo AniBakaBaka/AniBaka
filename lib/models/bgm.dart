@@ -101,12 +101,11 @@ String? resolveCoverImage(Map data, {BgmInfo? bgmInfo}) {
       _readContentImage(data['content']);
 }
 
-/// Convert once at the legacy card/page boundary; API caches keep upstream data.
-List<Map<String, dynamic>> convertBgmSubjectsToAppFormat(
-  List<Map<String, dynamic>> items, {
+/// Shared card format for Bangumi listings, calendar entries and related anime.
+Iterable<Map<String, dynamic>> convertBgmSubjectsToAppFormat(
+  Iterable<Map<String, dynamic>> items, {
   bool trending = false,
-}) {
-  final result = <Map<String, dynamic>>[];
+}) sync* {
   for (final item in items) {
     final subject = trending ? item['subject'] as Map<String, dynamic> : item;
 
@@ -120,27 +119,34 @@ List<Map<String, dynamic>> convertBgmSubjectsToAppFormat(
     // cards already handle a missing image and an unrated score.
     final images = subject['images'] as Map?;
     final imageUrl = trimmed(images?['large']) ?? '';
+    final relation = subject['relation'] as String?;
     final rating = subject['rating'] as Map?;
-    final converted = <String, dynamic>{
+    yield <String, dynamic>{
       'id': id,
       'title': title,
       'subtitle': nameCn != null && name != null && name != nameCn ? name : '',
       'bgmImageUrl': imageUrl,
       'bgmThumbnailUrl': ?trimmed(images?['common']),
-      'tag': '动画',
-      'sort': trending ? '推荐' : '',
-      'status': 'public',
-      'time': trimmed(subject['date']) ?? '',
+      'tag': relation ?? '动画',
+      'sort': relation != null
+          ? '番剧'
+          : trending
+          ? '推荐'
+          : '',
       'bgmId': id,
       'nsfw': subject['nsfw'] == true,
-      'score': BgmUtils.extractScore(rating) ?? 0.0,
-      'rank': toInt(rating?['rank']) ?? 0,
-      'summary': trimmed(subject['summary']) ?? '',
-      'eps': subject['eps'] ?? subject['total_episodes'] ?? 0,
       'source': 'bgm',
-      if (trending) 'info': trimmed(subject['info']) ?? '',
+      if (relation != null)
+        'info': relation
+      else ...{
+        'status': 'public',
+        'time': trimmed(subject['date']) ?? '',
+        'score': BgmUtils.extractScore(rating) ?? 0.0,
+        'rank': toInt(rating?['rank']) ?? 0,
+        'summary': trimmed(subject['summary']) ?? '',
+        'eps': subject['eps'] ?? subject['total_episodes'] ?? 0,
+        if (trending) 'info': trimmed(subject['info']) ?? '',
+      },
     };
-    result.add(converted);
   }
-  return result;
 }

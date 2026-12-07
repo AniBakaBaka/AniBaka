@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -16,10 +17,13 @@ enum AnimeSeason {
 
 enum AnimeFeed { recommended, latest, pure }
 
-/// 首页与筛选面板共用的查询条件；tags 由创建者提供只读列表。
+/// 标签按固定顺序保存，相同条件共用首页缓存。
 class AnimeFilter {
-  const AnimeFilter({this.year, this.season, this.tags = const []})
+  AnimeFilter({this.year, this.season, Set<String> tags = const {}})
     : assert(season == null || year != null),
+      tags = tags.isEmpty
+          ? const []
+          : UnmodifiableListView(tags.toList()..sort()),
       feed = null;
 
   const AnimeFilter._feed(this.feed)

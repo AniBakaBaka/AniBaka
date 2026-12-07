@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app_state.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/anime_schedule.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/pages/schedule/schedule_service.dart';
+import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,8 +14,12 @@ import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:url_launcher/url_launcher.dart';
 
 class UpdateSchedulePage extends StatefulWidget {
-  const UpdateSchedulePage({super.key, this.service, this.now});
-  final ScheduleService? service;
+  const UpdateSchedulePage({
+    super.key,
+    this.service = const ScheduleService(),
+    this.now,
+  });
+  final ScheduleService service;
   final DateTime Function()? now;
 
   @override
@@ -26,98 +30,79 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
     with WidgetsBindingObserver {
   static const _weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
   final _scrollController = ScrollController();
-  late final ScheduleService _service = widget.service ?? ScheduleService();
-  List<ScheduleEntry> _entries = const [];
-  late Future<Map<String, String>> Function(int) _episodeLabels;
-  late DateTime _today = scheduleToday(_now());
-  late DateTime _monday = _today.subtract(Duration(days: _today.weekday - 1));
+  final _episodeLabels = <int, Future<Map<String, String>>>{};
+  bool _refreshLabels = false;
+  DateTime get _currentDay =>
+      scheduleToday(widget.now?.call() ?? DateTime.now());
+  late DateTime _today = _currentDay;
+  DateTime get _monday => _today.subtract(Duration(days: _today.weekday - 1));
   late int _selectedDay = _today.weekday - 1;
   ScheduleWeek? _week;
-  bool _loading = true;
+  ({bool force, Future<ScheduleWeek> week})? _pending;
   String? _error;
-  int _loadGeneration = 0;
-
-  DateTime _now() => widget.now?.call() ?? DateTime.now();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    contentFilter.addListener(_filterChanged);
     unawaited(_loadSchedule());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    contentFilter.removeListener(_filterChanged);
     _scrollController.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && scheduleToday(_now()) != _today) {
+    if (state == AppLifecycleState.resumed && _currentDay != _today) {
       unawaited(_loadSchedule(force: true));
     }
   }
 
   Future<void> _loadSchedule({bool force = false}) async {
-    final generation = ++_loadGeneration;
-    final today = scheduleToday(_now());
+    final today = _currentDay;
     final monday = today.subtract(Duration(days: today.weekday - 1));
+    final weekChanged = monday != _monday;
+    final pending = _pending;
+    final request = pending == null || weekChanged || (force && !pending.force)
+        ? (force: force, week: widget.service.loadWeek(monday, force: force))
+        : pending;
     setState(() {
-      _loading = true;
+      _pending = request;
       _error = null;
-      if (monday != _monday || _selectedDay == _today.weekday - 1) {
+      if (weekChanged || _selectedDay == _today.weekday - 1) {
         _selectedDay = today.weekday - 1;
       }
-      if (monday != _monday) {
+      if (weekChanged) {
         _week = null;
+        _episodeLabels.clear();
       }
-      if (today != _today) _updateEntries();
       _today = today;
-      _monday = monday;
     });
     try {
-      final result = await _service.loadWeek(monday, force: force);
-      if (!mounted || generation != _loadGeneration) return;
+      final result = await request.week;
+      if (!mounted || request != _pending) return;
       setState(() {
         _week = result;
-        final labels = <int, Future<Map<String, String>>>{};
-        _episodeLabels = (id) => labels.putIfAbsent(
-          id,
-          () => _service.loadEpisodeLabels(id, monday, refresh: force),
-        );
-        _updateEntries();
-        _loading = false;
+        _episodeLabels.clear();
+        _refreshLabels = request.force;
+        _pending = null;
       });
     } catch (_) {
-      if (!mounted || generation != _loadGeneration) return;
+      if (!mounted || request != _pending) return;
       setState(() {
-        _loading = false;
+        _pending = null;
         _error = _week == null ? '暂时无法获取更新时间表' : '暂时无法刷新，正在显示上次排期';
       });
     }
   }
 
-  void _filterChanged() => setState(_updateEntries);
-
-  void _updateEntries() {
-    final entries = _week?.days[_selectedDay] ?? const <ScheduleEntry>[];
-    _entries = contentFilter.value
-        ? entries
-              .where((entry) => contentFilter.allows(entry.post))
-              .toList(growable: false)
-        : entries;
-  }
-
   void _selectDay(int day) {
     if (_selectedDay == day) return;
-    setState(() {
-      _selectedDay = day;
-      _updateEntries();
-    });
+    setState(() => _selectedDay = day);
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
     if (Get.isRegistered<AppState>()) Get.find<AppState>().showBottomNav(true);
   }
@@ -125,9 +110,6 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final entries = _entries;
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
@@ -196,59 +178,9 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
                               );
                             }
                           },
-                          child: CustomScrollView(
-                            controller: _scrollController,
-                            physics: const AlwaysScrollableScrollPhysics(
-                              parent: BouncingScrollPhysics(),
-                            ),
-                            slivers: [
-                              if (_week == null || entries.isEmpty)
-                                SliverFillRemaining(
-                                  hasScrollBody: false,
-                                  child: _empty(theme),
-                                )
-                              else ...[
-                                SliverPadding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    12,
-                                    12,
-                                    12,
-                                    0,
-                                  ),
-                                  sliver: SliverList.builder(
-                                    itemCount: entries.length,
-                                    addAutomaticKeepAlives: false,
-                                    itemBuilder: (_, index) =>
-                                        _buildTimelineEntry(
-                                          entries,
-                                          index,
-                                          theme,
-                                        ),
-                                  ),
-                                ),
-                                SliverToBoxAdapter(
-                                  child: Padding(
-                                    padding: EdgeInsets.fromLTRB(
-                                      16,
-                                      10,
-                                      16,
-                                      bottomInset + 24,
-                                    ),
-                                    child: Text(
-                                      _week!.timingUnavailable
-                                          ? '日历数据：Bangumi · 放送时间待确认'
-                                          : '排期数据：bangumi-data · 放送时间不代表片源已更新',
-                                      textAlign: TextAlign.center,
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: colors.onSurfaceVariant,
-                                            fontSize: 11,
-                                          ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
+                          child: ValueListenableBuilder<bool>(
+                            valueListenable: contentFilter,
+                            builder: _buildTimeline,
                           ),
                         ),
                       ),
@@ -260,6 +192,55 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildTimeline(BuildContext context, bool hideNsfw, Widget? _) {
+    final theme = Theme.of(context);
+    final day = _week?.days[_selectedDay] ?? const <ScheduleEntry>[];
+    final entries = hideNsfw
+        ? day.where((entry) => !ContentFilter.isNsfw(entry.post)).toList()
+        : day;
+    return CustomScrollView(
+      controller: _scrollController,
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
+      ),
+      slivers: [
+        if (entries.isEmpty)
+          SliverFillRemaining(hasScrollBody: false, child: _empty(theme))
+        else ...[
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            sliver: SliverList.builder(
+              itemCount: entries.length,
+              addAutomaticKeepAlives: false,
+              itemBuilder: (_, index) =>
+                  _buildTimelineEntry(entries, index, theme),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                10,
+                16,
+                MediaQuery.paddingOf(context).bottom + 24,
+              ),
+              child: Text(
+                _week!.timingUnavailable
+                    ? '日历数据：Bangumi · 放送时间待确认'
+                    : '排期数据：bangumi-data · 放送时间不代表片源已更新',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontSize: 11,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -284,7 +265,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
         const SizedBox(width: 6),
         Expanded(child: Text(notice, style: theme.textTheme.bodySmall)),
         TextButton(
-          onPressed: _loading ? null : () => _loadSchedule(force: true),
+          onPressed: _pending != null ? null : () => _loadSchedule(force: true),
           child: const Text('重试'),
         ),
       ],
@@ -293,10 +274,11 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
 
   Widget _buildWeekSelector(ThemeData theme) {
     final colors = theme.colorScheme;
-    final sunday = _monday.add(const Duration(days: 6));
+    final monday = _monday;
+    final sunday = monday.add(const Duration(days: 6));
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
     final range = Text(
-      '${_monday.month}.${_monday.day} — ${sunday.month}.${sunday.day}',
+      '${monday.month}.${monday.day} — ${sunday.month}.${sunday.day}',
       style: theme.textTheme.bodySmall?.copyWith(
         color: colors.onSurfaceVariant,
         fontSize: 10,
@@ -311,7 +293,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
             children: [
               Row(
                 children: List.generate(7, (day) {
-                  final date = _monday.add(Duration(days: day));
+                  final date = monday.add(Duration(days: day));
                   final selected = day == _selectedDay;
                   final color = selected
                       ? colors.primary
@@ -324,42 +306,39 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
                         key: ValueKey('schedule-day-$day'),
                         onTap: () => _selectDay(day),
                         borderRadius: BorderRadius.circular(6),
-                        child: Padding(
-                          padding: EdgeInsets.zero,
-                          child: Column(
-                            children: [
-                              Text(
-                                _weekdays[day],
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: color,
-                                  fontSize: 11,
-                                  height: 1.1,
-                                ),
+                        child: Column(
+                          children: [
+                            Text(
+                              _weekdays[day],
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: color,
+                                fontSize: 11,
+                                height: 1.1,
                               ),
-                              Text(
-                                '${date.day}',
-                                style: theme.textTheme.titleLarge?.copyWith(
-                                  color: color,
-                                  fontSize: 20,
-                                  height: 1.2,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                            ),
+                            Text(
+                              '${date.day}',
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                color: color,
+                                fontSize: 20,
+                                height: 1.2,
+                                fontWeight: FontWeight.w700,
                               ),
-                              Container(
-                                width: 28,
-                                height: 2,
-                                color: selected ? color : Colors.transparent,
+                            ),
+                            Container(
+                              width: 28,
+                              height: 2,
+                              color: selected ? color : Colors.transparent,
+                            ),
+                            Text(
+                              date == _today ? '今天' : ' ',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: color,
+                                fontSize: 10,
+                                height: 1.1,
                               ),
-                              Text(
-                                date == _today ? '今天' : ' ',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: color,
-                                  fontSize: 10,
-                                  height: 1.1,
-                                ),
-                              ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -394,7 +373,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (_loading && _week == null) ...[
+          if (_pending != null && _week == null) ...[
             const CircularProgressIndicator(),
             const SizedBox(height: 16),
             const Text('正在加载排期…'),
@@ -431,9 +410,16 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
     final lastInGroup =
         index + 1 == entries.length || entries[index + 1].time != time;
     var end = index + 1;
-    if (firstInGroup && time != null) {
-      while (end < entries.length && entries[end].time == time) {
-        end++;
+    if (firstInGroup && !lastInGroup && time != null) {
+      // 放送按时间排序，直接找出这一组的右边界。
+      var high = entries.length;
+      while (end < high) {
+        final mid = (end + high) ~/ 2;
+        if (entries[mid].time == time) {
+          end = mid + 1;
+        } else {
+          high = mid;
+        }
       }
     }
     final groupSize = end - index;
@@ -499,14 +485,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
                           ),
                         ),
                       ),
-                    _ScheduleRow(
-                      key: ObjectKey(entry),
-                      entry: entry,
-                      loadLabels: _episodeLabels,
-                      today: _today,
-                      compact: narrow || largeText,
-                      onPlatforms: _showPlatforms,
-                    ),
+                    _buildRow(entry, theme, narrow || largeText),
                     if (lastInGroup)
                       const SizedBox(height: 10)
                     else
@@ -572,7 +551,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
               if (_week?.checkedAt != null) ...[
                 const SizedBox(height: 12),
                 Text(
-                  '排期最近检查：${scheduleDate(_week!.checkedAt!.toUtc().add(const Duration(hours: 8)))}',
+                  '排期最近检查：${scheduleDate(scheduleToday(_week!.checkedAt!))}',
                 ),
               ],
               const SizedBox(height: 12),
@@ -640,69 +619,16 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
       ).showSnackBar(const SnackBar(content: Text('暂时无法打开链接')));
     }
   }
-}
 
-class _ScheduleRow extends StatefulWidget {
-  const _ScheduleRow({
-    required this.entry,
-    required this.loadLabels,
-    required this.today,
-    required this.compact,
-    required this.onPlatforms,
-    super.key,
-  });
-  final ScheduleEntry entry;
-  final Future<Map<String, String>> Function(int) loadLabels;
-  final DateTime today;
-  final bool compact;
-  final ValueChanged<ScheduleEntry> onPlatforms;
-
-  @override
-  State<_ScheduleRow> createState() => _ScheduleRowState();
-}
-
-class _ScheduleRowState extends State<_ScheduleRow> {
-  Future<Map<String, String>>? _labels;
-  ValueNotifier<bool>? _scrolling;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_labels != null || widget.entry.bgmId == null) return;
-    _scrolling?.removeListener(_loadWhenIdle);
-    _scrolling = Scrollable.of(context).position.isScrollingNotifier;
-    if (_scrolling!.value) {
-      _scrolling!.addListener(_loadWhenIdle);
-    } else {
-      _labels = widget.loadLabels(widget.entry.bgmId!);
-    }
-  }
-
-  void _loadWhenIdle() {
-    if (_scrolling!.value) return;
-    _scrolling!.removeListener(_loadWhenIdle);
-    setState(() {
-      _labels = widget.loadLabels(widget.entry.bgmId!);
-    });
-  }
-
-  @override
-  void dispose() {
-    _scrolling?.removeListener(_loadWhenIdle);
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+  Widget _buildRow(ScheduleEntry entry, ThemeData theme, bool compact) {
     final colors = theme.colorScheme;
-    final entry = widget.entry;
     final platforms = entry.platforms;
     final coverUrl =
+        entry.post['bgmThumbnailUrl'] as String? ??
         resolveCoverImage(entry.post) ??
         (entry.bgmId == null ? null : BgmUtils.bgmCoverProxyUrl(entry.bgmId!));
     final heroTag = 'schedule/${entry.key}';
-    final coverWidth = widget.compact ? 60.0 : 80.0;
+    final coverWidth = compact ? 60.0 : 80.0;
     void open() {
       if (entry.bgmId == null) {
         NavigationService.toSearch(context, keyword: entry.title);
@@ -764,34 +690,7 @@ class _ScheduleRowState extends State<_ScheduleRow> {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  FutureBuilder<Map<String, String>>(
-                    future: _labels,
-                    builder: (context, snapshot) {
-                      final label = snapshot.hasError
-                          ? '章节加载失败，下拉重试'
-                          : entry.bgmId != null &&
-                                snapshot.connectionState != ConnectionState.done
-                          ? '正在加载章节…'
-                          : snapshot.data?[entry.episodeDate ??
-                                    scheduleDate(entry.date)] ??
-                                (entry.date.isBefore(widget.today)
-                                    ? '未查到当日章节'
-                                    : '本集信息待公布');
-                      return Tooltip(
-                        message: label,
-                        child: Text(
-                          label,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: 12,
-                            height: 1.5,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                  _episodeLabel(entry, theme),
                   if (entry.premiereOnly)
                     Text(
                       '仅首播时间',
@@ -803,7 +702,7 @@ class _ScheduleRowState extends State<_ScheduleRow> {
                   InkWell(
                     onTap: platforms.isEmpty
                         ? null
-                        : () => widget.onPlatforms(entry),
+                        : () => _showPlatforms(entry),
                     borderRadius: BorderRadius.circular(4),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 2),
@@ -841,6 +740,50 @@ class _ScheduleRowState extends State<_ScheduleRow> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _episodeLabel(ScheduleEntry entry, ThemeData theme) {
+    Widget text(String label) => Tooltip(
+      message: label,
+      child: Text(
+        label,
+        maxLines: 3,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.bodySmall?.copyWith(
+          fontSize: 12,
+          height: 1.5,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+    final missing = _selectedDay < _today.weekday - 1 ? '未查到当日章节' : '本集信息待公布';
+    final id = entry.bgmId;
+    if (id == null) return text(missing);
+    Widget chapters() => FutureBuilder<Map<String, String>>(
+      future: _episodeLabels.putIfAbsent(
+        id,
+        () => widget.service.loadEpisodeLabels(
+          id,
+          _monday,
+          refresh: _refreshLabels,
+        ),
+      ),
+      builder: (_, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return text('正在加载章节…');
+        }
+        if (snapshot.hasError) return text('章节加载失败，下拉重试');
+        return text(snapshot.requireData[entry.episodeDate] ?? missing);
+      },
+    );
+    final scrolling = _scrollController.position.isScrollingNotifier;
+    if (!scrolling.value || _episodeLabels.containsKey(id)) return chapters();
+    return ValueListenableBuilder<bool>(
+      valueListenable: scrolling,
+      builder: (_, moving, _) => moving && !_episodeLabels.containsKey(id)
+          ? text('正在加载章节…')
+          : chapters(),
     );
   }
 }

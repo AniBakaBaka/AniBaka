@@ -337,22 +337,30 @@ Future<void> _saveImage(String url) async {
   }
 }
 
-Widget _image(ThemeData theme, String url, BoxConstraints constraints) =>
-    GestureDetector(
-      onTap: () => previewImage(url),
+class _CommentImage extends StatelessWidget {
+  const _CommentImage(this.url, this.constraints);
+
+  final String url;
+  final BoxConstraints constraints;
+
+  @override
+  Widget build(BuildContext context) {
+    final density = MediaQuery.devicePixelRatioOf(context);
+    return GestureDetector(
+      onTap: () => previewImage(context, url),
       onLongPress: () => _saveImage(url),
       child: Container(
         constraints: constraints,
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          color: AppShimmer.defaultBaseColor(theme),
+          color: AppSkeletonizer.baseColor(Theme.of(context)),
           borderRadius: BorderRadius.circular(12),
         ),
         child: Image(
           image: ResizeImage(
             CachedNetworkImageProvider(url),
-            width: (constraints.maxWidth * 2).round(),
-            height: (constraints.maxHeight * 2).round(),
+            width: (constraints.maxWidth * density).ceil(),
+            height: (constraints.maxHeight * density).ceil(),
             policy: ResizeImagePolicy.fit,
           ),
           fit: BoxFit.cover,
@@ -362,6 +370,8 @@ Widget _image(ThemeData theme, String url, BoxConstraints constraints) =>
         ),
       ),
     );
+  }
+}
 
 Widget _hint(ThemeData theme, IconData icon, String text) => Padding(
   padding: const EdgeInsets.symmetric(vertical: 40),
@@ -663,8 +673,7 @@ class _CommentCardState extends State<_CommentCard> {
           styleSheet: widget.markdownStyle,
           imageBuilder: (uri, _, _) => Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
-            child: _image(
-              theme,
+            child: _CommentImage(
               uri.toString(),
               const BoxConstraints(maxWidth: 240, maxHeight: 300),
             ),
@@ -994,7 +1003,10 @@ Widget _bgmTile(ThemeData theme, _BgmComment comment) => _tile(
           runSpacing: 8,
           children: [
             for (final url in comment.images)
-              _image(theme, url, BoxConstraints.tight(const Size.square(120))),
+              _CommentImage(
+                url,
+                const BoxConstraints.tightFor(width: 120, height: 120),
+              ),
           ],
         ),
       ),

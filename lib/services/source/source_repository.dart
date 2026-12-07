@@ -305,13 +305,23 @@ class SourceCatalog extends ChangeNotifier {
       <String, CustomSourceConfig>{};
   late final List<CustomSourceConfig> _customSourcesView;
   final Map<String, int> _customIndexById = <String, int>{};
-  final Map<String, int> _customIndexByName = <String, int>{};
   List<CustomSourceConfig> _enabledCustom = const [];
   Future<void>? _initialization;
 
   List<AdapterDescriptor> get builtinSources => _allSources;
   List<AdapterDescriptor> get enabledBuiltinSources => _enabledBuiltin;
   List<AdapterDescriptor> get quickSearchSources => _enabledBuiltin;
+  Iterable<({String key, String label})> get searchSources sync* {
+    for (final source in enabledBuiltinSources) {
+      yield (key: source.key, label: source.displayName);
+    }
+    for (final source in enabledCustomSources) {
+      yield (
+        key: AdapterRegistry.customSourceKey(source.id),
+        label: source.name,
+      );
+    }
+  }
 
   bool isBuiltinEnabled(String key) => !_disabledKeys.contains(key);
 
@@ -451,12 +461,10 @@ class SourceCatalog extends ChangeNotifier {
 
   void _rebuildCustomIndex() {
     _customIndexById.clear();
-    _customIndexByName.clear();
     final enabled = <CustomSourceConfig>[];
     for (var i = 0; i < _customSources.length; i++) {
       final source = _customSources[i];
       _customIndexById[source.id] = i;
-      _customIndexByName[source.name] = i;
       if (source.enabled) enabled.add(source);
     }
     _enabledCustom = UnmodifiableListView(enabled);
@@ -477,11 +485,6 @@ class SourceCatalog extends ChangeNotifier {
           key.substring(AdapterRegistry.customSourcePrefix.length),
         )
       : builtinSourceById(key);
-
-  CustomSourceConfig? customSourceByName(String name) {
-    final index = _customIndexByName[name];
-    return index == null ? null : _customSources[index];
-  }
 
   CustomSourceConfig? builtinOverrideById(String key) {
     final override = _builtinOverrides[key];

@@ -68,7 +68,7 @@ class HomeBannerImage extends StatefulWidget {
     required this.item,
     required this.cacheWidth,
     this.alignment = Alignment.center,
-  }) : super(key: ObjectKey(item));
+  }) : super(key: ValueKey((item['bgmId'] ?? item, item['backdropUrl'])));
 
   final Map item;
   final int cacheWidth;
@@ -123,8 +123,6 @@ class _SwiperBannerState extends State<SwiperBanner> {
   Timer? _timer;
   bool _showSwiper = !BannerVisibility.isHidden;
   bool _isInteracting = false;
-  bool _reduceVisualEffects = false;
-  bool _tickerEnabled = true;
 
   @override
   void didUpdateWidget(covariant SwiperBanner oldWidget) {
@@ -135,15 +133,13 @@ class _SwiperBannerState extends State<SwiperBanner> {
         ? 0
         : _currentIndexNotifier.value.clamp(0, widget.swiperData.length - 1);
     _resetCarousel(index);
-    _restartAutoPlay();
+    _syncAutoPlay();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduceVisualEffects = context.reduceMotion;
-    _tickerEnabled = TickerMode.valuesOf(context).enabled;
-    _restartAutoPlay();
+    _syncAutoPlay();
   }
 
   @override
@@ -154,16 +150,17 @@ class _SwiperBannerState extends State<SwiperBanner> {
     super.dispose();
   }
 
-  void _restartAutoPlay() {
-    _timer?.cancel();
-    if (_reduceVisualEffects ||
-        !_tickerEnabled ||
+  void _syncAutoPlay() {
+    if (context.reduceMotion ||
+        !TickerMode.valuesOf(context).enabled ||
         !_showSwiper ||
         widget.swiperData.length < 2) {
+      _timer?.cancel();
+      _timer = null;
       return;
     }
 
-    _timer = Timer.periodic(const Duration(seconds: 6), (_) {
+    _timer ??= Timer.periodic(const Duration(seconds: 6), (_) {
       if (_isInteracting ||
           !_carouselController.hasClients ||
           _carouselController.position.isScrollingNotifier.value) {
@@ -203,7 +200,7 @@ class _SwiperBannerState extends State<SwiperBanner> {
       _resetCarousel(_currentIndexNotifier.value);
     });
     BannerVisibility.setHidden(!_showSwiper);
-    _restartAutoPlay();
+    _syncAutoPlay();
   }
 
   @override
@@ -266,6 +263,7 @@ class _SwiperBannerState extends State<SwiperBanner> {
                 _currentIndexNotifier.value = index;
               },
               itemBuilder: (_, index) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: () {
                   MobileRouteBinding.useClip(context);
                   openBannerItem(context, widget.swiperData[index]);

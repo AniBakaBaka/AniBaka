@@ -31,9 +31,10 @@ class HomeController {
   final ValueNotifier<int> rankIndex = ValueNotifier(0);
   final filter = ValueNotifier(AnimeFilter.presets.first);
 
-  int _nextPage = 1;
+  int? _nextPage = 1;
+  bool get hasMore => _nextPage != null;
   int _feedRequest = 0;
-  bool _loadingFeed = false;
+  final loadingFeed = ValueNotifier(false);
   ({AnimeFilter filter, bool force, Future<bool> result})? _firstPage;
   bool _disposed = false;
 
@@ -68,6 +69,7 @@ class HomeController {
     _firstPage = null;
     ++_swipersRequest;
     feed.dispose();
+    loadingFeed.dispose();
     swipers.dispose();
     schedule.dispose();
     ranks.dispose();
@@ -100,19 +102,22 @@ class HomeController {
     if (first != null) {
       final ready = await first.result;
       if (request != _feedRequest) return !_disposed;
-      if (!ready) return false;
+      if (!ready) return hasMore;
     }
-    if (_loadingFeed) return true;
-    return _loadPage(_nextPage, request);
+    final page = _nextPage;
+    if (page == null) return false;
+    if (loadingFeed.value) return true;
+    await _loadPage(page, request);
+    return !_disposed && (request != _feedRequest || hasMore);
   }
 
   Future<bool> _loadPage(int page, int request, {bool force = false}) async {
-    _loadingFeed = true;
+    loadingFeed.value = true;
     try {
       final items = await _fetchFeed(filter.value, page, force: force);
       if (request != _feedRequest) return true;
+      _nextPage = items.isEmpty ? null : page + 1;
       if (page == 1 || items.isNotEmpty) {
-        _nextPage = page + 1;
         feed.addPage(items, reset: page == 1);
       }
       return items.isNotEmpty;
@@ -120,7 +125,7 @@ class HomeController {
       Log.w('Home', 'home feed page $page: $error');
       return false;
     } finally {
-      if (request == _feedRequest) _loadingFeed = false;
+      if (request == _feedRequest) loadingFeed.value = false;
     }
   }
 
@@ -150,7 +155,10 @@ class HomeController {
             limit: pageSize,
             offset: offset,
           );
-          return convertBgmSubjectsToAppFormat(subjects, trending: true);
+          return convertBgmSubjectsToAppFormat(
+            subjects,
+            trending: true,
+          ).toList();
         case AnimeFeed.latest:
         case null:
           final latest = selected.feed == AnimeFeed.latest;
@@ -163,7 +171,7 @@ class HomeController {
                 ? AnimeFilter(year: _now().year).airDate
                 : selected.airDate,
           );
-          return convertBgmSubjectsToAppFormat(subjects);
+          return convertBgmSubjectsToAppFormat(subjects).toList();
       }
     }
 
@@ -223,7 +231,7 @@ class HomeController {
           date != null &&
           !date.isBefore(season) &&
           date.isBefore(end);
-    }).toList();
+    });
     final seen = <int>{};
     final items = convertBgmSubjectsToAppFormat(candidates)
         .where(
@@ -247,7 +255,7 @@ class HomeController {
           sort: 'rank',
           airDate: _rankAirDateFilter(rankDays[index]),
         );
-        return convertBgmSubjectsToAppFormat(subjects);
+        return convertBgmSubjectsToAppFormat(subjects).toList();
       }, force: force);
       if (!_disposed) ranks.value = List.of(ranks.value)..[index] = items;
     } catch (error) {

@@ -1,17 +1,19 @@
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'package:baka/pages/search/search_controller.dart';
+import 'package:baka/pages/search/search_verification_page.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
+import 'package:baka/widgets/common/value_selector.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 
 class TvSearchPage extends StatefulWidget {
   final String? initialKeyword;
-  const TvSearchPage({this.initialKeyword, super.key});
+  final int? initialSource;
+  const TvSearchPage({this.initialKeyword, this.initialSource, super.key});
 
   @override
   State<TvSearchPage> createState() => _TvSearchPageState();
@@ -20,9 +22,10 @@ class TvSearchPage extends StatefulWidget {
 class _TvSearchPageState extends State<TvSearchPage> {
   late final _svc = AnimeSearchController(
     initialKeyword: widget.initialKeyword,
+    initialSource: widget.initialSource,
   );
   final _searchBoxFocusNode = FocusNode();
-  final _textFieldFocusNode = FocusNode();
+  final _textFieldFocusNode = FocusNode(skipTraversal: true);
 
   @override
   void dispose() {
@@ -32,200 +35,162 @@ class _TvSearchPageState extends State<TvSearchPage> {
     super.dispose();
   }
 
-  void _activateSearchField() async {
-    if (!_textFieldFocusNode.hasFocus) {
-      FocusScope.of(context).requestFocus(_textFieldFocusNode);
-    }
-    await SystemChannels.textInput.invokeMethod<void>('TextInput.show');
-  }
-
-  void _finishSearchEditing() {
-    if (_textFieldFocusNode.hasFocus) _textFieldFocusNode.unfocus();
-    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
-    if (!_searchBoxFocusNode.hasFocus) _searchBoxFocusNode.requestFocus();
-  }
-
   @override
   Widget build(BuildContext context) {
-    return Focus(
-      canRequestFocus: false,
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              flex: 4,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: context.tvHighlightColor(0.04),
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(
-                    color: context.tvHighlightColor(0.08),
-                    width: 1,
-                  ),
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            flex: 4,
+            child: Container(
+              decoration: BoxDecoration(
+                color: context.tvHighlightColor(0.04),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: context.tvHighlightColor(0.08),
+                  width: 1,
                 ),
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '搜索中心',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                        color: context.tvTextColor,
-                      ),
+              ),
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '搜索中心',
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      color: context.tvTextColor,
                     ),
-                    const SizedBox(height: 20),
+                  ),
+                  const SizedBox(height: 20),
 
-                    TvFocusable(
-                      focusNode: _searchBoxFocusNode,
-                      onPressed: _activateSearchField,
-                      borderRadius: BorderRadius.circular(16),
-                      enableScale: false,
-                      enableGlow: false,
-                      child: Container(
-                        height: 52,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        decoration: BoxDecoration(
-                          color: context.tvHighlightColor(0.06),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: context.tvHighlightColor(0.1),
-                          ),
+                  TvFocusable(
+                    focusNode: _searchBoxFocusNode,
+                    autofocus: true,
+                    onPressed: _textFieldFocusNode.requestFocus,
+                    borderRadius: BorderRadius.circular(16),
+                    focusScale: 1,
+                    enableGlow: false,
+                    child: Container(
+                      height: 52,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      decoration: BoxDecoration(
+                        color: context.tvHighlightColor(0.06),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: context.tvHighlightColor(0.1),
                         ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.search,
-                              color: context.tvTextSecondaryColor,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: TextField(
-                                controller: _svc.input,
-                                focusNode: _textFieldFocusNode,
-                                style: TextStyle(
-                                  color: context.tvTextColor,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.search,
+                            color: context.tvTextSecondaryColor,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: _svc.input,
+                              focusNode: _textFieldFocusNode,
+                              style: TextStyle(
+                                color: context.tvTextColor,
+                                fontSize: 16,
+                              ),
+                              decoration: InputDecoration(
+                                hintText: '输入关键词搜索...',
+                                hintStyle: TextStyle(
+                                  color: context.tvTextHintColor,
                                   fontSize: 16,
                                 ),
-                                decoration: InputDecoration(
-                                  hintText: '输入关键词搜索...',
-                                  hintStyle: TextStyle(
-                                    color: context.tvTextHintColor,
-                                    fontSize: 16,
-                                  ),
-                                  border: InputBorder.none,
-                                  isDense: true,
-                                  contentPadding: EdgeInsets.zero,
-                                ),
-                                onTap: _activateSearchField,
-                                onEditingComplete: _finishSearchEditing,
-                                onSubmitted: (_) {
-                                  _svc.submit();
-                                  _finishSearchEditing();
-                                },
-                                textInputAction: TextInputAction.search,
+                                border: InputBorder.none,
+                                isDense: true,
+                                contentPadding: EdgeInsets.zero,
                               ),
+                              onEditingComplete:
+                                  _searchBoxFocusNode.requestFocus,
+                              onSubmitted: (_) => _svc.submit(),
+                              textInputAction: TextInputAction.search,
                             ),
-                            ValueListenableBuilder<TextEditingValue>(
-                              valueListenable: _svc.input,
-                              builder: (_, value, _) {
-                                if (value.text.isEmpty) {
-                                  return const SizedBox.shrink();
-                                }
-                                return TvFocusable(
-                                  onPressed: () {
-                                    _svc.input.clear();
-                                    _svc.submit();
-                                  },
-                                  borderRadius: BorderRadius.circular(12),
-                                  enableScale: false,
-                                  enableBorder: false,
-                                  enableGlow: false,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(4),
-                                    child: Icon(
-                                      Icons.close,
-                                      color: context.tvTextSecondaryColor,
-                                      size: 18,
-                                    ),
+                          ),
+                          ValueSelector<TextEditingValue, bool>(
+                            valueListenable: _svc.input,
+                            select: (value) => value.text.isNotEmpty,
+                            builder: (_, hasText) {
+                              if (!hasText) {
+                                return const SizedBox.shrink();
+                              }
+                              return TvFocusable(
+                                onPressed: () {
+                                  _searchBoxFocusNode.requestFocus();
+                                  _svc.submit('');
+                                },
+                                borderRadius: BorderRadius.circular(12),
+                                focusScale: 1,
+                                enableGlow: false,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
+                                  child: Icon(
+                                    Icons.close,
+                                    color: context.tvTextSecondaryColor,
+                                    size: 18,
                                   ),
-                                );
-                              },
-                            ),
-                          ],
-                        ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
                       ),
-                    ),
-
-                    const SizedBox(height: 24),
-                    Text(
-                      '搜索源选择',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: context.tvTextSecondaryColor,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _buildSourceChips(),
-
-                    const SizedBox(height: 24),
-                    Expanded(child: _buildRecentHistoryView()),
-                  ],
-                ),
-              ),
-            ),
-
-            const SizedBox(width: 24),
-
-            Expanded(
-              flex: 6,
-              child: ValueListenableBuilder(
-                valueListenable: _svc.status,
-                builder: (_, status, _) => switch (status) {
-                  SearchStatus.history => _buildPlaceholderView(),
-                  SearchStatus.failed => Center(
-                    child: TvFocusableChip(
-                      label: '搜索失败，点击重试',
-                      onPressed: _svc.submit,
                     ),
                   ),
-                  _ => _buildResultsArea(status == SearchStatus.loading),
-                },
+
+                  const SizedBox(height: 24),
+                  Text(
+                    '搜索源选择',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: context.tvTextSecondaryColor,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildSourceChips(),
+
+                  const SizedBox(height: 24),
+                  Expanded(child: _buildRecentHistoryView()),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+
+          const SizedBox(width: 24),
+
+          Expanded(flex: 6, child: _buildResultsArea()),
+        ],
       ),
     );
   }
 
-  Widget _buildSourceChips() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: ValueListenableBuilder(
-        valueListenable: _svc.sources,
-        builder: (_, sources, _) => Row(
-          children: [
-            for (var index = 0; index < sources.items.length; index++)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: TvFocusableChip(
-                  label: sources.items[index].label,
-                  isSelected: sources.selected == index,
-                  fontSize: 13,
-                  onPressed: () => _svc.selectSource(index),
-                ),
-              ),
-          ],
+  Widget _buildSourceChips() => SizedBox(
+    height: MediaQuery.textScalerOf(context).scale(13) * 1.5 + 28,
+    child: ValueListenableBuilder(
+      valueListenable: _svc.sources,
+      builder: (_, sources, _) => ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: sources.items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (_, index) => TvFocusableChip(
+          label: sources.items[index].label,
+          isSelected: index == sources.selected,
+          fontSize: 13,
+          onPressed: () => _svc.selectSource(index),
         ),
       ),
-    );
-  }
+    ),
+  );
 
   Widget _buildRecentHistoryView() {
     return ValueListenableBuilder<List<String>>(
@@ -247,11 +212,13 @@ class _TvSearchPageState extends State<TvSearchPage> {
                 ),
                 const Spacer(),
                 TvFocusable(
-                  onPressed: _svc.clearHistory,
+                  onPressed: () {
+                    _searchBoxFocusNode.requestFocus();
+                    _svc.clearHistory();
+                  },
                   borderRadius: BorderRadius.circular(12),
-                  enableScale: false,
+                  focusScale: 1,
                   enableGlow: false,
-                  enableBorder: false,
                   child: const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     child: Text(
@@ -272,12 +239,10 @@ class _TvSearchPageState extends State<TvSearchPage> {
                   children: [
                     for (final item in history)
                       TvFocusableChip(
+                        key: ValueKey(item),
                         label: item,
                         fontSize: 13,
-                        onPressed: () {
-                          _svc.input.text = item;
-                          _svc.submit();
-                        },
+                        onPressed: () => _svc.submit(item),
                       ),
                   ],
                 ),
@@ -289,76 +254,44 @@ class _TvSearchPageState extends State<TvSearchPage> {
     );
   }
 
-  Widget _buildPlaceholderView() {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+  Widget _buildResultsArea() => ValueListenableBuilder(
+    valueListenable: _svc.results,
+    builder: (context, results, _) {
+      if (results.isEmpty) {
+        return ValueListenableBuilder(
+          valueListenable: _svc.status,
+          builder: (_, status, _) => switch (status) {
+            SearchStatus.history => _message(
+              Icons.search_rounded,
+              '搜索你想看的番剧',
+              '左侧选择好搜索源，输入剧名或角色',
+            ),
+            SearchStatus.loading => const Center(child: Text('正在搜索…')),
+            SearchStatus.failed => Center(
+              child: TvFocusableChip(
+                label: _svc.verificationPage != null
+                    ? '站点要求验证，打开搜索页'
+                    : '搜索失败，点击重试',
+                onPressed: _svc.verificationPage != null
+                    ? () => verifySearch(context, _svc)
+                    : _svc.submit,
+              ),
+            ),
+            SearchStatus.done => _message(
+              Icons.search_off_rounded,
+              '未找到相关结果',
+              '请尝试更换搜索词或选择其他源',
+            ),
+          },
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.search_rounded, color: context.tvTextHintColor, size: 64),
-          const SizedBox(height: 16),
-          Text(
-            '搜索你想看的番剧',
-            style: TextStyle(
-              color: context.tvTextColor,
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '左侧选择好搜索源，输入剧名或角色',
-            style: TextStyle(color: context.tvTextHintColor, fontSize: 13),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildResultsArea(bool isLoading) {
-    return ValueListenableBuilder(
-      valueListenable: _svc.results,
-      builder: (context, results, _) {
-        if (isLoading && results.isEmpty) {
-          return const Center(child: Text('正在搜索…'));
-        }
-
-        if (results.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.search_off_rounded,
-                  color: context.tvTextHintColor,
-                  size: 64,
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  '未找到相关结果',
-                  style: TextStyle(
-                    color: context.tvTextHintColor,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '请尝试更换搜索词或选择其他源',
-                  style: TextStyle(
-                    color: context.tvTextHintColor,
-                    fontSize: 13,
-                  ),
-                ),
-              ],
-            ),
-          );
-        }
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              isLoading
+          ValueListenableBuilder(
+            valueListenable: _svc.status,
+            builder: (_, status, _) => Text(
+              status == SearchStatus.loading
                   ? '已找到 ${results.length} 项，正在搜索其他源…'
                   : '搜索结果 (${results.length})',
               style: TextStyle(
@@ -367,29 +300,48 @@ class _TvSearchPageState extends State<TvSearchPage> {
                 color: context.tvTextColor,
               ),
             ),
-            const SizedBox(height: 16),
-            Expanded(
-              child: FocusTraversalGroup(
-                policy: ReadingOrderTraversalPolicy(),
-                child: GridView.builder(
-                  physics: const BouncingScrollPhysics(),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 4,
-                    childAspectRatio: 0.55,
-                    crossAxisSpacing: 16,
-                    mainAxisSpacing: 24,
-                  ),
-                  itemCount: results.length,
-                  itemBuilder: (context, index) =>
-                      _TvSearchResultCard(results[index]),
-                ),
+          ),
+          const SizedBox(height: 16),
+          Expanded(
+            child: GridView.builder(
+              physics: const BouncingScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 4,
+                childAspectRatio: 0.55,
+                crossAxisSpacing: 16,
+                mainAxisSpacing: 24,
               ),
+              itemCount: results.length,
+              itemBuilder: (_, index) => _TvSearchResultCard(results[index]),
             ),
-          ],
-        );
-      },
-    );
-  }
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _message(IconData icon, String title, String hint) => Center(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, color: context.tvTextHintColor, size: 64),
+        const SizedBox(height: 16),
+        Text(
+          title,
+          style: TextStyle(
+            color: context.tvTextColor,
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          hint,
+          style: TextStyle(color: context.tvTextHintColor, fontSize: 13),
+        ),
+      ],
+    ),
+  );
 }
 
 class _TvSearchResultCard extends StatelessWidget {

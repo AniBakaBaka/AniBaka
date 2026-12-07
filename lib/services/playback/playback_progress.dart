@@ -36,17 +36,13 @@ class PlaybackProgress {
     required bool rememberPosition,
     bool seeked = false,
   }) async {
-    if (timeline.duration <= Duration.zero || timeline.seeking) return;
+    if (timeline.duration <= Duration.zero) return;
     final position = timeline.position;
-    if (seeked) _pendingStart = Duration.zero;
-    // Opening with a start offset may emit zero before the native seek settles.
-    if (_pendingStart > Duration.zero) {
-      if (position + const Duration(seconds: 1) < _pendingStart) return;
-      _pendingStart = Duration.zero;
-    }
-    if (position < Duration.zero || (!seeked && position == Duration.zero)) {
+    if (position < Duration.zero ||
+        (!seeked && (position == Duration.zero || position < _pendingStart))) {
       return;
     }
+    _pendingStart = Duration.zero;
     final snapshot = (
       position: position,
       duration: timeline.duration,
@@ -70,8 +66,6 @@ class PlaybackProgress {
       if (request.source != '_local')
         history.saveHistory(
           request: request,
-          episodeIndex: request.episodeIndex ?? 0,
-          urlIndex: request.lineIndex ?? 1,
           positionMs: position.inMilliseconds,
           durationMs: timeline.duration.inMilliseconds,
           bgmId: bgmId,

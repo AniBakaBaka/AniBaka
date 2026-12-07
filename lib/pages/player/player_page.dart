@@ -51,11 +51,15 @@ class PlayerPage extends StatefulWidget {
     super.key,
     this.posIndex,
     this.autoMatch = false,
+    this.searchController,
   });
 
   final PlaybackRequest request;
   final int? posIndex;
   final bool autoMatch;
+
+  /// The player owns the search that produced this request.
+  final VideoSourceSearchController? searchController;
 
   @override
   State<StatefulWidget> createState() => _PlayerPageState();
@@ -514,8 +518,6 @@ class _PlayerPageState extends State<PlayerPage>
               .rememberEpisode(
                 request: content.request,
                 bgmId: bgmId,
-                episodeIndex: content.currPlayIndex,
-                urlIndex: content.currUrl,
                 episodeNumber: episodeNumber,
               )
               .catchError((Object error) => Log.w('Player', '记录选集失败: $error')),
@@ -867,27 +869,17 @@ class _PlayerPageState extends State<PlayerPage>
       final current = _collectionStatus;
       final wide = MediaQuery.sizeOf(context).width >= 700;
       HapticFeedback.selectionClick();
-      final picked = await showModalBottomSheet<Object?>(
-        context: context,
-        backgroundColor: Colors.transparent,
-        builder: (ctx) {
-          final sheet = CollectionStatusSheet(
-            currentStatus: current,
-            onSelect: (status) => Navigator.pop(ctx, status),
-            onRemove: current == null || collections.isBangumiMode
-                ? null
-                : () => Navigator.pop(ctx, _CollectionAction.remove),
-          );
-          return wide
-              ? Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [SizedBox(width: 460, child: sheet)],
-                )
-              : sheet;
-        },
+      final request = _content.request;
+      final picked = await CollectionStatusSheet.show(
+        context,
+        currentStatus: current,
+        canRemove: !collections.isBangumiMode,
+        constraints: wide ? const BoxConstraints(maxWidth: 460) : null,
       );
-      if (!mounted || picked == null) return;
-      final status = picked is CollectionStatus ? picked : null;
+      if (!mounted || picked == null || !identical(request, _content.request)) {
+        return;
+      }
+      final status = picked.status;
       if (status == current) {
         showSnackBar(current == null ? '还没有收藏' : '已经是「${current.label}」了');
         return;

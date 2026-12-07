@@ -12,6 +12,7 @@ import 'package:baka/models/token_response.dart';
 import 'package:baka/models/download_task.dart';
 import 'package:baka/models/playback_episode.dart';
 import 'package:baka/models/playback_request.dart';
+import 'package:baka/models/playback_state.dart';
 import 'package:baka/models/skip_segment.dart';
 import 'package:baka/pages/player/dlna_page.dart';
 import 'package:baka/services/collection/collection_repository.dart';
@@ -19,6 +20,7 @@ import 'package:baka/services/download/download_manager.dart';
 import 'package:baka/services/playback/history_repository.dart';
 import 'package:baka/services/playback/danmaku_controller.dart';
 import 'package:baka/services/playback/playback_content.dart';
+import 'package:baka/services/playback/playback_progress.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/source_adapter.dart';
@@ -242,8 +244,6 @@ void main() {
         );
         await historyRepository.saveHistory(
           request: original,
-          episodeIndex: 0,
-          urlIndex: 1,
           positionMs: 60000,
           durationMs: 1200000,
           bgmEpisodeSort: 9,
@@ -275,8 +275,6 @@ void main() {
         expect(resumePosition(), Duration.zero);
         await historyRepository.saveHistory(
           request: reordered,
-          episodeIndex: 0,
-          urlIndex: 1,
           positionMs: 30000,
           durationMs: 1200000,
           bgmEpisodeSort: 7,
@@ -287,6 +285,71 @@ void main() {
         );
       },
     );
+
+    test('选择删除仅提交所选作品的云端记录 ID，失败可重试', () async {
+      final box = await Hive.openBox<List>(
+        AppStorage.playHistoryBoxName,
+        bytes: Uint8List(0),
+      );
+      addTearDown(box.close);
+      await historyRepository.session.login(
+        const TokenResponse('access'),
+        const AppUser(id: 1, name: 'user', qq: '', sign: '', level: 0),
+      );
+      final selected = {
+        'id': 'adapter-id',
+        'source': 'a',
+        'title': 'Show',
+        'index': 1,
+      };
+      final other = {'id': 'other', 'bgmId': 84, 'title': 'Show', 'index': 0};
+      final known = {...selected, 'bgmId': 42, 'index': 0};
+      await box.putAll({
+        'history': [selected, known, other],
+        'resume': [known, other],
+      });
+      final rows = [
+        for (final (id, bgm, ep) in [(111, 42, 1), (222, 42, 2), (333, 84, 1)])
+          {
+            'id': id,
+            'bgm_id': bgm,
+            'video_id': bgm,
+            'video_title': 'Show',
+            'episode_id': ep,
+            'play_progress': 30,
+            'video_duration': 60,
+          },
+      ];
+      var fail = true;
+      _recordRequestPaths((request) {
+        if (request.method == 'GET') {
+          return _jsonResponse({
+            'code': 0,
+            'data': {'list': rows},
+          });
+        }
+        expect(request.url.path, '/api/v1/play-history/batch-delete');
+        expect(jsonDecode(request.body)['ids'], unorderedEquals([111, 222]));
+        return _jsonResponse(
+          fail
+              ? {'code': 500}
+              : {
+                  'code': 0,
+                  'data': {'count': 2},
+                },
+        );
+      });
+      final selection = historyRepository.getHistoryList().take(2).toList();
+      await expectLater(
+        historyRepository.deleteHistory(selection),
+        throwsA(isA<ApiException>()),
+      );
+      expect(box.get('history'), hasLength(3));
+      fail = false;
+      await historyRepository.deleteHistory(selection);
+      expect(box.get('history'), [other]);
+      expect(box.get('resume'), [other]);
+    });
 
     test(
       'finished history advances in episode order and stops at the finale',
@@ -320,6 +383,42 @@ void main() {
       },
     );
 
+    test('短片确实播完也记历史，续播起点前只接受明确的跳转', () async {
+      await Hive.openBox<List>(
+        AppStorage.playHistoryBoxName,
+        bytes: Uint8List(0),
+      );
+      await Hive.openBox<Map>(
+        AppStorage.videoProgressBoxName,
+        bytes: Uint8List(0),
+      );
+      addTearDown(Hive.close);
+      final request = PlaybackRequest(
+        source: 'internal',
+        metadata: const {'id': 5},
+      );
+      final progress = PlaybackProgress(
+        history: historyRepository,
+        request: request,
+        videoKey: '5_0_1',
+        nsfw: false,
+        start: const Duration(seconds: 8),
+      );
+      const timeline = PlaybackTimelineState(duration: Duration(seconds: 8));
+      await progress.save(
+        timeline.copyWith(position: const Duration(milliseconds: 7500)),
+        rememberPosition: true,
+      );
+      expect(AppStorage.videoProgressBox.get('5_0_1'), isNull);
+      await progress.save(
+        timeline.copyWith(position: timeline.duration),
+        rememberPosition: true,
+      );
+      expect(historyRepository.getHistoryList().single['isFinished'], isTrue);
+      await progress.save(timeline, rememberPosition: true, seeked: true);
+      expect(historyRepository.getHistoryList().single['position'], 0);
+    });
+
     test('不同源未绑定的同名同编号作品分别保留续播选集', () async {
       await Hive.openBox<List>(
         AppStorage.playHistoryBoxName,
@@ -328,21 +427,14 @@ void main() {
       addTearDown(Hive.close);
       final a = PlaybackRequest(
         source: 'a',
+        episodeIndex: 3,
+        lineIndex: 2,
         metadata: {'id': 1, 'title': 'Show'},
       );
       final b = PlaybackRequest(source: 'b', metadata: a.metadata);
-      await historyRepository.rememberEpisode(
-        request: a,
-        episodeIndex: 3,
-        episodeNumber: 4,
-        urlIndex: 2,
-      );
+      await historyRepository.rememberEpisode(request: a, episodeNumber: 4);
       expect(historyRepository.getResumeSelection(b), isNull);
-      await historyRepository.rememberEpisode(
-        request: b,
-        episodeIndex: 0,
-        urlIndex: 1,
-      );
+      await historyRepository.rememberEpisode(request: b);
       expect(historyRepository.getResumeSelection(a)?.lineIndex, 2);
       expect(historyRepository.getResumeSelection(b)?.episodeIndex, 0);
       await AppStorage.playHistoryBox.delete('resume');

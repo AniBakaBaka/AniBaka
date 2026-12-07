@@ -11,6 +11,7 @@ import 'package:baka/instance.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/models/page.dart';
 import 'package:baka/pages/library/library_page.dart';
+import 'package:baka/widgets/anime_detail/anime_detail_placeholder.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/models/anime_history_group.dart';
@@ -102,7 +103,12 @@ class _SampleHistory extends HistoryRepository {
   _SampleHistory(super.session, super.bangumi, this.records);
   final List<HistoryRecord> records;
   @override
-  List<HistoryRecord> getHistoryList() => records;
+  List<HistoryRecord> getHistoryList() {
+    reads++;
+    return records;
+  }
+
+  int reads = 0;
 }
 
 class _EmptyCollectionsApi extends BangumiApi {
@@ -180,41 +186,38 @@ Future<void> _navigateAwayAndBack(WidgetTester tester) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test(
-    '收藏标签经过本地存储和 Bangumi 同步后保留顺序与内嵌逗号',
-    () async {
-      final tags = ['原创', 'TV', '科幻,冒险'];
-      final collection = AnimeCollection.fromBangumi({
-        'subject_id': 42,
-        'type': 3,
-        'rate': 8,
-        'ep_status': 2,
-        'tags': tags,
-        'private': false,
-      });
-      final stored = collection.toJson(includeLocalFields: true);
-      final restored = AnimeCollection.fromJson(
-        jsonDecode(jsonEncode(stored)) as Map<String, dynamic>,
-      );
-      expect(restored.tags, tags);
-      expect(restored.syncFingerprint(), collection.syncFingerprint());
-      const oneTag = AnimeCollection(status: 3, tags: ['a,b']);
-      const twoTags = AnimeCollection(status: 3, tags: ['a', 'b']);
-      expect(oneTag.syncFingerprint(), isNot(twoTags.syncFingerprint()));
-      expect(
-        twoTags.syncFingerprint(),
-        const AnimeCollection(status: 3, tags: ['b', 'a']).syncFingerprint(),
-      );
-      expect(collection.toJson()['tags'], '原创,TV,科幻,冒险');
+  test('收藏标签经过本地存储和 Bangumi 同步后保留顺序与内嵌逗号', () async {
+    final tags = ['原创', 'TV', '科幻,冒险'];
+    final collection = AnimeCollection.fromBangumi({
+      'subject_id': 42,
+      'type': 3,
+      'rate': 8,
+      'ep_status': 2,
+      'tags': tags,
+      'private': false,
+    });
+    final stored = collection.toJson(includeLocalFields: true);
+    final restored = AnimeCollection.fromJson(
+      jsonDecode(jsonEncode(stored)) as Map<String, dynamic>,
+    );
+    expect(restored.tags, tags);
+    expect(restored.syncFingerprint(), collection.syncFingerprint());
+    const oneTag = AnimeCollection(status: 3, tags: ['a,b']);
+    const twoTags = AnimeCollection(status: 3, tags: ['a', 'b']);
+    expect(oneTag.syncFingerprint(), isNot(twoTags.syncFingerprint()));
+    expect(
+      twoTags.syncFingerprint(),
+      const AnimeCollection(status: 3, tags: ['b', 'a']).syncFingerprint(),
+    );
+    expect(collection.toJson()['tags'], '原创,TV,科幻,冒险');
 
-      final client = MockClient((request) async {
-        expect(jsonDecode(request.body)['tags'], tags);
-        return http.Response('', 204);
-      });
-      addTearDown(client.close);
-      await BangumiApi(client: client).putCollection('token', restored);
-    },
-  );
+    final client = MockClient((request) async {
+      expect(jsonDecode(request.body)['tags'], tags);
+      return http.Response('', 204);
+    });
+    addTearDown(client.close);
+    await BangumiApi(client: client).putCollection('token', restored);
+  });
 
   test('只改状态时 Bangumi 只收到 type', () async {
     final client = MockClient((request) async {
@@ -469,16 +472,33 @@ void main() {
       'durationMs': 1000,
       'bgmId': 2,
     });
+    await progress.put('c_1_1', {'positionMs': 35000, 'bgmId': 2});
     await AppStorage.playHistoryBox.put('resume', [
       {'id': 'a', 'bgmId': 1},
       {'id': 'b', 'bgmId': 1},
     ]);
 
-    HistoryRepository.prefetchWatchedCounts([1, 2]);
-    expect(HistoryRepository.watchedCountForBgm(1), 2);
-    expect(HistoryRepository.watchedCountForBgm(2), 1);
-
     final history = HistoryRepository(repo.session, bangumi);
+    history.prefetchWatchedCounts([1, 2]);
+    expect(history.watchedCountForBgm(1), 2);
+    expect(history.watchedCountForBgm(2), 1);
+    expect(history.isEpisodeWatched('c', 1, bgmId: 2), isFalse);
+    await history.saveProgress(
+      'c_1_1',
+      const Duration(seconds: 35),
+      duration: const Duration(seconds: 36),
+      bgmId: 2,
+      episodeNumber: 2,
+    );
+    expect(history.watchedCountForBgm(2), 2);
+    await history.saveProgress(
+      'c_1_1',
+      Duration.zero,
+      duration: const Duration(seconds: 36),
+      bgmId: 2,
+      episodeNumber: 2,
+    );
+    expect(history.watchedCountForBgm(2), 1);
     await history.setEpisodeWatched(
       'descending',
       0,
@@ -487,25 +507,14 @@ void main() {
       episodeNumber: 6,
     );
     expect(
-      HistoryRepository.isEpisodeWatched(
-        'ascending',
-        5,
-        bgmId: 1,
-        episodeNumber: 6,
-      ),
+      history.isEpisodeWatched('ascending', 5, bgmId: 1, episodeNumber: 6),
       isTrue,
     );
     expect(
-      HistoryRepository.isEpisodeWatched(
-        'ascending',
-        0,
-        bgmId: 1,
-        episodeNumber: 1,
-      ),
+      history.isEpisodeWatched('ascending', 0, bgmId: 1, episodeNumber: 1),
       isFalse,
     );
-    HistoryRepository.invalidateWatchedCount(1);
-    expect(HistoryRepository.watchedCountForBgm(1), 3);
+    expect(HistoryRepository(repo.session, bangumi).watchedCountForBgm(1), 3);
     await history.setEpisodeWatched(
       'ascending',
       5,
@@ -514,16 +523,11 @@ void main() {
       episodeNumber: 6,
     );
     expect(
-      HistoryRepository.isEpisodeWatched(
-        'descending',
-        0,
-        bgmId: 1,
-        episodeNumber: 6,
-      ),
+      history.isEpisodeWatched('descending', 0, bgmId: 1, episodeNumber: 6),
       isFalse,
     );
-    expect(HistoryRepository.watchedCountForBgm(1), 2);
-    expect(HistoryRepository.watchedCountForBgm(2), 1);
+    expect(history.watchedCountForBgm(1), 2);
+    expect(history.watchedCountForBgm(2), 1);
   });
 
   Future<CollectionRepository> connectedRepository(
@@ -841,6 +845,61 @@ void main() {
       historyRepository = HistoryRepository(repo.session, bangumi);
     });
 
+    testWidgets('详情页只有明确取消才会删除已有收藏', (tester) async {
+      const id = 90901;
+      await tester.binding.setSurfaceSize(const Size(850, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await repo.storeAll([
+        const AnimeCollection(bgmId: id, status: 3, rating: 8),
+      ]);
+      apiTransport = ApiTransport(
+        session: repo.session,
+        client: MockClient(
+          (_) async => http.Response('{"code":200,"data":null}', 200),
+        ),
+        version: 'test',
+        credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
+      );
+      addTearDown(apiTransport.close);
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: AnimeDetailPlaceholder(
+            data: {
+              'title': '收藏条目',
+              'bgmDetailData': <String, dynamic>{
+                'id': id,
+                'rating': {
+                  'score': 8.0,
+                  'total': 120,
+                  'rank': 17,
+                  'count': {'8': 120},
+                },
+              },
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final revision = repo.revision.value;
+      await tester.tap(find.text('在看'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('正在追番中'));
+      await tester.pumpAndSettle();
+      expect(repo.revision.value, revision);
+      expect((await repo.find(bgmId: id))?.rating, 8);
+
+      await tester.tap(find.text('在看'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('想看'));
+      await tester.pumpAndSettle();
+      expect((await repo.find(bgmId: id))?.status, CollectionStatus.wish.value);
+      await tester.tap(find.text('想看'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消收藏'));
+      await tester.pumpAndSettle();
+      expect(await repo.find(bgmId: id), isNull);
+    });
+
     testWidgets(
       'one poster per subject retains old and cross-source episode records',
       (tester) async {
@@ -874,7 +933,7 @@ void main() {
         expect(find.text('Show'), findsOneWidget);
         expect(find.text('Other'), findsOneWidget);
         expect(find.text('看到第3集'), findsOneWidget);
-        await tester.tap(find.text('分集记录 · 2'));
+        await tester.tap(find.text('看到第3集'));
         await tester.pumpAndSettle();
         expect(find.text('第7集'), findsOneWidget);
         expect(find.text('第3集'), findsOneWidget);
@@ -891,6 +950,68 @@ void main() {
       expect(groups.map((g) => g.records.length), [2, 1]);
     });
 
+    testWidgets('无 Bangumi 编号的换源、换集记录合并，勾选删除只影响所选作品', (tester) async {
+      final box = await Hive.openBox<List>(
+        AppStorage.playHistoryBoxName,
+        bytes: Uint8List(0),
+      );
+      addTearDown(box.close);
+      final rows = <HistoryRecord>[
+        {
+          'source': 'a',
+          'id': 8,
+          'title': 'Show',
+          'index': 2,
+          'episodeNumber': 3,
+        },
+        {'source': 'b', 'id': 7, 'title': 'show', 'index': 1},
+        {
+          'source': 'c',
+          'id': 9,
+          'title': 'Show',
+          'index': 0,
+          'episodeNumber': 3,
+        },
+        {'source': 'b', 'id': 7, 'title': '旧译', 'index': 0},
+        {'source': 'a', 'id': 7, 'title': 'Other', 'index': 0},
+      ];
+      await box.putAll({
+        'history': rows,
+        'resume': [rows[1], rows.last],
+      });
+      await tester.pumpWidget(const MaterialApp(home: LibraryPage()));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel(RegExp('分集记录 · 3')), findsOneWidget);
+      await tester.tap(find.byTooltip('选择删除历史'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(CheckboxListTile, 'Show'));
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(historyRepository.getHistoryList(), hasLength(rows.length));
+      await tester.tap(find.byTooltip('选择删除历史'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(CheckboxListTile, 'Show'));
+      await tester.pump();
+      await tester.tap(find.text('删除所选（1 部）'));
+      await tester.pumpAndSettle();
+      expect(box.get('history'), [rows.last]);
+      expect(box.get('resume'), [rows.last]);
+      expect(find.text('Show'), findsNothing);
+      expect(find.text('Other'), findsOneWidget);
+      await tester.longPress(find.text('Other'));
+      await tester.pumpAndSettle();
+      expect(find.text('删除《Other》的所有分集记录？'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(box.get('history'), [rows.last]);
+      await tester.longPress(find.text('Other'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(box.get('history'), isEmpty);
+      expect(box.get('resume'), isEmpty);
+    });
+
     test('同一旧来源改过译名时，归组与观看顺序无关', () {
       final records = <HistoryRecord>[
         {'source': 'a', 'id': 7, 'title': '旧译'},
@@ -901,6 +1022,9 @@ void main() {
         final group = groupAnimeHistory(ordered).single;
         expect(group.bgmId, 42);
         expect(group.records, ordered);
+        final latest = groupAnimeHistory(ordered, latestLimit: 1).single;
+        expect(latest.bgmId, 42);
+        expect(latest.records.single, same(ordered.first));
       }
     });
 
@@ -913,7 +1037,8 @@ void main() {
       collections = CollectionRepository(session, bangumi);
       addTearDown(() => Get.delete<AccountSession>(force: true));
       final records = <HistoryRecord>[];
-      historyRepository = _SampleHistory(session, bangumi, records);
+      final history = _SampleHistory(session, bangumi, records);
+      historyRepository = history;
       final requests = <Completer<http.Response>>[];
       apiTransport = ApiTransport(
         session: session,
@@ -946,7 +1071,15 @@ void main() {
       );
       await tester.pump();
       expect(requests, hasLength(1));
-      records.add({'bgmId': 42});
+      final initialReads = history.reads;
+      Focus.of(tester.element(find.text('退出登录'))).requestFocus();
+      await tester.pump();
+      expect(history.reads, initialReads);
+      expect(requests, hasLength(1));
+      records.addAll([
+        {'bgmId': 42, 'title': '曾用名'},
+        {'title': '曾用名'},
+      ]);
       historyRepository.revision.value++;
       await tester.pump();
       expect(find.text('1'), findsOneWidget);
@@ -960,6 +1093,7 @@ void main() {
       await tester.pump();
       expect(find.text('8'), findsOneWidget);
       expect(find.text('3'), findsNothing);
+      expect(history.reads, initialReads + 1);
     });
 
     testWidgets('继续观看区分不同源的同编号作品，并沿用旧记录所属条目', (tester) async {
@@ -970,7 +1104,13 @@ void main() {
       ];
       historyRepository = _SampleHistory(repo.session, bangumi, [
         for (final record in history)
-          {...record, 'index': 0, 'position': 30000, 'duration': 60000},
+          {
+            ...record,
+            'index': 0,
+            'position': record['title'] == 'One' ? 8000 : 30000,
+            'duration': record['title'] == 'One' ? 8000 : 60000,
+            'isFinished': record['title'] == 'One',
+          },
       ]);
       await tester.pumpWidget(
         const MaterialApp(
@@ -985,6 +1125,7 @@ void main() {
       );
       expect(find.text('2 部待续'), findsOneWidget);
       expect(find.text('今日更新'), findsOneWidget);
+      expect(find.text('上集已看完'), findsOneWidget);
       expect(
         tester.getCenter(find.text('Two')).dx,
         lessThan(tester.getCenter(find.text('One')).dx),
@@ -1385,8 +1526,21 @@ void main() {
       await prefs.setString(
         'local_anime_collections_v1',
         jsonEncode([
-          {'post_id': 0, 'bgm_id': 101, 'status': 3},
-          {'post_id': 0, 'bgm_id': 102, 'status': 3},
+          {
+            'post_id': 0,
+            'bgm_id': 101,
+            'status': 3,
+            'ep_total': 12,
+            'ep_watched': 2,
+            'bgm_rating': 8.5,
+          },
+          {
+            'post_id': 0,
+            'bgm_id': 102,
+            'status': 2,
+            'ep_total': 12,
+            'ep_watched': 15,
+          },
           {'post_id': 7, 'bgm_id': 103, 'status': 3},
           {'post_id': 7, 'bgm_id': 104, 'status': 3},
           {'bgm_id': 7, 'status': 3},
@@ -1398,6 +1552,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(Hero), findsNWidgets(6));
+      expect(find.bySemanticsLabel(RegExp('剩余 10 集，共 12 集')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('剩余 0 集，共 12 集')), findsOneWidget);
+      expect(
+        tester
+            .widgetList<CircularProgressIndicator>(
+              find.byType(CircularProgressIndicator),
+            )
+            .map((ring) => ring.value),
+        unorderedEquals([10 / 12, 0.0]),
+      );
+      expect(find.text('★ 8.5'), findsNothing);
       final tags = tester
           .widgetList<Hero>(find.byType(Hero))
           .map((h) => h.tag)

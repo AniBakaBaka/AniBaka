@@ -23,7 +23,9 @@ class AnimeDetailRelatedSection extends StatefulWidget {
 
 class _AnimeDetailRelatedSectionState extends State<AnimeDetailRelatedSection>
     with AutomaticKeepAliveClientMixin {
-  late Future<List<Map<String, dynamic>>> _items = _load(widget.subjectId);
+  late Future<List<Map<String, dynamic>>> _items = getRelatedAnimeCards(
+    widget.subjectId,
+  );
 
   @override
   bool get wantKeepAlive => true;
@@ -32,29 +34,8 @@ class _AnimeDetailRelatedSectionState extends State<AnimeDetailRelatedSection>
   void didUpdateWidget(covariant AnimeDetailRelatedSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.subjectId != widget.subjectId) {
-      _items = _load(widget.subjectId);
+      _items = getRelatedAnimeCards(widget.subjectId);
     }
-  }
-
-  static Future<List<Map<String, dynamic>>> _load(int subjectId) async {
-    final response = await getBgmRelatedSubjects(subjectId);
-    return [
-      for (final raw in response)
-        if (raw['type'] == 2)
-          {
-            'id': raw['id'],
-            'bgmId': raw['id'],
-            'nsfw': raw['nsfw'] == true,
-            'title': (raw['name_cn'] as String).isEmpty
-                ? raw['name']
-                : raw['name_cn'],
-            'bgmImageUrl': (raw['images'] as Map)['large'],
-            'sort': '番剧',
-            'tag': raw['relation'],
-            'info': raw['relation'],
-            'source': 'bgm',
-          },
-    ];
   }
 
   @override

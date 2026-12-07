@@ -1,12 +1,7 @@
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:baka/instance.dart';
-import 'package:baka/services/download/download_manager.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:baka/utils/gallery_permission.dart';
-import 'package:dio/dio.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:saver_gallery/saver_gallery.dart';
@@ -14,10 +9,7 @@ import 'package:saver_gallery/saver_gallery.dart';
 final _invalidFileCharsRe = RegExp(r'[<>:"/\\|?*]');
 
 /// 全屏预览图片（本地路径或网络地址），支持缩放。
-Future<void> previewImage(String imagePath) async {
-  final context = Instances.navigatorKey.currentContext;
-  if (context == null) return;
-
+Future<void> previewImage(BuildContext context, String imagePath) async {
   final backgroundColor = Colors.black.withValues(alpha: 0.92);
   const errorImage = Icon(
     Icons.broken_image_outlined,
@@ -85,137 +77,69 @@ Future<void> previewImage(String imagePath) async {
 
 /// 保存图片：移动端进相册，桌面端弹出保存对话框。
 /// 返回保存后的文件名/路径，用户取消时返回 null。
-Future<String?> saveImage(String imagePath, {CancelToken? cancelToken}) async {
-  if (Platform.isAndroid || Platform.isIOS) {
-    final granted = await requestGalleryWritePermission();
-    if (cancelToken?.isCancelled == true) return null;
-    if (!granted) {
-      throw Exception('Gallery permission denied');
-    }
-
-    final imageData = await _loadImageData(imagePath, cancelToken);
-    if (cancelToken?.isCancelled == true) return null;
-    final result = await SaverGallery.saveImage(
-      imageData.bytes,
-      fileName: imageData.fileName,
-      androidRelativePath: 'Pictures/Baka',
-      skipIfExists: false,
-    );
-    if (!result.isSuccess) {
-      throw Exception(result.errorMessage ?? 'Failed to save image');
-    }
-    return imageData.fileName;
+Future<String?> saveImage(String imagePath) async {
+  final gallery = Platform.isAndroid || Platform.isIOS;
+  if (gallery && !await requestGalleryWritePermission()) {
+    throw StateError('没有写入相册的权限');
   }
 
-  Directory? temporary;
-  try {
-    File source;
-    String fileName;
-    if (_isNetworkPath(imagePath)) {
-      // 先流式写临时文件，再打开对话框；等待用户时不持有响应体。
-      temporary = await (await getTemporaryDirectory()).createTemp(
-        'baka_image_',
-      );
-      source = File('${temporary.path}${Platform.pathSeparator}image');
-      final response = await downloads.client.download(
-        imagePath,
-        source.path,
-        cancelToken: cancelToken,
-        options: Options(receiveTimeout: const Duration(seconds: 30)),
-      );
-      if (await source.length() == 0) throw Exception('Image download failed');
-      fileName = _resolveFileName(
-        imagePath,
-        response.headers.value(Headers.contentTypeHeader),
-      );
-    } else {
-      source = File(imagePath);
-      fileName = _sanitizeFileName(source.uri.pathSegments.last);
-    }
-    if (cancelToken?.isCancelled == true) return null;
-    final savePath = await FilePicker.saveFile(
-      dialogTitle: 'Save image',
-      fileName: fileName,
-      type: FileType.custom,
-      allowedExtensions: [_fileExtension(fileName)],
-    );
-    if (savePath == null || cancelToken?.isCancelled == true) return null;
-    if (source.absolute.path != File(savePath).absolute.path) {
-      await source.copy(savePath);
-    }
-    return savePath;
-  } finally {
-    if (temporary != null) {
-      final file = File('${temporary.path}${Platform.pathSeparator}image');
-      if (await file.exists()) await file.delete();
-      await temporary.delete();
+  final network = _isNetworkPath(imagePath);
+  final source = network
+      ? await CachedNetworkImageProvider.defaultCacheManager.getSingleFile(
+          imagePath,
+        )
+      : File(imagePath);
+  final sourceName = source.uri.pathSegments.last;
+  final dot = sourceName.lastIndexOf('.');
+  final suffix = dot < 0 ? '' : sourceName.substring(dot);
+  final hasFormat = suffix.isNotEmpty && suffix != '.bin';
+  var fileName = sourceName;
+  if (network) {
+    final segment = Uri.parse(imagePath).pathSegments.lastOrNull ?? '';
+    final name = segment.replaceAll(_invalidFileCharsRe, '_').trim();
+    if (name.isNotEmpty && name != '.' && name != '..') {
+      final nameDot = name.lastIndexOf('.');
+      fileName = hasFormat
+          ? (nameDot > 0 ? name.substring(0, nameDot) : name) + suffix
+          : name;
     }
   }
-}
 
-bool _isNetworkPath(String path) {
-  return path.startsWith('http://') || path.startsWith('https://');
-}
-
-Future<({Uint8List bytes, String fileName})> _loadImageData(
-  String imagePath,
-  CancelToken? cancelToken,
-) async {
-  if (_isNetworkPath(imagePath)) {
-    final response = await downloads.client.get<List<int>>(
-      imagePath,
-      cancelToken: cancelToken,
-      options: Options(
-        responseType: ResponseType.bytes,
-        receiveTimeout: const Duration(seconds: 30),
-      ),
-    );
-    final bytes = response.data;
-    if (bytes == null || bytes.isEmpty) {
-      throw Exception('Image download failed');
-    }
-    final imageBytes = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
-
-    final contentType = response.headers.value(Headers.contentTypeHeader);
-    final fileName = _resolveFileName(imagePath, contentType);
-    return (bytes: imageBytes, fileName: fileName);
+  if (gallery) {
+    // The native file API infers media type from the source path. The image
+    // API also handles untyped cache files and preserves the filename on iOS.
+    final result = Platform.isIOS || !hasFormat
+        ? await SaverGallery.saveImage(
+            await source.readAsBytes(),
+            fileName: fileName,
+            androidRelativePath: 'Pictures/Baka',
+            skipIfExists: false,
+          )
+        : await SaverGallery.saveFile(
+            filePath: source.path,
+            fileName: fileName,
+            androidRelativePath: 'Pictures/Baka',
+            skipIfExists: false,
+          );
+    if (!result.isSuccess) throw StateError(result.errorMessage ?? '保存图片失败');
+    return fileName;
   }
 
-  final file = File(imagePath);
-  final fileName = _sanitizeFileName(file.uri.pathSegments.last);
-  return (bytes: await file.readAsBytes(), fileName: fileName);
+  final nameDot = fileName.lastIndexOf('.');
+  final extension = nameDot >= 0 ? fileName.substring(nameDot + 1) : '';
+  final path = await FilePicker.saveFile(
+    dialogTitle: '保存图片',
+    fileName: fileName,
+    type: extension.isEmpty ? FileType.any : FileType.custom,
+    allowedExtensions: extension.isEmpty ? null : [extension],
+  );
+  if (path == null) return null;
+  if (!await File(path).exists() ||
+      !await FileSystemEntity.identical(source.path, path)) {
+    await source.copy(path);
+  }
+  return path;
 }
 
-String _resolveFileName(String imagePath, String? contentType) {
-  final uri = Uri.tryParse(imagePath);
-  final lastSegment = uri != null && uri.pathSegments.isNotEmpty
-      ? uri.pathSegments.last
-      : '';
-  final sanitized = _sanitizeFileName(lastSegment);
-  if (sanitized.contains('.')) return sanitized;
-
-  final extension = _extensionFromContentType(contentType);
-  return 'image_${DateTime.now().millisecondsSinceEpoch}.$extension';
-}
-
-String _sanitizeFileName(String value) {
-  final cleaned = value.replaceAll(_invalidFileCharsRe, '_').trim();
-  return cleaned.isEmpty
-      ? 'image_${DateTime.now().millisecondsSinceEpoch}.jpg'
-      : cleaned;
-}
-
-String _fileExtension(String fileName) {
-  final index = fileName.lastIndexOf('.');
-  if (index == -1 || index == fileName.length - 1) return 'jpg';
-  return fileName.substring(index + 1).toLowerCase();
-}
-
-String _extensionFromContentType(String? contentType) {
-  final type = contentType?.toLowerCase() ?? '';
-  if (type.contains('png')) return 'png';
-  if (type.contains('gif')) return 'gif';
-  if (type.contains('webp')) return 'webp';
-  if (type.contains('bmp')) return 'bmp';
-  return 'jpg';
-}
+bool _isNetworkPath(String path) =>
+    path.startsWith('http://') || path.startsWith('https://');

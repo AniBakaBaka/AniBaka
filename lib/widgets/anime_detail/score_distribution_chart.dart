@@ -3,9 +3,14 @@ import 'package:baka/widgets/common/platform_tooltip.dart';
 
 /// Bangumi 1–10 分人数分布，下标 0 = 1 分。
 class ScoreDistributionChart extends StatelessWidget {
-  const ScoreDistributionChart({required this.counts, super.key});
+  const ScoreDistributionChart({
+    required this.counts,
+    this.barHeight = 72,
+    super.key,
+  });
 
   final List<int> counts;
+  final double barHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -36,21 +41,18 @@ class ScoreDistributionChart extends StatelessWidget {
         children: [
           for (var i = 0; i < 10; i++) ...[
             if (i > 0) const SizedBox(width: 5),
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  height: 72,
-                  child: Align(
-                    alignment: Alignment.bottomCenter,
-                    child: PlatformTooltip(
-                      message: '${i + 1} 分 · ${counts[i]} 人',
+            PlatformTooltip(
+              message: '${i + 1} 分 · ${counts[i]} 人',
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    height: barHeight,
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
                       child: Container(
                         width: 14,
-                        height: (counts[i] * 72 / maxCount).clamp(
-                          counts[i] > 0 ? 4.0 : 2.0,
-                          72.0,
-                        ),
+                        height: counts[i] * barHeight / maxCount,
                         decoration: BoxDecoration(
                           color: i >= 7 ? theme.colorScheme.primary : muted,
                           borderRadius: BorderRadius.circular(4),
@@ -58,17 +60,10 @@ class ScoreDistributionChart extends StatelessWidget {
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 6),
-                SizedBox(
-                  width: 14,
-                  child: Text(
-                    '${i + 1}',
-                    textAlign: TextAlign.center,
-                    style: labelStyle,
-                  ),
-                ),
-              ],
+                  const SizedBox(height: 6),
+                  Text('${i + 1}', style: labelStyle),
+                ],
+              ),
             ),
           ],
         ],

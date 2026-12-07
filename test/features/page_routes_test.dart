@@ -1,9 +1,69 @@
 import 'package:baka/app/page_routes.dart';
+import 'package:baka/widgets/navigation/bottom_navigation.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('导航栏隐藏时丢弃进行中的拖动，恢复后仍可点击', (tester) async {
+    final selected = <int>[];
+    Widget shell(bool visible) => MaterialApp(
+      home: Scaffold(
+        bottomNavigationBar: AppBottomNavigation(
+          currentIndex: 0,
+          visible: visible,
+          onTap: selected.add,
+          items: const [
+            AppNavItem(iconPath: '', iconData: Icons.home, label: '首页'),
+            AppNavItem(iconPath: '', iconData: Icons.person, label: '我的'),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(shell(true));
+    final drag = await tester.startGesture(tester.getCenter(find.text('首页')));
+    await drag.moveTo(tester.getCenter(find.text('我的')));
+    await tester.pump();
+    await tester.pumpWidget(shell(false));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(selected, isEmpty);
+    await tester.pumpWidget(shell(true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('我的'));
+    expect(selected, [1]);
+  });
+
+  testWidgets('输入弹窗仅在提交时返回本次输入', (tester) async {
+    late Future<String?> result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  result = showAppInputDialog(context, title: '名称'),
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final action in ['取消', '确定', '键盘']) {
+      await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), action);
+      if (action == '键盘') {
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+      } else {
+        await tester.tap(find.text(action).last);
+      }
+      await tester.pumpAndSettle();
+      expect(await result, action == '取消' ? null : action);
+    }
+  });
+
   testWidgets(
     'card motion stays continuous through interrupted and gesture pops',
     (tester) async {

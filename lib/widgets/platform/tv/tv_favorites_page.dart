@@ -7,7 +7,8 @@ import 'package:baka/models/collection.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
-import 'package:baka/widgets/anime/post_card.dart';
+import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/widgets/anime/collection_poster.dart';
 import 'package:baka/widgets/common/skeletonizer.dart';
 
 class TvFavoritesPage extends StatefulWidget {
@@ -28,7 +29,6 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
   void initState() {
     super.initState();
     collections.revision.addListener(_loadData);
-    collections.refreshFromBangumi();
     _loadData();
   }
 
@@ -57,6 +57,9 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
         status: _selectedStatus.value,
       );
       if (!mounted || generation != _generation) return;
+      historyRepository.prefetchWatchedCounts(
+        result.list.map((item) => item.bgmId).whereType<int>(),
+      );
       _page = page;
       _hasMore =
           result.list.isNotEmpty &&
@@ -156,7 +159,7 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
                   },
                   isSelected: isSelected,
                   onPressed: () {
-                    if (!isSelected) {
+                    if (_selectedStatus != tab) {
                       _selectedStatus = tab;
                       _page = 0;
                       _hasMore = false;
@@ -269,86 +272,13 @@ class _TvFavoriteCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final rating = item.bgmRating;
-
     return TvFocusable(
       onPressed: onPressed,
       borderRadius: BorderRadius.circular(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  buildNetworkImage(
-                    item.displayCover,
-                    double.infinity,
-                    double.infinity,
-                  ),
-                  if (item.epWatched != null && item.epWatched! > 0)
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: context.tvShadowColor(0.8),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '看到第${item.epWatched}集',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (rating != null && rating > 0)
-                    Positioned(
-                      bottom: 8,
-                      left: 8,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: context.tvShadowColor(0.8),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.star,
-                              color: Colors.amber,
-                              size: 12,
-                            ),
-                            const SizedBox(width: 3),
-                            Text(
-                              rating.toStringAsFixed(1),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
+          Expanded(child: CollectionPoster(collection: item)),
           const SizedBox(height: 10),
           Text(
             item.displayTitle,

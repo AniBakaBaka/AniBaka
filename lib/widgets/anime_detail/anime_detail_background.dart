@@ -15,18 +15,32 @@ class AnimeDetailBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     if (url.isEmpty) return const SizedBox.shrink();
 
+    final surface = Theme.of(context).scaffoldBackgroundColor;
     return RepaintBoundary(
-      child: Image(
-        image: ResizeImage.resizeIfNeeded(
-          cacheWidth,
-          null,
-          CachedNetworkImageProvider(url),
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              surface.withValues(alpha: 0.2),
+              surface.withValues(alpha: 0.8),
+              surface,
+            ],
+          ),
         ),
-        gaplessPlayback: true,
-        fit: BoxFit.cover,
-        alignment: Alignment.topCenter,
-        filterQuality: FilterQuality.low,
-        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        child: Image(
+          image: ResizeImage.resizeIfNeeded(
+            cacheWidth,
+            null,
+            CachedNetworkImageProvider(url),
+          ),
+          fit: BoxFit.cover,
+          alignment: Alignment.topCenter,
+          filterQuality: FilterQuality.low,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        ),
       ),
     );
   }
