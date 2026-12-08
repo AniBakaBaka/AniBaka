@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'package:baka/source/hls/hls_playlist.dart';
-import 'package:baka/source/hls/mpeg_ts_fingerprint.dart';
+import 'package:baka/source/hls/mpeg_ts.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 
 class HlsAdFilterOutcome {

@@ -6,7 +6,7 @@ import 'package:baka/models/playback_episode.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/matching/match_memory_service.dart';
 import 'package:baka/services/source/source_repository.dart';
-import 'package:baka/source/models/series.dart';
+import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/source/runtime/request_scheduler.dart';

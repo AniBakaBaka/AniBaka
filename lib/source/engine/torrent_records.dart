@@ -1,7 +1,6 @@
 import 'package:html/dom.dart';
 
 import 'package:baka/source/engine/rule_language_spec.dart';
-import 'package:baka/source/models/series.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/video_url_extractor.dart';
 import 'package:baka/utils/title_matcher.dart' show keepTitleUnits;

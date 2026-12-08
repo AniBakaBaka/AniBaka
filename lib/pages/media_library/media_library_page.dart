@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/pages/media_library/storage_browser_page.dart';
 import 'package:baka/pages/media_library/storage_config_page.dart';
-import 'package:baka/storage/local_storage_provider.dart';
 import 'package:baka/storage/storage_config.dart';
 import 'package:baka/storage/storage_provider.dart';
 import 'package:baka/storage/webdav_storage_provider.dart';

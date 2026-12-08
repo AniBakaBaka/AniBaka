@@ -1,4 +1,4 @@
-import 'package:baka/models/skip_selection.dart';
+import 'package:baka/models/skip_segment.dart';
 import 'package:baka/models/playback_state.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/toast_utils.dart';

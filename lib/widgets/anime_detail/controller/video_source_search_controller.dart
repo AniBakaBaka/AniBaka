@@ -7,7 +7,7 @@ import 'package:baka/core/app_storage.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/services/matching/match_memory_service.dart';
-import 'package:baka/services/matching/media_readiness.dart';
+import 'package:baka/source/video_url_extractor.dart';
 import 'package:baka/services/matching/probe_scheduler.dart';
 import 'package:baka/services/matching/source_match_engine.dart';
 import 'package:baka/services/source/source_repository.dart';
@@ -663,7 +663,7 @@ class VideoSourceSearchController extends ChangeNotifier {
     if (source == 'internal') {
       // The player resolves internal tokens itself.
       final token = episode.lineAt(preferred)!;
-      final kind = MediaReadiness.classify(token);
+      final kind = MediaTokenKind.classify(token);
       if (kind == MediaTokenKind.directMedia ||
           kind == MediaTokenKind.torrent) {
         data.storePrefetched(
@@ -719,7 +719,7 @@ class VideoSourceSearchController extends ChangeNotifier {
   }
 
   String _routeKey(String source, String token) =>
-      MediaReadiness.classify(token) == MediaTokenKind.needsResolve
+      MediaTokenKind.classify(token) == MediaTokenKind.needsResolve
       ? '$source|$token'
       : token;
 

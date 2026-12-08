@@ -12,13 +12,6 @@ const _videoTypes = {
   'ts': 'video/mp2t',
 };
 
-final RegExp _torrentUrlPattern = RegExp(
-  r'^magnet:|\.torrent(?:[?#&]|$)',
-  caseSensitive: false,
-);
-
-bool isTorrentLink(String value) => _torrentUrlPattern.hasMatch(value.trim());
-
 /// Torrent 元数据模型
 class TorrentMetadata {
   /// Info hash (20 字节 SHA1)

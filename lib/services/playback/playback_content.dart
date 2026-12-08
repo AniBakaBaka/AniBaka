@@ -18,11 +18,11 @@ import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/services/playback/history_repository.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/services/torrent/torrent_service.dart';
-import 'package:baka/services/torrent/torrent_model.dart';
 import 'package:baka/source/runtime/request_scheduler.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
+import 'package:baka/source/video_url_extractor.dart' show isTorrentLink;
 import 'package:baka/utils/json_values.dart';
 
 /// 播放器业务逻辑服务

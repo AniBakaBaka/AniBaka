@@ -2,9 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:baka/source/hls/hls_ad_filter.dart';
-import 'package:baka/source/hls/hls_ts_prefix.dart';
+import 'package:baka/source/hls/mpeg_ts.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
-import 'package:baka/source/hls/mpeg_ts_fingerprint.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:crypto/crypto.dart';
 import 'package:baka/source/runtime/source_operation.dart';
@@ -124,7 +123,7 @@ void main() {
         ...contentPrefixBytes,
       ]);
       final offsets = <int>[];
-      final output = await HlsTsPrefix.strip(
+      final output = await stripMpegTsPrefix(
         Stream.fromIterable([
           wrapped.sublist(0, 3),
           wrapped.sublist(3, 800),
@@ -139,7 +138,7 @@ void main() {
 
     test('plain transport streams retain every byte', () async {
       final offsets = <int>[];
-      final output = await HlsTsPrefix.strip(
+      final output = await stripMpegTsPrefix(
         Stream.value(contentPrefixBytes),
         onTransportStream: offsets.add,
       ).expand((bytes) => bytes).toList();
@@ -152,7 +151,7 @@ void main() {
       () async {
         for (final size in [0, 16, MpegTsFingerprint.probeBytes * 2]) {
           final bytes = Uint8List(size);
-          final output = await HlsTsPrefix.strip(
+          final output = await stripMpegTsPrefix(
             Stream.value(bytes),
             onTransportStream: (_) => fail('not a transport stream'),
           ).expand((bytes) => bytes).toList();
@@ -165,7 +164,7 @@ void main() {
       'stops probing at the limit and streams later chunks unchanged',
       () async {
         final prefix = Uint8List(MpegTsFingerprint.probeBytes);
-        final stream = HlsTsPrefix.strip(
+        final stream = stripMpegTsPrefix(
           Stream.fromIterable([prefix, contentPrefixBytes]),
           onTransportStream: (_) => fail('must not search the entire segment'),
         );
@@ -180,7 +179,7 @@ void main() {
       final cancelled = Completer<void>();
       final source = StreamController<Uint8List>(onCancel: cancelled.complete);
       source.add(contentPrefixBytes);
-      await HlsTsPrefix.strip(source.stream, onTransportStream: (_) {}).first;
+      await stripMpegTsPrefix(source.stream, onTransportStream: (_) {}).first;
       await cancelled.future;
       await source.close();
     });

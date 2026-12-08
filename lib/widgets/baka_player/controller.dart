@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:baka/instance.dart';
 import 'package:baka/models/skip_segment.dart';
-import 'package:baka/models/skip_selection.dart';
 import 'package:baka/services/playback/skip_segments.dart';
 
 import 'package:flutter/material.dart';

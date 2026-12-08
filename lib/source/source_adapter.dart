@@ -12,18 +12,13 @@ import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/network_service.dart';
 import 'package:baka/models/playback_request.dart' show PlaybackMedia;
-import 'package:baka/services/matching/media_readiness.dart';
 import 'package:baka/services/playback/playback_settings.dart';
-import 'package:baka/services/torrent/torrent_model.dart' show isTorrentLink;
 import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_interpreter.dart';
-import 'package:baka/source/engine/recipes.dart';
 import 'package:baka/source/hls/hls_ad_filter.dart';
-import 'package:baka/source/hls/hls_manifest_decoder.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
 import 'package:baka/source/hls/hls_proxy.dart';
-import 'package:baka/source/hls/mpeg_ts_fingerprint.dart';
-import 'package:baka/source/models/series.dart';
+import 'package:baka/source/hls/mpeg_ts.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/runtime/request_scheduler.dart';
@@ -42,7 +37,7 @@ enum _Reach { reachable, rejected, unknown }
 /// Runs one anx-rule/2 source: its HTTP session, the pipeline I/O boundary,
 /// media validation and player-side preparation (HLS proxy, keep-alive).
 class SourceAdapter implements PipelineHost {
-  SourceAdapter(SourceRule rule) : rule = Recipes.expand(rule);
+  SourceAdapter(SourceRule rule) : rule = rule.expandRecipes();
 
   static const PipelineInterpreter _interpreter = PipelineInterpreter();
   static const Map<String, String> _defaultMediaHeaders = {
@@ -303,7 +298,7 @@ class SourceAdapter implements PipelineHost {
   }
 
   Future<PlaybackMedia> resolveLineMedia(String token) =>
-      switch (MediaReadiness.classify(token)) {
+      switch (MediaTokenKind.classify(token)) {
         MediaTokenKind.directMedia when _features.cacheable =>
           resolveDirectMedia(token),
         MediaTokenKind.torrent => Future.value((
@@ -894,7 +889,7 @@ class SourceAdapter implements PipelineHost {
     return HlsPlaylist.parse(
       decoder == null
           ? data as String
-          : HlsManifestDecoder.decode(data as List<int>, decoder),
+          : HlsPlaylist.decodeManifest(data as List<int>, decoder),
       response.realUri,
     );
   }

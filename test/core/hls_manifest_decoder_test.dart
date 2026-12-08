@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:baka/source/hls/hls_manifest_decoder.dart';
+import 'package:baka/source/hls/hls_playlist.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _animoeDecoder = <String, dynamic>{
@@ -21,7 +21,7 @@ void main() {
     );
     final original = List<int>.of(bytes);
     expect(
-      HlsManifestDecoder.decode(bytes, _animoeDecoder),
+      HlsPlaylist.decodeManifest(bytes, _animoeDecoder),
       '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-ENDLIST\n',
     );
     expect(bytes, original);
@@ -30,11 +30,11 @@ void main() {
   test('accepts plain HLS and leaves unknown prefixes unchanged', () {
     const plain = '#EXTM3U\n#EXT-X-ENDLIST\n';
     expect(
-      HlsManifestDecoder.decode(utf8.encode(plain), _animoeDecoder),
+      HlsPlaylist.decodeManifest(utf8.encode(plain), _animoeDecoder),
       plain,
     );
     expect(
-      HlsManifestDecoder.decode(utf8.encode('other body'), _animoeDecoder),
+      HlsPlaylist.decodeManifest(utf8.encode('other body'), _animoeDecoder),
       'other body',
     );
   });
@@ -45,12 +45,12 @@ void main() {
       [101, 110, 99, 0, 0, 0, 0],
     ]) {
       expect(
-        () => HlsManifestDecoder.decode(bytes, _animoeDecoder),
+        () => HlsPlaylist.decodeManifest(bytes, _animoeDecoder),
         throwsFormatException,
       );
     }
     expect(
-      () => HlsManifestDecoder.decode(
+      () => HlsPlaylist.decodeManifest(
         [101, 110, 99, 1],
         {..._animoeDecoder, 'scheme': 'unknown'},
       ),

@@ -53,10 +53,7 @@ class PipelineStep {
       ],
   };
 
-  String? str(String key) {
-    final value = params[key];
-    return value is String ? value : value?.toString();
-  }
+  String? str(String key) => params[key]?.toString();
 
   bool flag(String key) {
     final value = params[key];
@@ -207,6 +204,57 @@ class SourceRule {
     if (mediaValidationTimeoutMs > 0)
       'mediaValidationTimeoutMs': mediaValidationTimeoutMs,
   };
+
+  static const knownRecipes = {'maccms', 'player_aaaa'};
+
+  /// Fill only the stages omitted by the rule. Both recipes share the same
+  /// play pipeline; only MacCMS supplies default search and detail stages.
+  SourceRule expandRecipes() {
+    if (recipes.isEmpty ||
+        (search.isNotEmpty && detail.isNotEmpty && play.isNotEmpty)) {
+      return this;
+    }
+    final names = recipes.map((name) => name.toLowerCase()).toSet();
+    final macCms = names.contains('maccms');
+    return copyWith(
+      search: macCms && search.isEmpty ? _maccmsSearch : search,
+      detail: macCms && detail.isEmpty ? _maccmsDetail : detail,
+      play: play.isEmpty && names.any(knownRecipes.contains)
+          ? _playerAaaaPlay
+          : play,
+    );
+  }
+
+  static const List<PipelineStep> _maccmsSearch = [
+    PipelineStep('fetch', {
+      'url': '/index.php/ajax/suggest?mid=1&wd={keyword}&limit=20',
+      'headers': {'X-Requested-With': 'XMLHttpRequest'},
+    }),
+    PipelineStep('jsonSeries', {
+      'listPath': 'list',
+      'idKey': 'id',
+      'nameKey': 'name',
+      'imageKey': 'pic',
+      'detailUrlTemplate': '/index.php/vod/detail/id/{id}.html',
+    }),
+  ];
+
+  static const List<PipelineStep> _maccmsDetail = [
+    PipelineStep('follow', {}),
+    PipelineStep('episodes', {
+      'listSelectors': ['.module-play-list', '.play_list', '.playlist'],
+    }),
+  ];
+
+  static const List<PipelineStep> _playerAaaaPlay = [
+    PipelineStep('follow', {}),
+    PipelineStep.first([
+      [
+        PipelineStep('playerAaaa', {'var': 'player_aaaa', 'key': 'url'}),
+      ],
+      [PipelineStep('videoUrl', {})],
+    ]),
+  ];
 
   SourceRule copyWith({
     String? id,

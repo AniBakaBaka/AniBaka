@@ -1,16 +1,21 @@
-import 'dart:io';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:test/test.dart';
 
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/services/source/source_codec.dart';
+import 'package:baka/source/engine/pipeline_interpreter.dart';
 import 'package:baka/source/engine/rule_validator.dart';
 import 'package:baka/source/source_registry.dart';
 import 'package:baka/source/store/bundled_rule_store.dart';
 
+import '../support/fake_pipeline_host.dart';
+
 void main() {
+  const engine = PipelineInterpreter();
+
   final assetDirectory = Directory('assets/rules');
   final assetFiles = assetDirectory
       .listSync()
@@ -73,4 +78,38 @@ void main() {
       expect(entry['rev'], isNonNegative);
     }
   });
+
+  test(
+    'Xifan requests playback for the source selected on the episode page',
+    () async {
+      final asset = File(BundledRuleStore.assetFor('xifanacg'));
+      final rule = CustomSourceConfig.fromJson(
+        jsonDecode(asset.readAsStringSync()) as Map<String, dynamic>,
+      ).rule;
+      const page =
+          'https://next.xifanacg.com/anime/3252/play/47463?source=xfxf1';
+      const endpoint =
+          'https://api.xifanacg.com/functions/v1/issue-web-playback';
+      const media = 'https://cdn.example/episode.mp4';
+      final host = FakeHost({
+        page:
+            r'<script>self.__next_f.push([1,"{\"initialSourceId\":4}"])</script>',
+        endpoint: jsonEncode({'url': media}),
+      });
+      expect((await engine.runPlayMedia(rule, host, page)).url, media);
+      expect(host.requests.map((request) => request.url), [page, endpoint]);
+      expect(jsonDecode(host.requests.last.body as String), {
+        'action': 'fallback',
+        'episode_id': 47463,
+        'source_id': 4,
+      });
+
+      final missingSource = FakeHost({page: '<html></html>'});
+      expect(
+        (await engine.runPlayMedia(rule, missingSource, page)).url,
+        isEmpty,
+      );
+      expect(missingSource.requests.map((request) => request.url), [page]);
+    },
+  );
 }

@@ -11,7 +11,6 @@ import 'package:baka/source/engine/rule_language_spec.dart';
 import 'package:baka/source/engine/torrent_records.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
 import 'package:baka/source/html_parser.dart';
-import 'package:baka/source/models/series.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/runtime/request_scheduler.dart';

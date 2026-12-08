@@ -1,4 +1,3 @@
-import 'package:baka/source/engine/recipes.dart';
 import 'package:baka/source/engine/rule_language_spec.dart';
 import 'package:baka/source/models/source_rule.dart';
 
@@ -37,12 +36,12 @@ class RuleValidator {
     }
 
     for (final recipe in rule.recipes) {
-      if (!Recipes.known.contains(recipe.toLowerCase())) {
+      if (!SourceRule.knownRecipes.contains(recipe.toLowerCase())) {
         warnings.add('未知配方: $recipe');
       }
     }
 
-    final expanded = Recipes.expand(rule);
+    final expanded = rule.expandRecipes();
     if (expanded.search.isEmpty) warnings.add('search 管线为空');
     if (expanded.detail.isEmpty) warnings.add('detail 管线为空');
     if (expanded.play.isEmpty) warnings.add('play 管线为空');

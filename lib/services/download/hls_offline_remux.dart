@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
-import 'package:baka/source/hls/mpeg_ts_fingerprint.dart';
+import 'package:baka/source/hls/mpeg_ts.dart';
 
 typedef HlsByteRange = ({int length, int offset});
 

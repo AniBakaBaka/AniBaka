@@ -18,7 +18,6 @@ abstract final class Log {
   static const _maxFiles = 5;
   static const _maxStackLines = 24;
   static const _maxBufferedChars = 1 << 20;
-  static const _console = kDebugMode || kProfileMode;
 
   /// Credentials in `key=value`, JSON and Authorization header forms.
   static final _secret = RegExp(
@@ -36,7 +35,7 @@ abstract final class Log {
 
   /// Console only; never persisted.
   static void d(String tag, Object? message) {
-    if (_console) debugPrint('D/$tag: $message');
+    if (!kReleaseMode) debugPrint('D/$tag: $message');
   }
 
   static void i(String tag, Object? message) => _log('I', tag, message);
@@ -60,9 +59,9 @@ abstract final class Log {
     await runZonedGuarded(
       body,
       (error, stack) => e('Zone', 'Uncaught error', error, stack),
-      zoneSpecification: _console
-          ? null
-          : ZoneSpecification(print: (_, _, _, _) {}),
+      zoneSpecification: kReleaseMode
+          ? ZoneSpecification(print: (_, _, _, _) {})
+          : null,
     );
   }
 
@@ -127,7 +126,7 @@ abstract final class Log {
       _secret,
       (m) => '${m[1] ?? m[2]}***',
     );
-    if (_console) debugPrint(text);
+    if (!kReleaseMode) debugPrint(text);
     if (!_ready && _pending.length > _maxBufferedChars) _pending.clear();
     _pending.writeln(text);
     if (_ready && _writing == null) unawaited(flush());
@@ -145,7 +144,7 @@ abstract final class Log {
           await _file!.writeFrom(bytes);
           _size += bytes.length;
         } catch (error) {
-          if (_console) debugPrint('Log write failed: $error');
+          if (!kReleaseMode) debugPrint('Log write failed: $error');
         }
       }
       _writing = null;

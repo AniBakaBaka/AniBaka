@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:baka/instance.dart';
-import 'package:baka/source/models/series.dart';
+import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/utils/title_matcher.dart';
 

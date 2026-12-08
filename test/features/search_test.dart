@@ -13,7 +13,7 @@ import 'package:baka/pages/search/search_page.dart';
 import 'package:baka/pages/search/tag_page.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/engine/pipeline_host.dart';
-import 'package:baka/source/models/series.dart';
+import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/widgets/search/tag_filter_sheet.dart';

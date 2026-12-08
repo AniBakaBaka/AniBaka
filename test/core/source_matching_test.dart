@@ -1,10 +1,10 @@
 import 'package:baka/source/models/source_search_result.dart';
-import 'package:baka/source/models/series.dart';
+import 'package:baka/source/models/source.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:baka/instance.dart';
 import 'package:baka/services/matching/match_memory_service.dart';
-import 'package:baka/services/matching/media_readiness.dart';
+import 'package:baka/source/video_url_extractor.dart';
 import 'package:baka/services/matching/probe_scheduler.dart';
 import 'package:baka/services/matching/source_match_engine.dart';
 import 'package:baka/utils/title_matcher.dart';
@@ -147,7 +147,7 @@ void main() {
           MediaTokenKind.needsResolve,
         ),
       ]) {
-        expect(MediaReadiness.classify(url), kind, reason: url);
+        expect(MediaTokenKind.classify(url), kind, reason: url);
       }
     },
   );

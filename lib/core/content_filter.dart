@@ -24,8 +24,6 @@ class ContentFilter extends ValueNotifier<bool> {
   static bool isNsfw(Map item) =>
       item['nsfw'] == true || (item['bgmDetailData'] as Map?)?['nsfw'] == true;
 
-  bool allows(Map item) => !value || !isNsfw(item);
-
   List<T> visibleItems<T extends Map>(List<T> items) {
     if (!value) return items;
     final hidden = items.indexWhere(isNsfw);

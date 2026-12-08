@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:baka/services/torrent/torrent_engine.dart';
-import 'package:baka/services/torrent/torrent_model.dart';
+import 'package:baka/source/video_url_extractor.dart' show isTorrentLink;
 
 /// Owns the active BT session and publishes the shared UI statistics.
 class TorrentService {

@@ -13,12 +13,10 @@ class BtMessage {
   static const int choke = 0;
   static const int unchoke = 1;
   static const int interested = 2;
-  static const int notInterested = 3;
   static const int have = 4;
   static const int bitfield = 5;
   static const int request = 6;
   static const int piece = 7;
-  static const int cancel = 8;
   static const int extended = 20;
 }
 

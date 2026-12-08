@@ -7,7 +7,7 @@ import 'package:dio/dio.dart';
 
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
-import 'package:baka/source/hls/hls_ts_prefix.dart';
+import 'package:baka/source/hls/mpeg_ts.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 
 typedef HlsTargetFetch =
@@ -267,7 +267,7 @@ class HlsProxy {
     Stream<Uint8List> stream,
   ) async {
     final chunks = StreamIterator(
-      HlsTsPrefix.strip(
+      stripMpegTsPrefix(
         stream,
         onTransportStream: (_) =>
             response.headers.contentType = ContentType('video', 'mp2t'),
