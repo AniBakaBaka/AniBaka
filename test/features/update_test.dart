@@ -79,8 +79,8 @@ void main() {
     ]) {
       Instances.appVersion = version;
       final result = await VersionService.checkUpdateInfo();
-      expect(result.hasUpdate, needsUpdate);
-      expect(result.forceUpdate, needsUpdate);
+      expect(result != null, needsUpdate);
+      expect(result?.forceUpdate ?? false, needsUpdate);
     }
   });
 
@@ -116,8 +116,7 @@ void main() {
       'https://version.anibaka.com/manifest.json',
       'https://api.github.com/repos/AniBakaBaka/AniBaka/releases/latest',
     ]);
-    expect(result.latestVersion, '99.1.0');
-    expect(result.hasUpdate, isTrue);
+    expect(result!.latestVersion, '99.1.0');
     expect(result.forceUpdate, isFalse);
     expect(result.openExternally, isTrue);
     expect(

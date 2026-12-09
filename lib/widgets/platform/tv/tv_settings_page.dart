@@ -50,7 +50,7 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
     try {
       final info = await VersionService.checkUpdateInfo();
       if (!mounted) return;
-      if (info.hasUpdate) {
+      if (info != null) {
         showAnnouncementDialog(
           content: '发现新版本 ${info.latestVersion}\n\n更新日志:\n${info.changelog}',
           updateInfo: info,

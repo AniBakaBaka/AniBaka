@@ -6,7 +6,6 @@ import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/models/update_info.dart';
 import 'package:baka/widgets/dialog/update_dialog.dart';
 
 bool _isVersionNewer(String remote, String local) {
@@ -22,7 +21,16 @@ bool _isVersionNewer(String remote, String local) {
 }
 
 abstract final class VersionService {
-  static Future<UpdateInfo> checkUpdateInfo() async {
+  static Future<
+    ({
+      String latestVersion,
+      bool forceUpdate,
+      String changelog,
+      String downloadUrl,
+      bool openExternally,
+    })?
+  >
+  checkUpdateInfo() async {
     final localVersion = Instances.appVersion;
     try {
       final manifest = await apiTransport.getJson<Map<String, dynamic>>(
@@ -33,7 +41,7 @@ abstract final class VersionService {
       if (manifest case {'app_update': {'platforms': final Map platforms}}) {
         final config = platforms[Platform.operatingSystem];
         if (config == null) {
-          return UpdateInfo(hasUpdate: false, latestVersion: localVersion);
+          return null;
         }
         if (config case {
           'latest_version': final String latest,
@@ -41,10 +49,10 @@ abstract final class VersionService {
           'changelog': final String changelog,
           'download_url': final String url,
         }) {
-          final newer = _isVersionNewer(latest, localVersion);
-          return UpdateInfo(
-            hasUpdate: newer,
-            forceUpdate: newer && force,
+          if (!_isVersionNewer(latest, localVersion)) return null;
+          return (
+            forceUpdate: force,
+            openExternally: false,
             latestVersion: latest,
             changelog: changelog,
             downloadUrl: url,
@@ -55,8 +63,9 @@ abstract final class VersionService {
     } catch (error) {
       if (!isTransientApiFailure(error) &&
           error is! FormatException &&
-          !(error is ApiException && error.statusCode == 404))
+          !(error is ApiException && error.statusCode == 404)) {
         rethrow;
+      }
     }
 
     const repo = 'AniBakaBaka/AniBaka';
@@ -78,11 +87,13 @@ abstract final class VersionService {
           (asset['name'] as String).contains('-${Platform.operatingSystem}-'),
     );
     if (!available) {
-      return UpdateInfo(hasUpdate: false, latestVersion: localVersion);
+      return null;
     }
     final latestVersion = match[1]!;
-    return UpdateInfo(
-      hasUpdate: _isVersionNewer(latestVersion, localVersion),
+    if (!_isVersionNewer(latestVersion, localVersion)) return null;
+    return (
+      forceUpdate: false,
+      changelog: '',
       latestVersion: latestVersion,
       downloadUrl:
           'https://github.com/$repo/releases/tag/${Uri.encodeComponent(tag as String)}',
@@ -95,10 +106,7 @@ abstract final class VersionService {
     final (update, announcement) = await (
       checkUpdateInfo().onError<Object>((error, stack) {
         Log.w('Update', '版本检查失败', error, stack);
-        return UpdateInfo(
-          hasUpdate: false,
-          latestVersion: Instances.appVersion,
-        );
+        return null;
       }),
       getPostDetail(1)
           .then((post) => post['content'] as String? ?? '')
@@ -114,7 +122,7 @@ abstract final class VersionService {
             !contentVisibility.isDismissed(id, announcement)
         ? announcement
         : '';
-    if (!update.hasUpdate && content.isEmpty) return;
+    if (update == null && content.isEmpty) return;
     final shown = await showAnnouncementDialog(
       content: content,
       updateInfo: update,

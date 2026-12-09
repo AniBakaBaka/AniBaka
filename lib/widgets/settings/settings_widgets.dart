@@ -422,7 +422,7 @@ class _AppUpdateTileState extends State<AppUpdateTile> {
     try {
       final info = await VersionService.checkUpdateInfo();
       if (!mounted) return;
-      if (info.hasUpdate) {
+      if (info != null) {
         await showAnnouncementDialog(content: '', updateInfo: info);
       } else {
         showSnackBar('当前已是最新版本 (v${Instances.appVersion})');

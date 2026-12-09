@@ -11,8 +11,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
-import 'package:baka/models/update_info.dart';
-
 final _imagePattern = RegExp(r'!\[.*?\]\((.*?)\)');
 
 Widget _buildRichText(BuildContext context, String text) {
@@ -212,12 +210,19 @@ class _DownloadDialogState extends State<_DownloadDialog> {
 
 Future<bool> showAnnouncementDialog({
   required String content,
-  required UpdateInfo updateInfo,
+  ({
+    String latestVersion,
+    bool forceUpdate,
+    String changelog,
+    String downloadUrl,
+    bool openExternally,
+  })?
+  updateInfo,
 }) async {
   final context = Instances.navigatorKey.currentContext;
   if (context == null) return false;
-  final hasUpdate = updateInfo.hasUpdate;
-  final forceUpdate = updateInfo.forceUpdate;
+  final hasUpdate = updateInfo != null;
+  final forceUpdate = updateInfo?.forceUpdate ?? false;
   var installing = false;
 
   await showDialog<void>(
