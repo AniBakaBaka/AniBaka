@@ -52,6 +52,58 @@ void main() {
   );
   const engine = PipelineInterpreter();
 
+  test('同名容器各自选集，表格文字节点不计入列号', () async {
+    const html =
+        '<h3>A</h3><h3>A</h3>'
+        '<table><tr><td>忽略</td> <td><a href="one">星 [02]</a></td></tr></table>'
+        '<table><tr><td>忽略</td> <td><a href="two">月 [02]</a></td></tr></table>';
+    final sources = await engine.runDetail(
+      rule.copyWith(
+        detail: const [
+          PipelineStep('template', {'value': html}),
+          PipelineStep('torrentRecords', {
+            'mode': 'episodes',
+            'sourceContainerSelector': 'table',
+            'sourceLabelSelector': 'h3',
+            'rowSelector': 'tr',
+            'titleSelector': 'td:nth-child(2)',
+            'idSelector': 'a',
+            'episodePatterns': [r'\[(\d+)\]'],
+            'episodeIndexMode': 'number',
+          }),
+        ],
+      ),
+      FakeHost(),
+      '/list/',
+    );
+    expect(
+      sources.map(
+        (s) => (
+          s.sourceName,
+          s.episodes.single.episode,
+          s.episodes.single.episodeId,
+        ),
+      ),
+      [('A', 1, '$_base/list/one'), ('A', 1, '$_base/list/two')],
+    );
+  });
+
+  test('普通模板和种子查询模板各自保留空格和加号的编码约定', () async {
+    const title = 'A B+C';
+    expect(
+      PipelineInterpreter.renderTemplate(
+        '{title}/{title:raw}/{missing}',
+        (key) => key == 'title' ? title : null,
+      ),
+      'A%20B%2BC/A B+C/',
+    );
+    final host = FakeHost({
+      '$_base/releases/list': '<li><a href="video">[A] $title [01]</a></li>',
+    });
+    final result = await engine.runSearch(rule, host, '');
+    expect(result.single.seriesId, '$_base/releases/list?q=A+B%2BC');
+  });
+
   test('种子搜索按作品合并发布记录，过滤合集', () async {
     final host = FakeHost({'$_base/releases/list': _releases});
     final series = await engine.runSearch(rule, host, '');

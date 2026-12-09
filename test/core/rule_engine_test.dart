@@ -219,6 +219,38 @@ void main() {
   });
 
   group('播放', () {
+    test('播放页的默认和自定义 meta 选择器解析相同的本地样例', () async {
+      const html =
+          '<meta charset="utf-8" id=""><meta charset="utf-8" id="now_1">'
+          '<meta name="VIEWPORT" id="now_K">'
+          '<script>var config={"url":"GeuNsrCogplZ5fAtPU/Hlw=="};</script>';
+      for (final selectors in [
+        const <String, String>{},
+        const {'viewportSelector': '#now_K', 'charsetSelector': '#now_1'},
+      ]) {
+        final result = await _play([
+          const PipelineStep('template', {'value': html}),
+          PipelineStep('playerDecrypt', {'salt': 'fixture', ...selectors}),
+        ]);
+        expect(result.url, '$_baseUrl/video.mp4');
+      }
+    });
+
+    test('AES 规则继续接受带分隔符和末尾半字节的十六进制输入', () async {
+      final media = await _play(const [
+        PipelineStep('crypto', {
+          'algo': 'aes-cbc',
+          'key': '00010203:04050607:08090a0b:0c0d0e0f',
+          'keyEncoding': 'hex',
+          'iv': '101112131415161718191a1b1c1d1e1f',
+          'ivEncoding': 'hex',
+          'input': 'D58596DB 91CEDB2B 62392542 2FCE65A0 F',
+          'inputEncoding': 'hex',
+        }),
+      ]);
+      expect(media.url, '$_baseUrl/media/file.mp4');
+    });
+
     test('播放页命中直链后结束分支选择', () async {
       const direct = 'https://cdn.example.com/v.m3u8';
       final host = FakeHost({
@@ -309,6 +341,55 @@ void main() {
   });
 
   group('回退和取消', () {
+    test('嵌套分支只收集到已有 ID 也算命中', () async {
+      const collect = PipelineStep('jsonSeries', {});
+      final host = FakeHost();
+      final result = await _search(
+        const [
+          collect,
+          PipelineStep.first([
+            [
+              PipelineStep.first([
+                [collect],
+              ]),
+              PipelineStep('template', {'value': ''}),
+            ],
+            [
+              PipelineStep('fetch', {'url': '/unexpected'}),
+            ],
+          ]),
+        ],
+        keyword: '[{"id":"show","name":"Title"}]',
+        host: host,
+      );
+      expect(result.single.seriesId, 'show');
+      expect(host.requests, isEmpty);
+    });
+
+    test('深层 first 分支返回选中的值并传播步骤错误', () async {
+      List<PipelineStep> nested(PipelineStep leaf) {
+        var steps = [leaf];
+        for (var depth = 0; depth < 2048; depth++) {
+          steps = [
+            PipelineStep.first([steps]),
+          ];
+        }
+        return steps;
+      }
+
+      final result = await _play(
+        nested(const PipelineStep('template', {'value': '/video.mp4'})),
+      );
+      expect(result.url, '$_baseUrl/video.mp4');
+      await expectLater(
+        _detail(
+          nested(const PipelineStep('episodes', {'episodeNumberPattern': '('})),
+          seriesId: '<p></p>',
+        ),
+        throwsFormatException,
+      );
+    });
+
     test('详情只有无效剧集 ID 时会继续尝试备用分支', () async {
       final host = FakeHost({
         'https://example.com/bad':
