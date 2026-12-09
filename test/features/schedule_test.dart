@@ -22,14 +22,16 @@ class _Schedule extends ScheduleService {
     loads++;
     return weeks.putIfAbsent(
       monday,
-      () => ScheduleWeek(
+      () => (
         days: [
           List.generate(
             100,
-            (id) => ScheduleEntry(
+            (id) => (
               key: 'show-$id',
               episodeDate: scheduleDate(monday),
               time: '12:00',
+              premiereOnly: false,
+              platforms: const <SchedulePlatform>[],
               post: {
                 'bgmId': id,
                 'title': 'Show $id',
@@ -42,6 +44,8 @@ class _Schedule extends ScheduleService {
         ],
         stale: false,
         checkedAt: null,
+        timingUnavailable: false,
+        calendarUnavailable: false,
       ),
     );
   }
@@ -119,7 +123,7 @@ void main() {
         };
       }
 
-      final week = ScheduleWeek.merge(
+      final week = mergeScheduleWeek(
         monday: monday,
         timetable: {
           'source': {'checked_at': '2026-11-16T00:00:00Z'},

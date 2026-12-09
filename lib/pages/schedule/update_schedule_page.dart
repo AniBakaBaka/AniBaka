@@ -583,7 +583,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Text(
-                  entry.title,
+                  entry.post['title'] as String,
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
@@ -623,15 +623,17 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
   Widget _buildRow(ScheduleEntry entry, ThemeData theme, bool compact) {
     final colors = theme.colorScheme;
     final platforms = entry.platforms;
+    final bgmId = entry.post['bgmId'] as int?;
+    final title = entry.post['title'] as String;
     final coverUrl =
         entry.post['bgmThumbnailUrl'] as String? ??
         resolveCoverImage(entry.post) ??
-        (entry.bgmId == null ? null : BgmUtils.bgmCoverProxyUrl(entry.bgmId!));
+        (bgmId == null ? null : BgmUtils.bgmCoverProxyUrl(bgmId));
     final heroTag = 'schedule/${entry.key}';
     final coverWidth = compact ? 60.0 : 80.0;
     void open() {
-      if (entry.bgmId == null) {
-        NavigationService.toSearch(context, keyword: entry.title);
+      if (bgmId == null) {
+        NavigationService.toSearch(context, keyword: title);
       } else {
         NavigationService.toDetail(context, entry.post, heroTag: heroTag);
       }
@@ -680,7 +682,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    entry.title,
+                    title,
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleMedium?.copyWith(
@@ -758,7 +760,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
       ),
     );
     final missing = _selectedDay < _today.weekday - 1 ? '未查到当日章节' : '本集信息待公布';
-    final id = entry.bgmId;
+    final id = entry.post['bgmId'] as int?;
     if (id == null) return text(missing);
     Widget chapters() => FutureBuilder<Map<String, String>>(
       future: _episodeLabels.putIfAbsent(

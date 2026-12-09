@@ -24,7 +24,7 @@ class ScheduleService {
     if (timetable == null && calendar == null) {
       throw StateError('暂时无法获取更新时间表');
     }
-    return ScheduleWeek.merge(
+    return mergeScheduleWeek(
       monday: monday,
       calendar: calendar,
       timetable: timetable,
