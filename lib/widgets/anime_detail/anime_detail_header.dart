@@ -7,7 +7,6 @@ import 'package:baka/models/collection.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/anime_detail/collection_sheet.dart';
 import 'package:baka/widgets/anime_detail/score_distribution_chart.dart';
-import 'package:baka/widgets/common/scale_button.dart';
 
 class AnimeDetailHeader extends StatelessWidget {
   final AnimeDetailViewData detail;
@@ -57,7 +56,6 @@ class AnimeDetailHeader extends StatelessWidget {
               onTap: snapshot.connectionState == ConnectionState.done
                   ? () => onCollectionTap(snapshot)
                   : null,
-              animated: true,
             );
           },
         );
@@ -355,43 +353,26 @@ class AnimeDetailHeader extends StatelessWidget {
     required Color bgColor,
     required Color textColor,
     required VoidCallback? onTap,
-    bool animated = false,
-  }) {
-    final decoration = BoxDecoration(
-      color: bgColor,
-      borderRadius: const BorderRadius.all(Radius.circular(12)),
-    );
-    final content = Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Icon(icon, size: 18, color: textColor),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.5,
-            color: textColor,
-          ),
-        ),
-      ],
-    );
-    return ScaleButton(
-      onTap: onTap == null
-          ? null
-          : () {
-              HapticFeedback.lightImpact();
-              onTap();
-            },
-      child: animated
-          ? AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              height: 44,
-              decoration: decoration,
-              child: content,
-            )
-          : Container(height: 44, decoration: decoration, child: content),
-    );
-  }
+  }) => FilledButton.icon(
+    onPressed: onTap == null
+        ? null
+        : () {
+            HapticFeedback.lightImpact();
+            onTap();
+          },
+    style: FilledButton.styleFrom(
+      minimumSize: const Size(0, 44),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      backgroundColor: bgColor,
+      foregroundColor: textColor,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      textStyle: const TextStyle(
+        fontSize: 14,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.5,
+      ),
+    ),
+    icon: Icon(icon, size: 18),
+    label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+  );
 }

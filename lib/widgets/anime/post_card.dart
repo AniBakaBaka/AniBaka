@@ -4,6 +4,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
+import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/reg_utils.dart';
 import 'package:baka/widgets/platform/windows/windows_post_card.dart';
 import 'package:flutter/material.dart';
@@ -57,8 +58,7 @@ ProgressInfo resolveProgressInfo(Map data) {
 }
 
 String? _resolveScoreText(Object? value) {
-  if (value == null) return null;
-  final score = _asDouble(value);
+  final score = toDouble(value) ?? 0.0;
   return score > 0 ? score.toStringAsFixed(1) : null;
 }
 
@@ -71,14 +71,8 @@ String _episodeTag(String? info) {
   return info.substring(start, end < 0 ? info.length : end).trim();
 }
 
-double _asDouble(Object? value) {
-  if (value is num) return value.toDouble();
-  if (value is String) return double.tryParse(value) ?? 0.0;
-  return 0.0;
-}
-
 String _formatWatchTime(Object? watchTimeMs) {
-  final watchTimeValue = _asDouble(watchTimeMs).toInt();
+  final watchTimeValue = toDouble(watchTimeMs)?.toInt() ?? 0;
   if (watchTimeValue <= 0) return '';
 
   final diff = DateTime.now().millisecondsSinceEpoch - watchTimeValue;
@@ -91,22 +85,17 @@ String _formatWatchTime(Object? watchTimeMs) {
 }
 
 String _formatPosition(Object? positionMs) {
-  final position = _asDouble(positionMs);
+  final position = toDouble(positionMs) ?? 0.0;
   if (position <= 0) return '';
   final secs = (position / 1000).round();
   return '${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}';
 }
 
 double _resolveProgress(Object? position, Object? duration) {
-  final total = _asDouble(duration);
-  return total > 0 ? (_asDouble(position) / total).clamp(0.0, 1.0) : 0.0;
-}
-
-String coverHeroTag(Map data) {
-  final override = data['_heroTag'];
-  if (override != null) return override.toString();
-  final base = data['url']?.toString() ?? data['title']?.toString() ?? 'cover';
-  return '${base}_${data.hashCode}';
+  final total = toDouble(duration) ?? 0.0;
+  return total > 0
+      ? ((toDouble(position) ?? 0.0) / total).clamp(0.0, 1.0)
+      : 0.0;
 }
 
 Widget buildCachedImage(

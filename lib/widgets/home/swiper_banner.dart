@@ -151,7 +151,7 @@ class _SwiperBannerState extends State<SwiperBanner> {
   }
 
   void _syncAutoPlay() {
-    if (context.reduceMotion ||
+    if (MediaQuery.disableAnimationsOf(context) ||
         !TickerMode.valuesOf(context).enabled ||
         !_showSwiper ||
         widget.swiperData.length < 2) {

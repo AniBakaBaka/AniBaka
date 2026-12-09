@@ -1,7 +1,7 @@
+import 'package:baka/models/bgm.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/anime_filter.dart';
 import 'package:baka/pages/home/home_controller.dart';
-import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/common/refresh.dart';
 import 'package:baka/widgets/platform/windows/windows_continue_watching.dart';
 import 'package:baka/widgets/platform/windows/windows_home_widgets.dart';

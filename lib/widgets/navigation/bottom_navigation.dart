@@ -1,4 +1,3 @@
-import 'package:baka/instance.dart';
 import 'package:baka/widgets/common/value_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -82,7 +81,7 @@ class _AppBottomNavigationState extends State<AppBottomNavigation> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final reduceMotion = context.reduceMotion;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final isDark = colors.brightness == Brightness.dark;
     final count = widget.items.length;
 

@@ -22,7 +22,6 @@ import 'package:baka/widgets/common/scale_button.dart';
 import 'package:baka/widgets/anime_detail/collection_sheet.dart';
 import 'package:baka/widgets/anime_detail/character_detail_sheet.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_header.dart';
-import 'package:baka/widgets/anime_detail/anime_detail_background.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_comments.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_related.dart';
 
@@ -287,7 +286,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
                 left: 0,
                 right: 0,
                 height: isWide ? 560 : 420,
-                child: AnimeDetailBackground(
+                child: _AnimeDetailBackground(
                   url: useBackdrop ? _detail.backgroundUrl : _detail.coverUrl,
                   cacheWidth: isWide ? 1280 : 300,
                 ),
@@ -374,13 +373,23 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
                                 ),
                               ),
                             ),
-                            SliverPersistentHeader(
-                              pinned: true,
-                              delegate: _TabBarDelegate(
-                                tabBar: tabBar,
-                                backgroundColor: surfaceColor,
-                                borderColor: _dividerColor,
-                                isWide: isWide,
+                            PinnedHeaderSliver(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: surfaceColor,
+                                  borderRadius: isWide
+                                      ? const BorderRadius.vertical(
+                                          top: Radius.circular(24),
+                                        )
+                                      : null,
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: _dividerColor,
+                                      width: 0.5,
+                                    ),
+                                  ),
+                                ),
+                                child: tabBar,
                               ),
                             ),
                           ];
@@ -878,48 +887,43 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
             .join('、');
 }
 
-class _TabBarDelegate extends SliverPersistentHeaderDelegate {
-  final TabBar tabBar;
-  final Color backgroundColor;
-  final Color borderColor;
-  final bool isWide;
+class _AnimeDetailBackground extends StatelessWidget {
+  const _AnimeDetailBackground({required this.url, required this.cacheWidth});
 
-  _TabBarDelegate({
-    required this.tabBar,
-    required this.backgroundColor,
-    required this.borderColor,
-    this.isWide = false,
-  });
+  final String url;
+  final int cacheWidth;
 
   @override
-  double get minExtent => tabBar.preferredSize.height;
+  Widget build(BuildContext context) {
+    if (url.isEmpty) return const SizedBox.shrink();
 
-  @override
-  double get maxExtent => tabBar.preferredSize.height;
-
-  @override
-  Widget build(
-    BuildContext context,
-    double shrinkOffset,
-    bool overlapsContent,
-  ) {
-    return Container(
-      decoration: BoxDecoration(
-        color: backgroundColor,
-        borderRadius: isWide
-            ? const BorderRadius.vertical(top: Radius.circular(24))
-            : null,
-        border: Border(bottom: BorderSide(color: borderColor, width: 0.5)),
+    final surface = Theme.of(context).scaffoldBackgroundColor;
+    return RepaintBoundary(
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              surface.withValues(alpha: 0.2),
+              surface.withValues(alpha: 0.8),
+              surface,
+            ],
+          ),
+        ),
+        child: Image(
+          image: ResizeImage.resizeIfNeeded(
+            cacheWidth,
+            null,
+            CachedNetworkImageProvider(url),
+          ),
+          fit: BoxFit.cover,
+          alignment: Alignment.topCenter,
+          filterQuality: FilterQuality.low,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        ),
       ),
-      child: tabBar,
     );
-  }
-
-  @override
-  bool shouldRebuild(covariant _TabBarDelegate oldDelegate) {
-    return tabBar != oldDelegate.tabBar ||
-        backgroundColor != oldDelegate.backgroundColor ||
-        borderColor != oldDelegate.borderColor ||
-        isWide != oldDelegate.isWide;
   }
 }

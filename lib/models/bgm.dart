@@ -94,6 +94,13 @@ String? _readContentImage(dynamic content) {
   return (suo == kDefaultImage) ? null : suo;
 }
 
+String coverHeroTag(Map data) {
+  final override = data['_heroTag'];
+  if (override != null) return override.toString();
+  final base = data['url']?.toString() ?? data['title']?.toString() ?? 'cover';
+  return '${base}_${data.hashCode}';
+}
+
 String? resolveCoverImage(Map data, {BgmInfo? bgmInfo}) {
   return trimmed(bgmInfo?.imageUrl) ??
       _readBgmImageUrl(data) ??

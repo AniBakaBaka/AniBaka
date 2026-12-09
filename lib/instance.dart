@@ -104,6 +104,4 @@ class Instances {
 
 extension ScreenUtils on BuildContext {
   bool get isTablet => MediaQuery.sizeOf(this).shortestSide >= 600;
-
-  bool get reduceMotion => MediaQuery.disableAnimationsOf(this);
 }

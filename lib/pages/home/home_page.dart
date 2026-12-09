@@ -202,7 +202,7 @@ class _HomePageState extends State<HomePage> {
           if (target != null) {
             Scrollable.ensureVisible(
               target,
-              duration: context.reduceMotion
+              duration: MediaQuery.disableAnimationsOf(context)
                   ? Duration.zero
                   : const Duration(milliseconds: 600),
               curve: Curves.easeOutQuart,

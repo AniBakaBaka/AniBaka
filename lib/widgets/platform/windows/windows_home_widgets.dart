@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:baka/app/navigation.dart';
-import 'package:baka/instance.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
@@ -21,7 +20,9 @@ double windowsTileTextHeight(BuildContext context) {
 }
 
 Duration _motion(BuildContext context, int milliseconds) =>
-    context.reduceMotion ? Duration.zero : Duration(milliseconds: milliseconds);
+    MediaQuery.disableAnimationsOf(context)
+    ? Duration.zero
+    : Duration(milliseconds: milliseconds);
 
 class WindowsHeroBanner extends StatefulWidget {
   final List<Map> items;
@@ -62,7 +63,7 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
 
   void _syncAutoplay() {
     if (!TickerMode.valuesOf(context).enabled ||
-        context.reduceMotion ||
+        MediaQuery.disableAnimationsOf(context) ||
         _hidden ||
         _hovered.value ||
         widget.items.length < 2) {
@@ -562,7 +563,7 @@ class _WindowsShelfState extends State<WindowsShelf> {
           position.minScrollExtent,
           position.maxScrollExtent,
         );
-    if (context.reduceMotion) {
+    if (MediaQuery.disableAnimationsOf(context)) {
       _controller.jumpTo(target);
     } else {
       _controller.animateTo(
@@ -885,7 +886,7 @@ class _PosterFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = context.reduceMotion;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final score = scoreText;
     return AnimatedContainer(
       duration: _motion(context, 220),

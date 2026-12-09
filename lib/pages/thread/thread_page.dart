@@ -574,7 +574,7 @@ class _PostButton extends StatelessWidget {
     const radius = BorderRadius.all(Radius.circular(28));
     final appState = Get.find<AppState>();
     final primary = Theme.of(context).colorScheme.primary;
-    final reduceMotion = context.reduceMotion;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final button = Material(
       color: Colors.transparent,
       child: InkWell(

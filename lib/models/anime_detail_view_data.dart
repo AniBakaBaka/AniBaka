@@ -2,7 +2,6 @@ import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/bgm_utils.dart';
-import 'package:baka/widgets/anime/post_card.dart';
 
 class AnimeDetailViewData {
   const AnimeDetailViewData._({
@@ -112,15 +111,6 @@ class AnimeDetailViewData {
         (anibaka?['genres'] as List<dynamic>?)?.cast<String>() ??
         const <String>[];
 
-    final rawTags = <String>{...genres};
-    for (final tag in bgm?['tags'] as List<dynamic>? ?? const []) {
-      final name = ((tag as Map<String, dynamic>)['name'] as String).trim();
-      if (name.isNotEmpty) rawTags.add(name);
-    }
-    for (final tag in (source['tag'] as String? ?? '').split(_tagSeparator)) {
-      if (tag.isNotEmpty) rawTags.add(tag);
-    }
-
     final ratings = anibaka?['ratings'] as Map<String, dynamic>?;
     final anibakaRating = ratings?['bgm'] as Map<String, dynamic>?;
     final bgmRating = bgm?['rating'] as Map<String, dynamic>?;
@@ -146,15 +136,6 @@ class AnimeDetailViewData {
       if (rank != null && rank > 0) {'key': '排名', 'value': '#$rank'},
       if (enTitle != null && enTitle != title) {'key': '英文名', 'value': enTitle},
     ];
-    var infobox = bgmInfobox;
-    if (extraInfo.isNotEmpty) {
-      final keys = {for (final item in extraInfo) item['key'] as String};
-      for (final item in bgmInfobox) {
-        if (keys.add(item['key'] as String)) extraInfo.add(item);
-      }
-      infobox = extraInfo;
-    }
-
     final scoreCounts = bgmRating?['count'] as Map<String, dynamic>?;
     return AnimeDetailViewData._(
       title: title,
@@ -174,9 +155,9 @@ class AnimeDetailViewData {
       heroTag: heroTag ?? coverHeroTag(source),
       updateTime: trimmed(source['time'] as String?),
       category: trimmed(source['sort'] as String?),
-      tags: rawTags.toList(growable: false),
+      tags: _tags(genres, bgm?['tags'] as List?, source['tag'] as String?),
       genres: genres,
-      infobox: infobox,
+      infobox: _mergeInfobox(extraInfo, bgmInfobox),
       score: score,
       scoreCount:
           anibakaRating?['total'] as int? ?? bgmRating?['total'] as int? ?? 0,
@@ -200,6 +181,34 @@ class AnimeDetailViewData {
       tvdbId: (ids?['tvdb_id'] as int?)?.toString(),
       bgmId: ids?['bgm_id'] as int? ?? bgm?['id'] as int? ?? bgmInfo.subjectId,
     );
+  }
+
+  static List<String> _tags(
+    List<String> genres,
+    List? bgmTags,
+    String? sourceTags,
+  ) {
+    final rawTags = <String>{...genres};
+    for (final tag in bgmTags ?? const []) {
+      final name = ((tag as Map<String, dynamic>)['name'] as String).trim();
+      if (name.isNotEmpty) rawTags.add(name);
+    }
+    for (final tag in (sourceTags ?? '').split(_tagSeparator)) {
+      if (tag.isNotEmpty) rawTags.add(tag);
+    }
+    return rawTags.toList(growable: false);
+  }
+
+  static List<Map<String, dynamic>> _mergeInfobox(
+    List<Map<String, dynamic>> extraInfo,
+    List<Map<String, dynamic>> bgmInfobox,
+  ) {
+    if (extraInfo.isEmpty) return bgmInfobox;
+    final keys = {for (final item in extraInfo) item['key'] as String};
+    for (final item in bgmInfobox) {
+      if (keys.add(item['key'] as String)) extraInfo.add(item);
+    }
+    return extraInfo;
   }
 
   /// 首页横幅只使用 TMDB 剧照，语言优先级与详情 Logo 一致。
