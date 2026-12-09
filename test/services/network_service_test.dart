@@ -10,6 +10,7 @@ import 'package:baka/app/app_runtime.dart' show MonitoredImageCache;
 import 'package:baka/services/account/login_service.dart';
 import 'package:baka/services/account/qr_login_server.dart';
 import 'package:baka/services/account/bangumi_session.dart';
+import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/runtime/request_scheduler.dart';

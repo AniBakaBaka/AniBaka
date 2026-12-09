@@ -16,6 +16,7 @@ import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/network_service.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/models/rule_hub.dart';
 import 'package:baka/pages/player/download_page.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/collection/collection_repository.dart';
@@ -28,6 +29,7 @@ import 'package:baka/services/playback/media_session.dart';
 import 'package:baka/services/playback/playback_settings.dart';
 import 'package:baka/services/playback/watch_party.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
+import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -43,7 +45,7 @@ class AppRuntime {
   AppRuntime._();
   final _cleanup = <FutureOr<void> Function()>[];
   bool _ready = false;
-  List<RuleHubEntry> _notifiedSourceUpdates = const [];
+  List<RuleHubItem> _notifiedSourceUpdates = const [];
   Future<void>? _closing;
   final playbacks = <PlaybackController>{};
   WatchPartyLinks? _links;
@@ -203,12 +205,8 @@ class AppRuntime {
     _notifiedSourceUpdates = updates;
     if (updates.isEmpty) return;
     if (updates.length == previous.length) {
-      final versions = {
-        for (final rule in previous) rule.item.id: rule.item.version,
-      };
-      if (updates.every(
-        (rule) => versions[rule.item.id] == rule.item.version,
-      )) {
+      final versions = {for (final rule in previous) rule.id: rule.version};
+      if (updates.every((rule) => versions[rule.id] == rule.version)) {
         return;
       }
     }

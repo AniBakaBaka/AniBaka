@@ -10,6 +10,7 @@ import 'package:baka/pages/source/source_management_page.dart';
 import 'package:baka/source/store/bundled_rule_store.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
+import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/widgets/source/source_widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +23,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  late SourceCatalog sourceCatalog;
 
   group('source updates', () {
     late Directory storage;
@@ -32,7 +34,7 @@ void main() {
       storage = await Directory.systemTemp.createTemp('baka-source-updates-');
       Hive.init(storage.path);
       await Hive.openBox<List>(AppStorage.customSourcesBoxName);
-      configureSourceServices();
+      sourceCatalog = configureSourceServices();
       ruleRepository = RuleRepositoryService(sourceCatalog);
       addTearDown(ruleRepository.dispose);
       await sourceRepository.init();
@@ -394,7 +396,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(pageRepository.peakDownloads, 4);
         expect(find.byType(CircularProgressIndicator), findsNothing);
-        expect(pageRepository.hubCatalog.installable.single.item.id, 'batch-1');
+        expect(pageRepository.hubCatalog.installable.single.id, 'batch-1');
         await tester.runAsync(() async {
           final restored = SourceCatalog(Instances.sp);
           await restored.init();
@@ -499,11 +501,11 @@ void main() {
         expect(indexCalls, 2);
         expect(ruleRepository.updateCount, 2);
         final installable = ruleRepository.hubCatalog.installable.single;
-        expect(installable.item.name, 'Renamed');
+        expect(installable.name, 'Renamed');
         expect(installable.indexUrl, '$origin/second/index.json');
         expect(counts, contains(2));
         expect(
-          ruleRepository.hubCatalog.updates.map((rule) => rule.item.id).toSet(),
+          ruleRepository.hubCatalog.updates.map((rule) => rule.id).toSet(),
           {'akianime', custom.id},
         );
         await ruleRepository.checkForUpdates();
@@ -521,13 +523,13 @@ void main() {
         expect(indexCalls, 3);
 
         final failed = ruleRepository.hubCatalog.updates.firstWhere(
-          (rule) => rule.item.id == custom.id,
+          (rule) => rule.id == custom.id,
         );
         expect(await ruleRepository.install(failed), RuleInstallResult.failed);
         expect(sourceCatalog.installedVersionFor(custom.id), 1);
         expect(ruleRepository.updateCount, 2);
         final update = ruleRepository.hubCatalog.updates.firstWhere(
-          (rule) => rule.item.id == 'akianime',
+          (rule) => rule.id == 'akianime',
         );
         expect(await ruleRepository.install(update), RuleInstallResult.updated);
         expect(ruleRepository.updateCount, 1);
@@ -609,7 +611,7 @@ void main() {
         HttpOverrides.global = null;
         SharedPreferences.setMockInitialValues({});
         Instances.sp = await SharedPreferences.getInstance();
-        configureSourceServices();
+        sourceCatalog = configureSourceServices();
         ruleRepository = RuleRepositoryService(sourceCatalog);
         addTearDown(ruleRepository.dispose);
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -659,7 +661,7 @@ void main() {
         expect(calls, 2);
         fail = true;
         expect(
-          (await service.fetchIndex(url, forceRefresh: true)).rules.single.id,
+          (await service.fetchIndex(url, forceRefresh: true)).single.id,
           'test',
         );
         expect(calls, 3);
@@ -695,8 +697,7 @@ abstract class _ControlledPageRepository extends RuleRepositoryService {
   Future<CustomSourceConfig> loadConfig(RuleHubItem item);
 
   @override
-  Future<CustomSourceConfig> resolveConfig(RuleHubEntry entry) async {
-    final item = entry.item;
+  Future<CustomSourceConfig> resolveConfig(RuleHubItem item) async {
     _activeDownloads++;
     if (_activeDownloads > peakDownloads) peakDownloads = _activeDownloads;
     started[item.id]!.complete();
@@ -709,9 +710,9 @@ abstract class _ControlledPageRepository extends RuleRepositoryService {
   }
 
   @override
-  Future<RuleInstallResult> install(RuleHubEntry entry) async {
+  Future<RuleInstallResult> install(RuleHubItem entry) async {
     final result = await super.install(entry);
-    completed[entry.item.id]!.complete();
+    completed[entry.id]!.complete();
     if (completed.values.every((c) => c.isCompleted)) finished.complete();
     return result;
   }
@@ -722,25 +723,25 @@ class _UpdatePageRepository extends _ControlledPageRepository {
     : super(catalog, ['akianime', 'dm84']);
 
   @override
-  Future<RuleHubIndex> fetchIndex(
+  Future<List<RuleHubItem>> fetchIndex(
     String url, {
     bool forceRefresh = false,
   }) async {
     final index = await super.fetchIndex(url, forceRefresh: forceRefresh);
-    return RuleHubIndex(
-      sourceUrl: url,
-      rules: [
-        for (final item in index.rules.where(
-          (item) => ['akianime', 'dm84'].contains(item.id),
-        ))
-          RuleHubItem(
-            id: item.id,
-            name: item.name,
-            file: item.id == 'dm84' ? 'missing-fixture.json' : item.file,
-            version: item.version + 1,
-          ),
-      ],
-    );
+    return [
+      for (final item in index.where(
+        (item) => ['akianime', 'dm84'].contains(item.id),
+      ))
+        (
+          indexUrl: url,
+          baseUrl: item.baseUrl,
+          iconUrl: item.iconUrl,
+          id: item.id,
+          name: item.name,
+          file: item.id == 'dm84' ? 'missing-fixture.json' : item.file,
+          version: item.version + 1,
+        ),
+    ];
   }
 
   @override
@@ -757,16 +758,21 @@ class _InstallPageRepository extends _ControlledPageRepository {
     : super(catalog, [for (var i = 0; i < 6; i++) 'batch-$i']);
 
   @override
-  Future<RuleHubIndex> fetchIndex(
+  Future<List<RuleHubItem>> fetchIndex(
     String url, {
     bool forceRefresh = false,
-  }) async => RuleHubIndex(
-    sourceUrl: url,
-    rules: [
-      for (final id in started.keys)
-        RuleHubItem(id: id, name: id, file: '$id.json', version: 1),
-    ],
-  );
+  }) async => [
+    for (final id in started.keys)
+      (
+        id: id,
+        name: id,
+        file: '$id.json',
+        version: 1,
+        indexUrl: url,
+        baseUrl: null,
+        iconUrl: null,
+      ),
+  ];
 
   @override
   Future<CustomSourceConfig> loadConfig(RuleHubItem item) async {

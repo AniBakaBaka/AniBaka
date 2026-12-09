@@ -1,65 +1,30 @@
-class RuleHubIndex {
-  const RuleHubIndex({required this.sourceUrl, required this.rules});
+typedef RuleHubItem = ({
+  String id,
+  String name,
+  String file,
+  int version,
+  String indexUrl,
+  String? baseUrl,
+  String? iconUrl,
+});
 
-  factory RuleHubIndex.fromJson(
-    Map<String, dynamic> json, {
-    required String sourceUrl,
-  }) {
-    if (json['format'] != 'anx-rulehub/2') {
-      throw const FormatException('Unsupported rule hub format');
-    }
-    final entries = json['entries'] as List<dynamic>;
-    return RuleHubIndex(
-      sourceUrl: sourceUrl,
-      rules: entries
-          .cast<Map<String, dynamic>>()
-          .map(RuleHubItem.fromJson)
-          .toList(growable: false),
-    );
+List<RuleHubItem> readRuleHubIndex(
+  Map<String, dynamic> json, {
+  required String sourceUrl,
+}) {
+  if (json['format'] != 'anx-rulehub/2') {
+    throw const FormatException('Unsupported rule hub format');
   }
-
-  final String sourceUrl;
-  final List<RuleHubItem> rules;
-}
-
-class RuleHubItem {
-  const RuleHubItem({
-    required this.id,
-    required this.name,
-    required this.file,
-    this.author,
-    this.description,
-    this.baseUrl,
-    this.iconUrl,
-    this.version = 1,
-    this.tags = const [],
-  });
-
-  factory RuleHubItem.fromJson(Map<String, dynamic> json) {
-    return RuleHubItem(
-      id: json['key'] as String,
-      name: json['title'] as String,
-      file: json['ref'] as String,
-      author: json['by'] as String?,
-      description: json['intro'] as String?,
-      baseUrl: json['site'] as String?,
-      iconUrl: json['badge'] as String?,
-      version: json['rev'] as int,
-      tags:
-          (json['labels'] as List<dynamic>?)?.cast<String>() ??
-          const <String>[],
-    );
-  }
-
-  final String id;
-  final String name;
-  final String file;
-  final String? author;
-  final String? description;
-  final String? baseUrl;
-  final String? iconUrl;
-  final int version;
-  final List<String> tags;
-
-  bool get hasResolvableConfig => file.isNotEmpty;
+  return [
+    for (final item in (json['entries'] as List).cast<Map<String, dynamic>>())
+      (
+        id: item['key'] as String,
+        name: item['title'] as String,
+        file: item['ref'] as String,
+        version: item['rev'] as int,
+        indexUrl: sourceUrl,
+        baseUrl: item['site'] as String?,
+        iconUrl: item['badge'] as String?,
+      ),
+  ];
 }

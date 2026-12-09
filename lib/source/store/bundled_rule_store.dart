@@ -31,7 +31,7 @@ class BundledRuleStore {
   static int versionFor(String key) => _versions[key] ?? 0;
 
   static Future<void> _load() async {
-    final index = RuleHubIndex.fromJson(
+    final index = readRuleHubIndex(
       jsonDecode(await rootBundle.loadString(indexAsset))
           as Map<String, dynamic>,
       sourceUrl: 'asset://$indexAsset',
@@ -56,6 +56,6 @@ class BundledRuleStore {
       }),
     );
     _rules = Map.fromEntries(loaded);
-    _versions = {for (final item in index.rules) item.id: item.version};
+    _versions = {for (final item in index) item.id: item.version};
   }
 }

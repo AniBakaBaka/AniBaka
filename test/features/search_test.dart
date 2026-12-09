@@ -11,6 +11,7 @@ import 'package:baka/models/playback_request.dart';
 import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/search/search_page.dart';
 import 'package:baka/pages/search/tag_page.dart';
+import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/models/source.dart';

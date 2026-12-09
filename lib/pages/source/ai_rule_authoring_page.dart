@@ -88,7 +88,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     _sourceId = source?.id ?? DateTime.now().millisecondsSinceEpoch.toString();
     _maxRounds = _isRepairing ? 25 : 35;
     _enabled.value = _isBuiltinSource
-        ? sourceCatalog.isBuiltinEnabled(_sourceId)
+        ? sourceRepository.catalog.isBuiltinEnabled(_sourceId)
         : source?.enabled ?? true;
 
     _nameController = TextEditingController(text: source?.name ?? '');
@@ -286,7 +286,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
     setState(() => _saving = true);
     try {
-      final saved = await sourceCatalog.saveSource(
+      final saved = await sourceRepository.catalog.saveSource(
         config,
         replace: widget.source != null,
       );

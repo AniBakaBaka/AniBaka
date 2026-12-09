@@ -5,6 +5,7 @@ import 'package:baka/instance.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -30,9 +31,10 @@ void configurePlaybackServices() {
   addTearDown(client.close);
 }
 
-void configureSourceServices() {
+SourceCatalog configureSourceServices() {
   sourceCatalog = SourceCatalog(Instances.sp);
   addTearDown(sourceCatalog.dispose);
   sourceRepository = SourceAdapterService(sourceCatalog);
   addTearDown(sourceRepository.dispose);
+  return sourceCatalog;
 }

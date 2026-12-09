@@ -1,7 +1,8 @@
+import 'package:baka/models/rule_hub.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/pages/source/ai_rule_authoring_page.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
-import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -136,10 +137,10 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   }
 
   Future<RuleInstallResult> _installRule(
-    RuleHubEntry rule, {
+    RuleHubItem rule, {
     bool batch = false,
   }) async {
-    final key = rule.item.id;
+    final key = rule.id;
     if (!batch) {
       if (_batchInstalling || _installing.contains(key)) {
         return RuleInstallResult.failed;
@@ -155,8 +156,8 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     });
     if (!batch) {
       showSnackBar(switch (result) {
-        RuleInstallResult.added => '已安装“${rule.item.name}”',
-        RuleInstallResult.updated => '已更新“${rule.item.name}”',
+        RuleInstallResult.added => '已安装“${rule.name}”',
+        RuleInstallResult.updated => '已更新“${rule.name}”',
         RuleInstallResult.failed => '安装失败，配置可能无效',
       }, isError: result == RuleInstallResult.failed);
     }
@@ -487,7 +488,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
               if (updates.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
-                  updates.take(6).map((rule) => rule.item.name).join('、') +
+                  updates.take(6).map((rule) => rule.name).join('、') +
                       (updates.length > 6 ? '…' : ''),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -572,7 +573,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
       name: name,
       iconUrl: source != null && source.iconUrl.isNotEmpty
           ? source.iconUrl
-          : rule?.item.iconUrl,
+          : rule?.iconUrl,
       baseUrl: baseUrl,
       enabled: enabled,
       size: reorder ? 26 : 38,
@@ -603,7 +604,8 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     }
 
     final version = _catalog.installedVersionFor(id);
-    final hasUpdate = rule?.isUpdateFor(version) ?? false;
+    final hasUpdate =
+        rule != null && rule.file.isNotEmpty && rule.version > version;
     final busy = _installing.contains(id);
     final blocked = _batchInstalling || busy;
     final overridden = builtin && _catalog.builtinOverrideById(id) != null;
@@ -620,7 +622,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
           ? '规则库'
           : '本地',
       versionLabel: hasUpdate
-          ? '${version > 0 ? 'v$version' : '本地版本'} → v${rule!.item.version}'
+          ? '${version > 0 ? 'v$version' : '本地版本'} → v${rule.version}'
           : version > 0
           ? '当前 v$version'
           : null,
@@ -638,9 +640,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
               HapticFeedback.lightImpact();
               _catalog.setSourceEnabled(id, !enabled);
             },
-      onButtonPressed: !blocked && hasUpdate && rule != null
-          ? () => _installRule(rule)
-          : null,
+      onButtonPressed: !blocked && hasUpdate ? () => _installRule(rule) : null,
       onEdit: blocked || source == null ? null : () => _openEditor(source),
       onDelete: blocked
           ? null
@@ -699,11 +699,10 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
               return _installedSource(index - customStart, builtin: false);
             }
 
-            final rule = available[index - remoteStart];
-            final item = rule.item;
+            final item = available[index - remoteStart];
             final busy = _installing.contains(item.id);
             final canInstall =
-                item.hasResolvableConfig && !_batchInstalling && !busy;
+                item.file.isNotEmpty && !_batchInstalling && !busy;
             final baseUrl = item.baseUrl;
             return SourceGridCard(
               key: ValueKey('remote-${item.id}'),
@@ -721,8 +720,8 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                   : (Uri.tryParse(baseUrl)?.host ?? baseUrl),
               badge: 'v${item.version}',
               busy: busy,
-              buttonLabel: item.hasResolvableConfig ? '获取' : '不可用',
-              onTap: canInstall ? () => _installRule(rule) : null,
+              buttonLabel: item.file.isNotEmpty ? '获取' : '不可用',
+              onTap: canInstall ? () => _installRule(item) : null,
             );
           },
           childCount: itemCount,
