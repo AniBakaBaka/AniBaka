@@ -995,42 +995,52 @@ void main() {
     code.dispose();
   });
 
-  test(
-    'credential requests refuse redirects and server changes invalidate detail cache',
-    () async {
-      var calls = 0;
-      useClient(
-        MockClient((request) async {
-          calls++;
-          expect(request.followRedirects, isFalse);
-          if (request.url.path == '/redirect') {
-            return http.Response(
-              '',
-              302,
-              headers: {'location': 'https://outside.test'},
-            );
-          }
-          return http.Response(
-            jsonEncode({
-              'code': 0,
-              'data': {'server': request.url.host},
-            }),
-            200,
-          );
-        }),
-      );
-      await expectLater(
-        apiTransport.getJson<Object>('$host/redirect'),
-        throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 302)),
-      );
-      final first = await AniBakaApi.getAnimeDetail(543210);
-      expect(await AniBakaApi.getAnimeDetail(543210), same(first));
-      await Instances.sp.setString('host', 'other.test');
-      final next = await AniBakaApi.getAnimeDetail(543210);
-      expect(next?['server'], 'other.test');
-      expect(calls, 3);
-    },
-  );
+  test('credential requests refuse redirects', () async {
+    await apiTransport.session.login(
+      const TokenResponse('private'),
+      const AppUser(id: 7, name: 'test', qq: '', sign: '', level: 0),
+    );
+    useClient(
+      MockClient((request) async {
+        expect(request.headers['token'], 'private');
+        expect(request.followRedirects, isFalse);
+        return http.Response(
+          '',
+          302,
+          headers: {'location': 'https://outside.test'},
+        );
+      }),
+    );
+    await expectLater(
+      apiTransport.getJson<Object>('$host/redirect'),
+      throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 302)),
+    );
+  });
+
+  test('switching servers scopes the anonymous anime detail cache', () async {
+    final hosts = <String>[];
+    useClient(
+      MockClient((request) async {
+        hosts.add(request.url.host);
+        expect(request.headers['token'], isNull);
+        expect(request.followRedirects, isTrue);
+        return http.Response(
+          jsonEncode({
+            'code': 0,
+            'data': {'server': request.url.host},
+          }),
+          200,
+        );
+      }),
+    );
+    final first = await AniBakaApi.getAnimeDetail(543210);
+    expect(first?['server'], ApiConfig.defaultHost);
+    expect(await AniBakaApi.getAnimeDetail(543210), same(first));
+    await ApiConfig.server.switchHost();
+    final next = await AniBakaApi.getAnimeDetail(543210);
+    expect(next?['server'], ApiConfig.alternateHost);
+    expect(hosts, [ApiConfig.defaultHost, ApiConfig.alternateHost]);
+  });
 
   test(
     'shared sender aborts a timeout while reading the response body',
