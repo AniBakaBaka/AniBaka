@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:baka/core/app_logger.dart';
+import 'package:baka/services/log_share_server.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 import 'package:flutter/material.dart';
@@ -23,43 +24,17 @@ class TvLogExportDialog extends StatefulWidget {
 }
 
 class _TvLogExportDialogState extends State<TvLogExportDialog> {
-  LogShareServer? _server;
-  ({String url, LogArchive archive})? _info;
-  Object? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _prepare();
-  }
+  var _server = LogShareServer();
 
   @override
   void dispose() {
-    unawaited(_server?.stop());
+    unawaited(_server.close());
     super.dispose();
   }
 
-  Future<void> _prepare() async {
-    if (_server != null) return;
-    final server = _server = LogShareServer();
-    if (_error != null) setState(() => _error = null);
-    try {
-      final info = await server.start();
-      if (!mounted) {
-        await server.stop();
-        return;
-      }
-      setState(() => _info = info);
-    } catch (error, stackTrace) {
-      Log.e('LogShare', 'TV log export failed', error, stackTrace);
-      await server.stop();
-      if (mounted) {
-        setState(() {
-          _server = null;
-          _error = error;
-        });
-      }
-    }
+  void _retry() {
+    unawaited(_server.close());
+    setState(() => _server = LogShareServer());
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
@@ -84,16 +59,23 @@ class _TvLogExportDialogState extends State<TvLogExportDialog> {
           width: 720,
           child: Padding(
             padding: const EdgeInsets.all(36),
-            child: _buildContent(),
+            child: FutureBuilder(
+              future: _server.ready,
+              builder: (_, snapshot) => _buildContent(snapshot),
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildContent() {
-    final info = _info;
-    final error = _error;
+  Widget _buildContent(
+    AsyncSnapshot<({String url, LogArchive archive})?> snapshot,
+  ) {
+    final info = snapshot.data;
+    final error = snapshot.connectionState == ConnectionState.done
+        ? snapshot.error
+        : null;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -130,7 +112,7 @@ class _TvLogExportDialogState extends State<TvLogExportDialog> {
               _buildButton(
                 icon: Icons.refresh_rounded,
                 label: '重试',
-                onPressed: _prepare,
+                onPressed: _retry,
               ),
               const SizedBox(width: 14),
             ],
@@ -172,7 +154,7 @@ class _TvLogExportDialogState extends State<TvLogExportDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               ValueListenableBuilder(
-                valueListenable: _server!.downloads,
+                valueListenable: _server.downloads,
                 builder: (context, downloads, _) => Text(
                   downloads > 0 ? '日志已下载' : '使用手机扫码下载',
                   style: TextStyle(

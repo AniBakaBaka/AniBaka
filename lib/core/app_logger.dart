@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:archive/archive_io.dart';
-import 'package:baka/core/network_service.dart';
 import 'package:baka/instance.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -249,64 +247,4 @@ class LogArchive {
   final String fileName;
   final int logFileCount;
   final int sizeBytes;
-}
-
-/// Serves one log archive on the LAN at an unguessable path, so a phone can
-/// download a TV's logs by scanning a QR code.
-class LogShareServer {
-  HttpServer? _server;
-  final downloads = ValueNotifier<int>(0);
-
-  Future<({String url, LogArchive archive})> start() async {
-    if (_server != null) throw StateError('日志导出服务已启动');
-    final archive = await Log.createArchive();
-    final address = await NetworkService.findLanIpv4();
-    if (address == null) throw StateError('未找到可用的局域网地址，请检查电视网络连接');
-    final random = Random.secure();
-    final token = base64UrlEncode([
-      for (var i = 0; i < 18; i++) random.nextInt(256),
-    ]);
-    final path = '/logs/$token/${Uri.encodeComponent(archive.fileName)}';
-    final server = _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
-    server.listen((request) => _serve(request, path, archive));
-    Log.i('LogShare', 'Serving ${archive.fileName} on ${address.address}');
-    return (
-      url: 'http://${address.address}:${server.port}$path',
-      archive: archive,
-    );
-  }
-
-  Future<void> _serve(
-    HttpRequest request,
-    String path,
-    LogArchive archive,
-  ) async {
-    final response = request.response;
-    if (request.method != 'GET' || request.uri.path != path) {
-      response.statusCode = HttpStatus.notFound;
-      await response.close();
-      return;
-    }
-    try {
-      response.headers
-        ..contentType = ContentType('application', 'zip')
-        ..set(
-          'content-disposition',
-          'attachment; filename="${archive.fileName}"',
-        )
-        ..set(HttpHeaders.cacheControlHeader, 'no-store')
-        ..contentLength = archive.sizeBytes;
-      await response.addStream(archive.file.openRead());
-      await response.close();
-      downloads.value++;
-    } catch (error) {
-      Log.w('LogShare', 'Download failed', error);
-      await response.close();
-    }
-  }
-
-  Future<void> stop() async {
-    await _server?.close(force: true);
-    _server = null;
-  }
 }
