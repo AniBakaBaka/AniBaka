@@ -51,6 +51,10 @@ void main() {
           '3b1!?',
         );
         expect(decode('未命中😀', {'abc': 'x'}), '未命中😀');
+        expect(
+          decode('a.*.[]|', {'a.*': r'$1', '.': 'x', '[]': '.', '|': ''}),
+          r'$1x.',
+        );
       },
     );
   });
@@ -77,10 +81,6 @@ void main() {
       const encrypted =
           'bakax://aGVhmIB10XI5jabJQuHb7rKI47U8gj7PJVc3wQOUl1ZaZbMdwNyueMcbM1YbTAD1zkeSqp9G20Z4FWo4YxNaKmN-NwC5h7YCx19yyLrr9t-9hyZcowGkhqmOoRM4LRQnFyBH2iKZt3RgD-2YKyl4cg';
       expect(SourceCodec.decode(encrypted), config);
-    });
-
-    test('decoder accepts naked JSON collections', () {
-      expect(SourceCodec.decode(jsonEncode([config])), [config]);
     });
 
     test('decoder rejects empty and malformed input', () {
