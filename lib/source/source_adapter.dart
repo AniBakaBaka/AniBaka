@@ -78,6 +78,15 @@ class SourceAdapter implements PipelineHost {
   );
   final _reach = RequestCache<String, bool>(limit: 128);
   final _pendingUrls = <String, SourceOperation>{};
+  final _pendingLines =
+      <
+        String,
+        ({
+          SourceOperation scope,
+          Future<PlaybackMedia> media,
+          Set<Object> callers,
+        })
+      >{};
   int _mediaRevision = 0;
 
   Future<void>? _playBarrier;
@@ -219,6 +228,7 @@ class SourceAdapter implements PipelineHost {
     _urls.clear();
     _reach.clear();
     _pendingUrls.clear();
+    _pendingLines.clear();
     _dio?.close(force: true);
     _dio = null;
     _dioDirect?.close(force: true);
@@ -292,23 +302,52 @@ class SourceAdapter implements PipelineHost {
 
   void invalidatePlaybackMedia(String episodeId) {
     _mediaRevision++;
+    _pendingLines.remove(episodeId);
     _pendingUrls.remove(episodeId);
     if (_urls.peek(episodeId) case final url?) _reach.remove(url);
     _urls.remove(episodeId);
   }
 
-  Future<PlaybackMedia> resolveLineMedia(String token) =>
-      switch (MediaTokenKind.classify(token)) {
-        MediaTokenKind.directMedia when _features.cacheable =>
-          resolveDirectMedia(token),
-        MediaTokenKind.torrent => Future.value((
-          url: token,
-          httpHeaders: const <String, String>{},
-        )),
-        MediaTokenKind.empty => Future.value(_noMedia),
-        MediaTokenKind.directMedia ||
-        MediaTokenKind.needsResolve => resolvePlaybackMedia(token),
-      };
+  /// Playback and switcher probes can request the same signed media. Only the
+  /// last caller leaving an in-flight request cancels its transport.
+  Future<PlaybackMedia> resolveLineMedia(String token) async {
+    final caller = SourceOperation.current;
+    caller?.token.throwIfCancelled();
+    final kind = MediaTokenKind.classify(token);
+    if (kind == MediaTokenKind.empty) return _noMedia;
+    if (kind == MediaTokenKind.torrent) {
+      return (url: token, httpHeaders: const <String, String>{});
+    }
+
+    final line = _pendingLines.putIfAbsent(token, () {
+      final scope = SourceOperation(parent: _lifetime);
+      final media = scope.run(
+        () => kind == MediaTokenKind.directMedia && _features.cacheable
+            ? resolveDirectMedia(token)
+            : resolvePlaybackMedia(token),
+      );
+      return (scope: scope, media: media, callers: <Object>{});
+    });
+    final ticket = Object();
+    line.callers.add(ticket);
+    void release() {
+      if (!line.callers.remove(ticket) || line.callers.isNotEmpty) return;
+      if (identical(_pendingLines[token]?.scope, line.scope)) {
+        _pendingLines.remove(token);
+      }
+      line.scope
+        ..cancel()
+        ..close();
+    }
+
+    final detach = caller?.token.onCancel(release);
+    try {
+      return await (caller?.wait(line.media) ?? line.media);
+    } finally {
+      detach?.call();
+      release();
+    }
+  }
 
   /// A direct media link with the rule's media headers; no media when the
   /// server rejects it (自动匹配认领前必须通过).

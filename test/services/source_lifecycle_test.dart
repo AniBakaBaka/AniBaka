@@ -51,10 +51,16 @@ void main() {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final base = 'http://127.0.0.1:${server.port}';
       final posts = <String>[];
+      final started = Completer<void>();
+      final release = Completer<void>();
       server.listen((request) async {
         if (request.uri.path == '/api/playlist' && request.method == 'POST') {
           final id = await utf8.decoder.bind(request).join();
           posts.add(id);
+          if (id == 'one' && !started.isCompleted) {
+            started.complete();
+            await release.future;
+          }
           request.response.write(switch (id) {
             'invalid' => '{"error":"no playlist"}',
             'empty' => '#EXTM3U\n#EXT-X-ENDLIST\n',
@@ -85,14 +91,25 @@ void main() {
       );
       final dio = Dio();
       addTearDown(() async {
+        if (!release.isCompleted) release.complete();
         adapter.dispose();
         dio.close(force: true);
         await server.close(force: true);
       });
-      final episodes = await Future.wait([
+      final probe = SourceOperation();
+      final abandoned = expectLater(
+        probe.run(() => adapter.resolveLineMedia('one')),
+        throwsA(isA<RequestCancelledException>()),
+      );
+      await started.future;
+      final playback = Future.wait([
         adapter.resolveLineMedia('one'),
         adapter.resolveLineMedia('two'),
       ]);
+      probe.cancel();
+      await abandoned;
+      release.complete();
+      final episodes = await playback;
       expect(posts, unorderedEquals(['one', 'two']));
       expect(episodes.first.url, isNot(episodes.last.url));
       expect(
