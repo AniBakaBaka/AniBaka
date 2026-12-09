@@ -2,7 +2,6 @@ import 'package:baka/api/api_config.dart';
 import 'package:baka/app/update_presenter.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/utils/toast_utils.dart';
-import 'package:baka/widgets/common/expressive_slider_theme.dart';
 import 'package:baka/widgets/dialog/update_dialog.dart';
 import 'package:flutter/material.dart';
 
@@ -293,7 +292,7 @@ class _SettingsSliderTileState extends State<SettingsSliderTile> {
   Widget build(BuildContext context) {
     final value = (_dragValue ?? widget.value).clamp(widget.min, widget.max);
     final label = widget.formatLabel(value);
-    final theme = Theme.of(context);
+    final colors = Theme.of(context).colorScheme;
     final tileTheme = ListTileTheme.of(context);
     return Padding(
       padding: widget.icon == null
@@ -321,7 +320,22 @@ class _SettingsSliderTileState extends State<SettingsSliderTile> {
             ],
           ),
           SliderTheme(
-            data: ExpressiveSliderTheme.from(theme.colorScheme),
+            data: SliderThemeData(
+              // Flutter 3.44 still defaults to the old appearance without this opt-in.
+              // ignore: deprecated_member_use
+              year2023: false,
+              trackHeight: 16,
+              trackGap: 6,
+              trackShape: const GappedSliderTrackShape(),
+              thumbShape: const HandleThumbShape(),
+              activeTrackColor: colors.primary,
+              inactiveTrackColor: colors.surfaceContainerHighest,
+              thumbColor: colors.primary,
+              activeTickMarkColor: colors.onPrimary,
+              inactiveTickMarkColor: colors.onSurfaceVariant,
+              showValueIndicator: ShowValueIndicator.onDrag,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+            ),
             child: Semantics(
               label: widget.title,
               child: Slider(

@@ -13,15 +13,8 @@ class AppDialog extends StatelessWidget {
   final String title;
   final Widget? content;
   final Widget? actions;
-  final bool scrollable;
 
-  const AppDialog({
-    required this.title,
-    super.key,
-    this.content,
-    this.actions,
-    this.scrollable = true,
-  });
+  const AppDialog({required this.title, super.key, this.content, this.actions});
 
   @override
   Widget build(BuildContext context) {
@@ -57,9 +50,7 @@ class AppDialog extends StatelessWidget {
               Flexible(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-                  child: scrollable
-                      ? SingleChildScrollView(child: content)
-                      : content,
+                  child: SingleChildScrollView(child: content),
                 ),
               ),
             if (actions != null)
@@ -231,61 +222,6 @@ Future<void> showAppInfoDialog(
       onConfirm: () => Navigator.pop(context),
     ),
   ),
-);
-
-/// 直接使用调用方的数据，按需构建可见选项；取消或关闭返回 null。
-Future<T?> showAppSelectionDialog<T>(
-  BuildContext context, {
-  required String title,
-  required List<T> options,
-  required String Function(T) label,
-  required bool Function(T) isSelected,
-  String? Function(T)? subtitle,
-}) => showDialog<T>(
-  context: context,
-  builder: (context) {
-    final theme = Theme.of(context);
-    return AppDialog(
-      title: title,
-      scrollable: false,
-      content: ListView.builder(
-        shrinkWrap: true,
-        primary: false,
-        padding: EdgeInsets.zero,
-        itemCount: options.length,
-        itemBuilder: (context, index) {
-          final option = options[index];
-          final selected = isSelected(option);
-          final description = subtitle?.call(option);
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: ListTile(
-              shape: _actionShape,
-              selected: selected,
-              selectedTileColor: theme.colorScheme.primaryContainer.withValues(
-                alpha: 0.5,
-              ),
-              title: Text(
-                label(option),
-                style: TextStyle(
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                ),
-              ),
-              subtitle: description == null ? null : Text(description),
-              trailing: selected
-                  ? const Icon(Icons.check_rounded, size: 20)
-                  : null,
-              onTap: () => Navigator.pop(context, option),
-            ),
-          );
-        },
-      ),
-      actions: AppDialogActions(
-        confirmText: '取消',
-        onConfirm: () => Navigator.pop(context),
-      ),
-    );
-  },
 );
 
 Widget _formattedContent(BuildContext context, String content) {
