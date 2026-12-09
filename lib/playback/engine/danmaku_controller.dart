@@ -1,0 +1,325 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+
+import 'package:baka/core/app_logger.dart';
+import 'package:baka/instance.dart';
+import 'package:baka/playback/domain/danmaku_item.dart';
+import 'package:baka/source/runtime/request_scheduler.dart';
+import 'package:baka/theme.dart';
+import 'package:baka/utils/json_values.dart';
+import 'package:baka/utils/substring_matcher.dart';
+
+/// 当前播放器的弹幕时间轴、显示选项和视图订阅。
+class DanmakuController extends ChangeNotifier {
+  DanmakuController({Stopwatch? clock}) : _elapsed = clock ?? Stopwatch() {
+    _elapsed.start();
+  }
+
+  static const String _settingsKey = 'danmaku_settings';
+  static const String _blockWordsKey = 'danmaku_block_words';
+  static const String _blockRepeatKey = 'danmaku_block_repeat';
+  static const String _blockColorKey = 'danmaku_block_color';
+
+  Future<void> saveOption() => Instances.sp.setString(
+    _settingsKey,
+    jsonEncode({
+      'fontSize': option.fontSize,
+      'fontFamily': option.fontFamily,
+      'area': option.area,
+      'opacity': option.opacity,
+      'duration': option.duration,
+      'hideTop': option.hideTop,
+      'hideBottom': option.hideBottom,
+      'hideScroll': option.hideScroll,
+      'strokeWidth': option.strokeWidth,
+    }),
+  );
+
+  Future<void> editSettings(VoidCallback edit) {
+    final before = option;
+    final words = blockWords;
+    final repeat = blockRepeat;
+    final color = blockColor;
+    edit();
+    final sp = Instances.sp;
+    return Future.wait<void>([
+      if (option != before) saveOption(),
+      if (blockWords != words)
+        sp.setString(_blockWordsKey, jsonEncode(blockWords)),
+      if (blockRepeat != repeat) sp.setBool(_blockRepeatKey, blockRepeat),
+      if (blockColor != color) sp.setBool(_blockColorKey, blockColor),
+    ]);
+  }
+
+  void loadSettings() {
+    final preferences = Instances.sp;
+    final rawSettings = preferences.getString(_settingsKey);
+    final settings = rawSettings == null
+        ? const <String, dynamic>{}
+        : jsonDecode(rawSettings) as Map<String, dynamic>;
+    final rawWords = preferences.getString(_blockWordsKey);
+    blockWords = rawWords == null
+        ? const <String>[]
+        : (jsonDecode(rawWords) as List).cast<String>();
+    blockRepeat = preferences.getBool(_blockRepeatKey) ?? false;
+    blockColor = preferences.getBool(_blockColorKey) ?? false;
+    updateOption(
+      DanmakuOption(
+        fontSize:
+            toDouble(settings['fontSize']) ?? DanmakuOption.defaultFontSize,
+        fontFamily: AppFonts.normalizeFont(settings['fontFamily'] as String?),
+        area: toDouble(settings['area']) ?? 1.0,
+        opacity: toDouble(settings['opacity']) ?? 1.0,
+        duration: toDouble(settings['duration']) ?? 8.0,
+        hideTop: settings['hideTop'] == true,
+        hideBottom: settings['hideBottom'] == true,
+        hideScroll: settings['hideScroll'] == true,
+        strokeWidth: toDouble(settings['strokeWidth']) ?? 2.0,
+      ),
+    );
+  }
+
+  // Copy only when views attach/detach. Dispatch keeps its snapshot even if a
+  // listener changes membership during a callback.
+  List<DanmakuListener> _listeners = const [];
+
+  final Stopwatch _elapsed;
+  Duration _anchor = Duration.zero;
+  Duration _offset = Duration.zero;
+  double _playbackRate = 1.0;
+  bool blockRepeat = false;
+  bool blockColor = false;
+  List<String> _blockWords = const [];
+  SubstringMatcher? _blockMatcher;
+
+  List<String> get blockWords => _blockWords;
+  set blockWords(Iterable<String> words) {
+    _blockWords = List.unmodifiable(words);
+    _blockMatcher = _blockWords.isEmpty ? null : SubstringMatcher(_blockWords);
+  }
+
+  void addBlockWord(String word) {
+    if (_blockWords.contains(word)) return;
+    blockWords = _blockWords.followedBy([word]);
+  }
+
+  void removeBlockWord(String word) {
+    blockWords = _blockWords.where((value) => value != word);
+  }
+
+  List<DanmakuItem> _items = const [];
+  bool _disposed = false;
+  RequestCancelToken? _load;
+
+  bool get loading => _load != null;
+  String get loadStatus => loading ? '正在加载弹幕…' : '${items.length} 条弹幕';
+
+  /// Discard results after a media replacement, manual association or disposal.
+  /// Background failures stay quiet and do not interrupt playback.
+  Future<bool> load(
+    Future<List<DanmakuItem>> Function(RequestCancelToken token) fetch, {
+    RequestCancelToken? cancelToken,
+  }) async {
+    if (_disposed) return false;
+    final wasLoading = loading;
+    _load?.cancel();
+    final token = _load = cancelToken ?? RequestCancelToken();
+    if (!wasLoading) notifyListeners();
+    try {
+      if (token.isCancelled) return false;
+      final items = await fetch(token);
+      if (token.isCancelled) return false;
+      _items = items;
+      _notifyTime(position, reposition: true);
+      return true;
+    } catch (error) {
+      if (!token.isCancelled && error is! http.RequestAbortedException) {
+        Log.w('Danmaku', '获取弹幕失败: $error');
+      }
+      return false;
+    } finally {
+      if (identical(_load, token)) {
+        _load = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  final _options = ValueNotifier(
+    DanmakuOption(fontSize: DanmakuOption.defaultFontSize),
+  );
+
+  double get timeOffset =>
+      _offset.inMicroseconds / Duration.microsecondsPerSecond;
+  Duration get _mediaPosition => _anchor + _elapsed.elapsed * _playbackRate;
+  Duration get position => _mediaPosition - _offset;
+  bool get running => _elapsed.isRunning;
+  double get playbackRate => _playbackRate;
+  ValueListenable<DanmakuOption> get options => _options;
+  DanmakuOption get option => _options.value;
+  List<DanmakuItem> get items => _items;
+
+  void setTimeOffset(double offsetInSeconds) {
+    final offset = Duration(
+      microseconds: (offsetInSeconds * Duration.microsecondsPerSecond).round(),
+    );
+    if (_offset == offset) return;
+    _offset = offset;
+    _notifyTime(position, reposition: true);
+    notifyListeners();
+  }
+
+  set playbackRate(double value) {
+    final rate = value > 0 ? value : 1.0;
+    if (_playbackRate == rate) return;
+    _anchor = _mediaPosition;
+    _elapsed.reset();
+    _playbackRate = rate;
+    _notifyTime(_anchor - _offset);
+  }
+
+  void syncTime(Duration mediaPosition, {bool reposition = false}) {
+    final backwards = mediaPosition < _anchor;
+    _anchor = mediaPosition;
+    _elapsed.reset();
+    _notifyTime(mediaPosition - _offset, reposition: reposition || backwards);
+  }
+
+  void _notifyTime(Duration position, {bool reposition = false}) {
+    for (final listener in _listeners) {
+      listener.onDanmakuTimeSync(position, reposition: reposition);
+    }
+  }
+
+  void addItem(DanmakuItem item) {
+    for (final listener in _listeners) {
+      listener.onDanmakuInject(item);
+    }
+  }
+
+  void pause() {
+    if (!running) return;
+    _elapsed.stop();
+    _notifyTime(position);
+  }
+
+  void resume() {
+    if (running) return;
+    _elapsed.start();
+    _notifyTime(position);
+  }
+
+  void reset() {
+    _load?.cancel();
+    _load = null;
+    _items = const [];
+    _notifyTime(position, reposition: true);
+    notifyListeners();
+  }
+
+  void updateOption(DanmakuOption option) {
+    final old = _options.value;
+    _options.value = option;
+    for (final listener in _listeners) {
+      listener.onDanmakuOptionChanged(option, old);
+    }
+  }
+
+  bool isBlocked(String text) {
+    if (_blockWords.isEmpty) return false;
+    return _blockMatcher!.matches(text);
+  }
+
+  bool isColorBlocked(Color color) =>
+      blockColor && color.toARGB32() != Colors.white.toARGB32();
+
+  void attach(DanmakuListener listener) {
+    if (_listeners.contains(listener)) return;
+    _listeners = [..._listeners, listener];
+    listener.onDanmakuTimeSync(position, reposition: true);
+  }
+
+  void detach(DanmakuListener listener) {
+    _listeners = [..._listeners]..remove(listener);
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _load?.cancel();
+    _load = null;
+    _listeners = const [];
+    _items = const [];
+    _blockWords = const [];
+    _blockMatcher = null;
+    _options.dispose();
+    super.dispose();
+  }
+}
+
+abstract interface class DanmakuListener {
+  void onDanmakuTimeSync(Duration position, {bool reposition = false});
+  void onDanmakuInject(DanmakuItem item);
+  void onDanmakuOptionChanged(DanmakuOption next, DanmakuOption previous);
+}
+
+class DanmakuOption {
+  final double fontSize;
+  final String fontFamily;
+  final double area;
+  final double duration;
+  final double opacity;
+  final bool hideTop;
+  final bool hideBottom;
+  final bool hideScroll;
+  final double strokeWidth;
+
+  static double get defaultFontSize {
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+      case TargetPlatform.iOS:
+        return 14.0;
+      default:
+        return 22.0;
+    }
+  }
+
+  const DanmakuOption({
+    this.fontSize = 14,
+    this.fontFamily = AppFonts.defaultFont,
+    this.area = 1.0,
+    this.duration = 8,
+    this.opacity = 1.0,
+    this.hideBottom = false,
+    this.hideScroll = false,
+    this.hideTop = false,
+    this.strokeWidth = 2.0,
+  });
+
+  DanmakuOption copyWith({
+    double? fontSize,
+    String? fontFamily,
+    double? area,
+    double? duration,
+    double? opacity,
+    bool? hideTop,
+    bool? hideBottom,
+    bool? hideScroll,
+    double? strokeWidth,
+  }) {
+    return DanmakuOption(
+      area: area ?? this.area,
+      fontSize: fontSize ?? this.fontSize,
+      fontFamily: fontFamily ?? this.fontFamily,
+      duration: duration ?? this.duration,
+      opacity: opacity ?? this.opacity,
+      hideTop: hideTop ?? this.hideTop,
+      hideBottom: hideBottom ?? this.hideBottom,
+      hideScroll: hideScroll ?? this.hideScroll,
+      strokeWidth: strokeWidth ?? this.strokeWidth,
+    );
+  }
+}

@@ -10,10 +10,9 @@ import 'package:baka/core/network_service.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/models/download_task.dart';
-import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/services/download/hls_offline_remux.dart';
-import 'package:baka/services/playback/danmaku_controller.dart';
-import 'package:baka/services/playback/episode_numbering.dart';
+import 'package:baka/playback/data/danmaku_repository.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
 import 'package:baka/utils/gallery_permission.dart';
@@ -144,7 +143,7 @@ class DownloadService {
     final prefix = sourceName.isEmpty ? '${title}_' : '${title}_[$sourceName]_';
     final subtitle = sourceName.isEmpty ? '' : '$sourceName · ';
     final bgmId = (await bgmInfo).subjectId;
-    final numbering = EpisodeNumbering.forEpisodes(request.episodes);
+    final numbering = request.numbering;
     await init();
     for (final index in indexes) {
       if (_closed) return;
@@ -652,7 +651,7 @@ class DownloadService {
     _throwIfCancelled(token);
     if (task.bgmId != null && task.episodeNumber != null) {
       try {
-        final danmuList = await DanmakuController.fetchDanmaku(
+        final danmuList = await danmakuRepository.fetch(
           subjectId: task.bgmId!,
           episodeNumber: task.episodeNumber!,
           title: task.title,
@@ -661,9 +660,7 @@ class DownloadService {
         _throwIfCancelled(token);
         if (danmuList.isNotEmpty) {
           final path = '${filePath}_danmaku.json';
-          await File(
-            path,
-          ).writeAsString(DanmakuController.encodeDanmaku(danmuList));
+          await File(path).writeAsString(jsonEncode(danmuList));
           task.danmakuPath = path;
         }
       } catch (e) {

@@ -2,12 +2,12 @@ import 'dart:async';
 
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/api/post.dart';
-import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/app/watch_party_links.dart';
 import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:baka/app_state.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/models/watch_party.dart';
+import 'package:baka/playback/domain/watch_party.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/pages/login/qr_scanner_page.dart';
 import 'package:baka/pages/thread/thread_controller.dart';

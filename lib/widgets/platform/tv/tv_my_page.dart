@@ -14,7 +14,7 @@ import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/services/account/qr_login_server.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/models/anime_history_group.dart';
-import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';

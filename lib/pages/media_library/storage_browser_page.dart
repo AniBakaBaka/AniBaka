@@ -1,5 +1,5 @@
 import 'package:baka/app/navigation.dart';
-import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/storage/storage_provider.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:flutter/material.dart';

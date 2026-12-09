@@ -2,12 +2,12 @@ import 'dart:async';
 
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
-import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/models/anime_history_group.dart';
-import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/anime/post_card.dart';

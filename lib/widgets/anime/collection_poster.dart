@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:baka/models/collection.dart';
-import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
 

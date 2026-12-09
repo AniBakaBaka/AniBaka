@@ -1,6 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:get/get.dart' hide ContextExtensionss;
+import 'package:hive_flutter/hive_flutter.dart';
+
 import 'package:baka/api/api_config.dart';
 import 'package:baka/api/auth_api.dart';
 import 'package:baka/api/bangumi_account_api.dart';
@@ -17,27 +23,26 @@ import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/network_service.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/rule_hub.dart';
+import 'package:baka/playback/application/playback_content.dart';
+import 'package:baka/playback/application/playback_session.dart';
+import 'package:baka/playback/data/danmaku_repository.dart';
+import 'package:baka/playback/data/history_repository.dart';
+import 'package:baka/playback/data/playback_settings.dart';
+import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/playback/engine/enhancement/animejanai_playback.dart';
+import 'package:baka/playback/engine/enhancement/dlss_global_playback.dart';
+import 'package:baka/playback/engine/playback_controller.dart';
+import 'package:baka/playback/integrations/media_session.dart';
+import 'package:baka/playback/integrations/watch_party.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/services/download/download_manager.dart';
-import 'package:baka/services/playback/animejanai_playback.dart';
-import 'package:baka/services/playback/danmaku_controller.dart';
-import 'package:baka/services/playback/dlss_global_playback.dart';
-import 'package:baka/services/playback/history_repository.dart';
-import 'package:baka/services/playback/media_session.dart';
-import 'package:baka/services/playback/playback_settings.dart';
-import 'package:baka/services/playback/watch_party.dart';
+import 'package:baka/services/matching/video_source_search_controller.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/utils/toast_utils.dart';
-import 'package:baka/widgets/baka_player/controller.dart';
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
-import 'package:hive_flutter/hive_flutter.dart';
 
 /// Composition root and owner of application-lifetime resources.
 class AppRuntime {
@@ -46,7 +51,8 @@ class AppRuntime {
   bool _ready = false;
   List<RuleHubItem> _notifiedSourceUpdates = const [];
   Future<void>? _closing;
-  final playbacks = <PlaybackController>{};
+  final _playbacks = <PlaybackSession>{};
+  late final mediaSession = PlaybackAudioHandler.forPlatform();
   WatchPartyLinks? _links;
 
   static Future<AppRuntime> start() async {
@@ -147,16 +153,15 @@ class AppRuntime {
     );
     historyRepository = HistoryRepository(account, bangumiSession);
     collections = CollectionRepository(account, bangumiSession);
-    sourceCatalog = SourceCatalog(Instances.sp);
+    final sourceCatalog = SourceCatalog(Instances.sp);
     _cleanup.add(sourceCatalog.dispose);
     sourceRepository = SourceAdapterService(sourceCatalog);
     _cleanup.add(sourceRepository.dispose);
     ruleRepository = RuleRepositoryService(sourceCatalog);
     _cleanup.add(ruleRepository.dispose);
-    final mediaSession = MediaSessionService();
-    _cleanup.add(mediaSession.close);
+    if (mediaSession case final handler?) _cleanup.add(handler.detach);
     downloads = DownloadService();
-    _cleanup.addAll([downloads.dispose, DanmakuController.clearCache]);
+    _cleanup.addAll([downloads.dispose, danmakuRepository.clearCache]);
     await configurePlatform();
     _cleanup.add(DlssGlobalPlayback.instance.close);
     await DlssGlobalPlayback.instance.initialize();
@@ -172,7 +177,6 @@ class AppRuntime {
     Get.put(AppState(), permanent: true);
     Get.put(party, permanent: true);
     Get.put(links, permanent: true);
-    Get.put(mediaSession, permanent: true);
     downloads.onCompleted = (task) => showSnackBar(
       '已缓存 ${task.title}',
       action: SnackBarAction(
@@ -183,6 +187,44 @@ class AppRuntime {
         },
       ),
     );
+  }
+
+  PlaybackSession createPlayback({
+    required PlaybackRequest request,
+    int? posIndex,
+    VideoSourceSearchController? searchController,
+  }) {
+    final content = PlaybackContent(
+      request: request,
+      posIndex: posIndex,
+      sources: sourceRepository,
+      history: historyRepository,
+      collections: collections,
+    );
+    late final PlaybackController controller;
+    controller = PlaybackController(
+      animeJaNai: Platform.isWindows
+          ? AnimeJaNaiPlayback(canPause: () => controller.canControlPlayback)
+          : null,
+    );
+    final session = PlaybackSession(
+      content: content,
+      controller: controller,
+      party: Get.find<WatchPartyService>(),
+      mediaSession: mediaSession,
+      searchController: searchController,
+      onNotice: showSnackBar,
+    );
+    _playbacks.add(session);
+    return session;
+  }
+
+  Future<void> closePlayback(PlaybackSession session) async {
+    try {
+      await session.dispose();
+    } finally {
+      _playbacks.remove(session);
+    }
   }
 
   void markReady() {
@@ -225,10 +267,10 @@ class AppRuntime {
   Future<void> _releaseResources() async {
     final releases = <FutureOr<void> Function()>[
       if (_links case final links?) links.close,
-      for (final player in playbacks) player.dispose,
+      for (final session in _playbacks) session.dispose,
       ..._cleanup.reversed,
     ];
-    playbacks.clear();
+    _playbacks.clear();
     _cleanup.clear();
     for (final release in releases) {
       try {

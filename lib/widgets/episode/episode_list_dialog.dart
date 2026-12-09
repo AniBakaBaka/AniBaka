@@ -2,11 +2,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:baka/models/playback_request.dart';
-import 'package:baka/services/playback/playback_content.dart';
+import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/services/download/download_manager.dart';
-import 'package:baka/services/playback/episode_numbering.dart';
-import 'package:baka/models/playback_episode.dart';
+import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 
 const _kSearchThreshold = 12;
@@ -90,17 +89,12 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
   final _exceptions = <int>{};
 
   Set<int>? _queuedIndexes;
-  late final _numbering = EpisodeNumbering.forEpisodes(widget.request.episodes);
+  late final _numbering = widget.request.numbering;
 
   final Set<int> _marking = {};
   List<int>? _visibleIndexes;
   bool get _currentRequest => identical(widget.request, widget.content.request);
-  late final List<int> _lineIndexes =
-      widget.currentIndex < 0 ||
-          widget.currentIndex >= widget.request.episodes.length
-      ? const []
-      : widget.request.episodes[widget.currentIndex].availableLineIndexes
-            .toList(growable: false);
+  late final _lineIndexes = widget.request.lineIndexesAt(widget.currentIndex);
 
   @override
   void initState() {

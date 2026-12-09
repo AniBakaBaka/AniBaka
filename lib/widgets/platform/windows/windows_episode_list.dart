@@ -1,15 +1,15 @@
-import 'package:baka/services/playback/playback_content.dart';
+import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:flutter/material.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/models/collection.dart';
-import 'package:baka/models/playback_episode.dart';
+import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
-import 'package:baka/services/playback/danmaku_controller.dart';
-import 'package:baka/widgets/danmaku/danmaku_list_sheet.dart';
-import 'package:baka/widgets/player/bgm_follow_pill.dart';
-import 'package:baka/widgets/player/download_indicators.dart';
+import 'package:baka/playback/engine/danmaku_controller.dart';
+import 'package:baka/playback/presentation/panels/danmaku_list_sheet.dart';
+import 'package:baka/playback/presentation/details/bgm_follow_pill.dart';
+import 'package:baka/playback/presentation/details/download_indicators.dart';
 
 class WindowsEpisodeList extends StatefulWidget {
   const WindowsEpisodeList({

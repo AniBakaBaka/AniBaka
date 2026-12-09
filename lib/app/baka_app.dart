@@ -8,7 +8,7 @@ import 'package:baka/instance.dart';
 import 'package:baka/pages/home/home_page.dart';
 import 'package:baka/pages/library/library_page.dart';
 import 'package:baka/pages/mine/mine_page.dart';
-import 'package:baka/pages/player/download_page.dart';
+import 'package:baka/pages/download/download_page.dart';
 import 'package:baka/pages/schedule/update_schedule_page.dart';
 import 'package:baka/pages/thread/thread_page.dart';
 import 'package:baka/theme.dart';

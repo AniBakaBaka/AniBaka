@@ -2,9 +2,7 @@ import 'package:baka/api/api_config.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/models/collection.dart';
-import 'package:baka/models/page.dart';
-import 'package:baka/models/play_history.dart';
-import 'package:baka/models/watch_party.dart';
+import 'package:baka/playback/domain/watch_party.dart';
 
 /// 收藏、历史及详情的现有接口；新业务接口放在各自业务文件中。
 final class AniBakaApi {
@@ -116,24 +114,24 @@ final class AniBakaApi {
       _deleted('$_baseUrl/bgm-collection/$bgmId');
 
   static Future<void> savePlayHistory(
-    PlayHistory history, {
+    Map<String, dynamic> history, {
     bool notifyOnError = true,
   }) async {
     await apiTransport.postData<Map<String, dynamic>>(
       '$_baseUrl/play-history',
-      history.toJson(),
+      history,
       notifyOnError: notifyOnError,
     );
   }
 
-  static Future<List<PlayHistory>> getPlayHistory({
+  static Future<List<Map<String, dynamic>>> getPlayHistory({
     int pageSize = 20,
     int page = 1,
   }) async {
     final json = await apiTransport.getData<Map<String, dynamic>>(
       '$_baseUrl/play-history?page_size=$pageSize&page=$page',
     );
-    return parseList(json['list'], PlayHistory.fromJson);
+    return (json['list'] as List? ?? const []).cast<Map<String, dynamic>>();
   }
 
   static Future<void> deletePlayHistory(Set<int> ids) async {
@@ -199,7 +197,7 @@ final class AniBakaApi {
     WatchPartyMedia media,
   ) async => WatchPartyInvite.fromJson(
     await apiTransport.postData<Map<String, dynamic>>('$_watchBaseUrl/rooms', {
-      'media': media.toJson(),
+      'media': watchMediaJson(media),
     }, notifyOnError: false),
   );
 

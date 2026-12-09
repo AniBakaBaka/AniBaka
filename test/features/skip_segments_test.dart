@@ -3,13 +3,12 @@ import 'dart:convert';
 
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/models/playback_state.dart';
-import 'package:baka/models/skip_segment.dart';
-import 'package:baka/services/playback/skip_segments.dart';
-import 'package:baka/widgets/baka_player/controller.dart';
-import 'package:baka/widgets/player/skip_selection_controls.dart';
-import 'package:baka/widgets/player/skip_segment_track.dart';
-import 'package:baka/widgets/player/skip_segments_panel.dart';
+import 'package:baka/playback/domain/skip_segment.dart';
+import 'package:baka/playback/data/skip_segments.dart';
+import 'package:baka/playback/engine/playback_controller.dart';
+import 'package:baka/playback/presentation/controls/skip_selection_controls.dart';
+import 'package:baka/playback/presentation/controls/skip_segment_track.dart';
+import 'package:baka/playback/presentation/panels/skip_segments_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -241,7 +240,9 @@ void main() {
       final controller = PlaybackController();
       addTearDown(controller.dispose);
       controller.setSkipContext(current);
-      controller.timeline.value = const PlaybackTimelineState(
+      controller.timeline.value = const (
+        position: Duration.zero,
+        buffered: Duration.zero,
         duration: Duration(minutes: 24),
       );
       final query = controller.refreshSkipSegments();
@@ -347,22 +348,119 @@ void main() {
     },
   );
 
+  testWidgets('segment details can be saved from a short landscape panel', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 320);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final controller = PlaybackController()..setSkipContext(current);
+    controller.timeline.value = const (
+      position: Duration.zero,
+      buffered: Duration.zero,
+      duration: Duration(minutes: 24),
+    );
+    await controller.skipService.saveLocal(current, [opening]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => SkipSegmentsPanel.show(context, controller),
+            child: const Text('设置'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    for (final action in [
+      find.byKey(const ValueKey('skip-details-op')),
+      find.byKey(const ValueKey('share-skip-series')),
+      find.text('保存到本机'),
+    ]) {
+      await tester.scrollUntilVisible(action, 160);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+    }
+    expect(local(next).segments.single.startMs, opening.startMs);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await controller.dispose();
+  });
+
+  testWidgets('dragging a handle preserves the other millisecond boundary', (
+    tester,
+  ) async {
+    final controller = PlaybackController()..setSkipContext(current);
+    controller.timeline.value = const (
+      position: Duration.zero,
+      buffered: Duration.zero,
+      duration: Duration(milliseconds: 10500),
+    );
+    controller.beginSkipSelection('op');
+    controller.updateSkipSelection(1250, 8246);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: SkipSelectionControls(controller: controller)),
+      ),
+    );
+
+    final track = tester.getRect(find.byType(RangeSlider));
+    Offset at(double fraction) =>
+        Offset(track.left + track.width * fraction, track.center.dy);
+    await tester.dragFrom(at(0.78), at(0.60) - at(0.78));
+    await tester.pumpAndSettle();
+    final end = controller.skipSelection.value!.range.endMs;
+    expect(controller.skipSelection.value!.range.startMs, 1250);
+    expect(end, lessThan(8246));
+    expect(controller.timeline.value.position.inMilliseconds, end);
+
+    await tester.dragFrom(at(0.12), at(0.3) - at(0.12));
+    await tester.pumpAndSettle();
+    final range = controller.skipSelection.value!.range;
+    expect(range.startMs, greaterThan(1250));
+    expect(range.endMs, end);
+    expect(controller.timeline.value.position.inMilliseconds, range.startMs);
+    await tester.dragFrom(at(0.60), at(1) - at(0.60));
+    await tester.pumpAndSettle();
+    expect(controller.skipSelection.value!.range, (
+      startMs: range.startMs,
+      endMs: 10500,
+    ));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await controller.dispose();
+  });
+
   testWidgets('in-video save menu applies the selected type to all episodes', (
     tester,
   ) async {
     final controller = PlaybackController();
     controller.setSkipContext(current);
-    controller.timeline.value = const PlaybackTimelineState(
+    controller.timeline.value = const (
+      position: Duration.zero,
+      buffered: Duration.zero,
       duration: Duration(minutes: 24),
     );
     controller.beginSkipSelection('op');
     controller.updateSkipSelection(10000, 100000);
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: SkipSelectionControls(controller: controller)),
+        home: Scaffold(
+          body: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+            child: SizedBox(
+              width: 320,
+              height: 155,
+              child: SkipSelectionControls(controller: controller),
+            ),
+          ),
+        ),
       ),
     );
-    await tester.tap(find.byKey(const ValueKey('save-skip-selection-scope')));
+    final saveScope = find.byKey(const ValueKey('save-skip-selection-scope'));
+    await tester.ensureVisible(saveScope);
+    await tester.tap(saveScope);
     await tester.pumpAndSettle();
     await tester.tap(find.text('片头应用到全集'));
     await tester.pumpAndSettle();

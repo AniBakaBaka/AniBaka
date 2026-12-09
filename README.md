@@ -116,6 +116,21 @@ fvm flutter build ios --release --no-codesign
 
 ## 开发与测试
 
+### 播放架构
+
+详情、历史、下载和媒体库通过 `PlaybackRequest` 进入播放页。`AppRuntime.createPlayback` 为每个页面创建一个 `PlaybackSession`。手机、桌面和 TV 将选集、换线、下一集和评论跳转交给这个会话。
+
+| `lib/playback/` 下的目录 | 职责 |
+| --- | --- |
+| `domain/` | 播放请求、剧集和线路编号、时间轴、字幕偏好与跳过区间 |
+| `application/` | 准备媒体地址、切换剧集、失败换源、续播和进度保存 |
+| `engine/` | 通过 `PlaybackController` 操作 media_kit，管理渲染、字幕轨道、弹幕时钟和片头片尾跳过 |
+| `data/` | 播放历史、设置、弹幕和跳过区间的读取与写入 |
+| `integrations/` | 系统媒体控制、一起看和 DLNA 投屏 |
+| `presentation/` | 播放页、视频画面、各平台布局、控件和设置面板 |
+
+修改换集流程从 `application/playback_session.dart` 入手，修改播放、暂停或定位行为从 `engine/playback_controller.dart` 入手。关闭会话会取消待处理的媒体打开请求，保存进度并释放播放器。应用退出时也会等待这些操作完成。
+
 ### 组织维护的依赖
 
 `media_kit_video` 和 `screen_brightness` 通过 pub 的 Git 依赖引用组织 fork，

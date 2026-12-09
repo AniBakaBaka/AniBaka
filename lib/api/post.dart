@@ -43,6 +43,19 @@ Future<Map<String, dynamic>> getPostDetail(
   return detail;
 }
 
+Future<String> getPlayUrl(String url, {Future<void>? abortTrigger}) async {
+  final data = await apiTransport.getData<Map<String, dynamic>>(
+    Uri.parse('$host/play').replace(queryParameters: {'url': url}).toString(),
+    timeout: const Duration(seconds: 15),
+    abortTrigger: abortTrigger,
+  );
+  final resolved = data['url'];
+  if (resolved is! String || resolved.isEmpty) {
+    throw const FormatException('播放地址响应缺少 url');
+  }
+  return resolved;
+}
+
 Future<List<Map<String, dynamic>>> getSearch(
   String? key, {
   Future<void>? abortTrigger,

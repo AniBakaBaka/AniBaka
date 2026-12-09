@@ -3,10 +3,11 @@ import 'dart:convert';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/pages/setting/danmaku_settings_page.dart';
-import 'package:baka/services/playback/danmaku_controller.dart';
-import 'package:baka/widgets/danmaku/danmaku_list_sheet.dart';
-import 'package:baka/widgets/player/settings_panel.dart';
+import 'package:baka/playback/presentation/panels/danmaku_settings_page.dart';
+import 'package:baka/playback/engine/danmaku_controller.dart';
+import 'package:baka/playback/data/danmaku_repository.dart';
+import 'package:baka/playback/presentation/panels/danmaku_list_sheet.dart';
+import 'package:baka/playback/presentation/panels/settings_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -158,7 +159,7 @@ void main() {
           credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
         );
         addTearDown(client.close);
-        addTearDown(DanmakuController.clearCache);
+        addTearDown(danmakuRepository.clearCache);
         final controller = DanmakuController();
         final loading = <bool>[];
         controller.addListener(() => loading.add(controller.loading));

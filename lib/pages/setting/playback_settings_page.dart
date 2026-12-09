@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import 'package:baka/models/playback_state.dart';
-import 'package:baka/services/playback/playback_settings.dart';
+import 'package:baka/playback/domain/playback_state.dart';
+import 'package:baka/playback/data/playback_settings.dart';
 import 'package:baka/widgets/settings/settings_widgets.dart';
 
 class PlaybackSettingsPage extends StatefulWidget {

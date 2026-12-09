@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/api/api_config.dart';
-import 'package:baka/models/playback_request.dart';
-import 'package:baka/services/playback/episode_numbering.dart';
+import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/utils/json_values.dart';
-import 'package:baka/services/playback/playback_content.dart';
+import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/utils/format_utils.dart';
 
 final _ordinalTitle = RegExp(

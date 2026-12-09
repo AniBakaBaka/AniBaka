@@ -1,8 +1,8 @@
 import 'package:baka/app/app_routes.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
-import 'package:baka/models/playback_request.dart';
-import 'package:baka/pages/player/player_page.dart';
+import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/playback/presentation/player_page.dart';
 import 'package:baka/widgets/navigation/bottom_navigation.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:flutter/material.dart';

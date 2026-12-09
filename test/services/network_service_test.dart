@@ -14,9 +14,8 @@ import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/runtime/request_scheduler.dart';
-import 'package:baka/api/playback.dart';
+import 'package:baka/playback/data/danmaku_repository.dart';
 import 'package:baka/models/collection.dart';
-import 'package:baka/models/play_history.dart';
 import 'package:baka/models/app_user.dart';
 import 'package:baka/models/token_response.dart';
 import 'package:baka/pages/login/login_page.dart';
@@ -482,21 +481,18 @@ void main() {
   test(
     'history upload sends its contract without rebuilding the ignored response',
     () async {
-      const history = PlayHistory(
-        videoId: 42,
-        videoTitle: 'Example',
-        videoDuration: 120,
-        playProgress: 60,
-      );
+      const history = {
+        'video_id': 42,
+        'video_title': 'Example',
+        'video_duration': 120,
+        'play_progress': 60,
+      };
       useClient(
         MockClient((request) async {
           expect(request.method, 'POST');
           expect(request.url.path, '/api/v1/play-history');
-          expect(jsonDecode(request.body), history.toJson());
-          return http.Response(
-            jsonEncode({'code': 200, 'data': history.toJson()}),
-            200,
-          );
+          expect(jsonDecode(request.body), history);
+          return http.Response(jsonEncode({'code': 200, 'data': history}), 200);
         }),
       );
       await AniBakaApi.savePlayHistory(history);

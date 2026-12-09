@@ -1,40 +1,48 @@
-import '../support/app_dependencies.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:baka/core/app_storage.dart';
-import 'package:hive/hive.dart';
-import 'package:baka/core/api_transport.dart';
-import 'package:baka/instance.dart';
-import 'package:baka/models/app_user.dart';
-import 'package:baka/models/collection.dart';
-import 'package:baka/models/token_response.dart';
-import 'package:baka/models/download_task.dart';
-import 'package:baka/models/playback_episode.dart';
-import 'package:baka/models/playback_request.dart';
-import 'package:baka/models/playback_state.dart';
-import 'package:baka/models/skip_segment.dart';
-import 'package:baka/pages/player/dlna_page.dart';
-import 'package:baka/services/collection/collection_repository.dart';
-import 'package:baka/services/download/download_manager.dart';
-import 'package:baka/services/playback/history_repository.dart';
-import 'package:baka/services/playback/danmaku_controller.dart';
-import 'package:baka/services/playback/playback_content.dart';
-import 'package:baka/services/playback/playback_progress.dart';
-import 'package:baka/services/source/source_repository.dart';
-import 'package:baka/source/models/source_rule.dart';
-import 'package:baka/source/source_adapter.dart';
-import 'package:baka/widgets/episode/episode_list_dialog.dart';
-import 'package:baka/widgets/episode/episode_widgets.dart';
-import 'package:baka/widgets/platform/windows/windows_episode_list.dart';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dlna_dart/dlna.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:baka/core/api_transport.dart';
+import 'package:baka/core/app_storage.dart';
+import 'package:baka/instance.dart';
+import 'package:baka/models/app_user.dart';
+import 'package:baka/models/collection.dart';
+import 'package:baka/models/download_task.dart';
+import 'package:baka/models/token_response.dart';
+import 'package:baka/playback/application/playback_content.dart';
+import 'package:baka/playback/application/playback_progress.dart';
+import 'package:baka/playback/application/playback_session.dart';
+import 'package:baka/playback/data/danmaku_repository.dart';
+import 'package:baka/playback/data/history_repository.dart';
+import 'package:baka/playback/domain/playback_episode.dart';
+import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/playback/domain/playback_state.dart';
+import 'package:baka/playback/domain/skip_segment.dart';
+import 'package:baka/playback/engine/danmaku_controller.dart';
+import 'package:baka/playback/engine/playback_controller.dart';
+import 'package:baka/playback/integrations/dlna_cast_controller.dart';
+import 'package:baka/playback/integrations/watch_party.dart';
+import 'package:baka/services/collection/collection_repository.dart';
+import 'package:baka/services/download/download_manager.dart';
+import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/source/models/source_rule.dart';
+import 'package:baka/source/runtime/source_operation.dart';
+import 'package:baka/source/source_adapter.dart';
+import 'package:baka/widgets/episode/episode_list_dialog.dart';
+import 'package:baka/widgets/episode/episode_widgets.dart';
+import 'package:baka/widgets/platform/windows/windows_episode_list.dart';
+
+import '../support/app_dependencies.dart';
 
 /// Replaces the shared transport with one that records request paths.
 List<String> _recordRequestPaths(
@@ -65,6 +73,8 @@ http.Response _jsonResponse(Map<String, Object?> envelope) => http.Response(
 class _Renderer extends Fake implements DLNADevice {
   final urls = <String>[];
   var transport = 'PLAYING';
+  String? positionReport;
+  String? lastSeek;
 
   @override
   Future<String> setUrl(String url, {String title = '', Object? type}) async {
@@ -76,11 +86,85 @@ class _Renderer extends Fake implements DLNADevice {
   Future<String> play() async => transport = 'PLAYING';
 
   @override
-  Future<String> position() async => throw UnsupportedError('GetPositionInfo');
+  Future<String> position() async =>
+      positionReport ?? (throw UnsupportedError('GetPositionInfo'));
+
+  @override
+  Future<String> seek(String target) async => lastSeek = target;
 
   @override
   Future<String> getTransportInfo() async =>
       '<CurrentTransportState>$transport</CurrentTransportState>';
+}
+
+class _PendingLocalPlayback extends PlaybackContent {
+  _PendingLocalPlayback()
+    : super(
+        sources: sourceRepository,
+        collections: collections,
+        history: historyRepository,
+        request: PlaybackRequest(source: '_local'),
+      );
+
+  final ready = Completer<bool>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> dispose() async {
+    await super.dispose();
+    await release.future;
+  }
+
+  late SourceOperation preparation;
+
+  @override
+  Future<bool> prepareInitialPlayback() {
+    preparation = SourceOperation.current!;
+    return ready.future;
+  }
+}
+
+class _PendingProgressHistory extends HistoryRepository {
+  _PendingProgressHistory()
+    : super(historyRepository.session, historyRepository.bangumi);
+
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> saveProgress(
+    String key,
+    Duration position, {
+    required Duration duration,
+    int? bgmId,
+    int? episodeNumber,
+  }) {
+    started.complete();
+    return release.future;
+  }
+}
+
+class _DelayedOpenController extends PlaybackController {
+  final firstStarted = Completer<void>();
+  final finishFirst = Completer<void>();
+  final opened = <({String url, Map<String, String>? headers})>[];
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<void> open(
+    String uri, {
+    bool autoplay = true,
+    Map<String, String>? httpHeaders,
+    Duration? start,
+  }) async {
+    opened.add((url: uri, headers: httpHeaders));
+    if (opened.length == 1) {
+      firstStarted.complete();
+      await finishFirst.future;
+    }
+  }
 }
 
 class _DownloadQueue extends DownloadService {
@@ -184,6 +268,139 @@ void main() {
       Instances.sp = await SharedPreferences.getInstance();
       configurePlaybackServices();
     });
+    test(
+      'closing the session cancels a pending initial open and ignores its result',
+      () async {
+        final content = _PendingLocalPlayback();
+        final controller = PlaybackController();
+        final party = WatchPartyService(session: historyRepository.session);
+        addTearDown(party.dispose);
+        final session = PlaybackSession(
+          content: content,
+          controller: controller,
+          party: party,
+          onNotice: (message, {isError = false}) => fail(message),
+        );
+
+        session.start(autoMatch: false);
+        expect(content.preparation.isCancelled, isFalse);
+        var released = false;
+        final closing = session.dispose();
+        expect(session.dispose(), same(closing));
+        unawaited(closing.then((_) => released = true));
+        expect(content.preparation.isCancelled, isTrue);
+        content.ready.complete(true);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(session.hasOpenedMedia, isFalse);
+        expect(session.failure, isNull);
+        expect(released, isFalse);
+        content.release.complete();
+        await closing;
+        expect(released, isTrue);
+      },
+    );
+
+    test(
+      'switching during a WebDAV open keeps headers and ignores the old completion',
+      () async {
+        const headers = {'Authorization': 'fixture'};
+        final content = PlaybackContent(
+          sources: sourceRepository,
+          collections: collections,
+          history: historyRepository,
+          request: PlaybackRequest(
+            source: '_local',
+            httpHeaders: headers,
+            episodes: const [
+              PlaybackEpisode(title: 'EP1', lines: ['https://dav.test/1.mp4']),
+              PlaybackEpisode(title: 'EP2', lines: ['https://dav.test/2.mp4']),
+            ],
+          ),
+        );
+        final controller = _DelayedOpenController();
+        final party = WatchPartyService(session: historyRepository.session);
+        addTearDown(party.dispose);
+        final session = PlaybackSession(
+          content: content,
+          controller: controller,
+          party: party,
+          onNotice: (message, {isError = false}) => fail(message),
+        );
+        addTearDown(session.dispose);
+        session.start(autoMatch: false);
+        await controller.firstStarted.future;
+        await session.switchEpisode(1);
+        controller.finishFirst.complete();
+        await pumpEventQueue();
+        expect(controller.opened.map((media) => media.url), [
+          'https://dav.test/1.mp4',
+          'https://dav.test/2.mp4',
+        ]);
+        expect(controller.opened.map((media) => media.headers), [
+          headers,
+          headers,
+        ]);
+        expect(
+          controller.mediaInfo.value.episode,
+          content.currentMediaInfo.episode,
+        );
+        expect(content.currPlayIndex, 1);
+        expect(session.hasOpenedMedia, isTrue);
+        expect(session.hasNextEpisode, isFalse);
+        expect(session.castUrl, isEmpty);
+        expect(session.failure, isNull);
+      },
+    );
+
+    test(
+      'closing during an episode change drains the previous progress write',
+      () async {
+        final history = _PendingProgressHistory();
+        final controller = _DelayedOpenController()..finishFirst.complete();
+        final party = WatchPartyService(session: history.session);
+        addTearDown(party.dispose);
+        final session = PlaybackSession(
+          content: PlaybackContent(
+            sources: sourceRepository,
+            collections: collections,
+            history: history,
+            request: PlaybackRequest(
+              source: '_local',
+              episodes: const [
+                PlaybackEpisode(title: 'EP1', lines: ['one.mp4']),
+                PlaybackEpisode(title: 'EP2', lines: ['two.mp4']),
+              ],
+            ),
+          ),
+          controller: controller,
+          party: party,
+          onNotice: (message, {isError = false}) => fail(message),
+        );
+        final opened = Completer<void>();
+        session.addListener(() {
+          if (session.hasOpenedMedia && !opened.isCompleted) opened.complete();
+        });
+        session.start(autoMatch: false);
+        await opened.future;
+        controller.timeline.value = const (
+          position: Duration(minutes: 2),
+          duration: Duration(minutes: 20),
+          buffered: Duration.zero,
+        );
+        final switching = session.switchEpisode(1);
+        await history.started.future;
+        var closed = false;
+        final closing = session.dispose().then((_) => closed = true);
+        await pumpEventQueue();
+        expect(closed, isFalse);
+        history.release.complete();
+        await switching;
+        await closing;
+        expect(controller.opened, hasLength(1));
+      },
+    );
+
     test(
       'clearing history discards an older read and orders the next sync after deletion',
       () async {
@@ -423,7 +640,11 @@ void main() {
         nsfw: false,
         start: const Duration(seconds: 8),
       );
-      const timeline = PlaybackTimelineState(duration: Duration(seconds: 8));
+      const timeline = (
+        position: Duration.zero,
+        buffered: Duration.zero,
+        duration: Duration(seconds: 8),
+      );
       await progress.save(
         timeline.copyWith(position: const Duration(milliseconds: 7500)),
         rememberPosition: true,
@@ -461,7 +682,7 @@ void main() {
     });
 
     test('leaving playback cancels danmaku without a network notice', () async {
-      DanmakuController.clearCache();
+      danmakuRepository.clearCache();
       final client = _PendingDanmakuClient();
       addTearDown(client.close);
       var notices = 0;
@@ -493,7 +714,7 @@ void main() {
       await assertion;
       expect(notices, 0);
       expect(client.requests, 1);
-      expect(DanmakuController.cacheSize.items, 0);
+      expect(danmakuRepository.cacheSize.items, 0);
     });
 
     test(
@@ -574,6 +795,45 @@ void main() {
       expect(cast.state, DlnaCastState.finished);
       cast.dispose();
       await content.dispose();
+    });
+
+    testWidgets('投屏保留小数秒，进度缺报或损坏时仍能更新传输状态', (tester) async {
+      final content = PlaybackContent(
+        sources: sourceRepository,
+        collections: collections,
+        history: historyRepository,
+        request: PlaybackRequest(
+          source: '_local',
+          episodes: const [
+            PlaybackEpisode(title: 'EP1', lines: ['one']),
+          ],
+        ),
+      );
+      final cast = DlnaCastController(content, onEpisodeChanged: (_) {});
+      addTearDown(content.dispose);
+      cast.addListener(() {});
+      final renderer = _Renderer()
+        ..positionReport =
+            '<u:GetPositionInfoResponse xmlns:u="urn:upnp">'
+            '<u:RelTime>0:00:03.125</u:RelTime><TrackDuration>1:02:03</TrackDuration>'
+            '</u:GetPositionInfoResponse>';
+      await cast.select(renderer, 'one');
+      await tester.pump();
+      const progress = (
+        Duration(milliseconds: 3125),
+        Duration(hours: 1, minutes: 2, seconds: 3),
+      );
+      expect(cast.progress.value, progress);
+      for (final report in ['<RelTime>NOT_IMPLEMENTED</RelTime>', '<broken>']) {
+        renderer.positionReport = report;
+        renderer.transport = 'PAUSED_PLAYBACK';
+        await tester.pump(const Duration(seconds: 2));
+        expect(cast.progress.value, progress);
+        expect(cast.state, DlnaCastState.paused);
+      }
+      await cast.seek(const Duration(hours: 100, minutes: 2, seconds: 3));
+      expect(renderer.lastSeek, '100:02:03');
+      cast.dispose();
     });
 
     testWidgets('侧栏保留空剧照结果，切换稀疏线路时使用原始编号', (tester) async {
@@ -837,7 +1097,7 @@ void main() {
     });
 
     test('可播放目录直接打开，倒序目录与弹幕请求使用同一个集号', () async {
-      DanmakuController.clearCache();
+      danmakuRepository.clearCache();
       final paths = _recordRequestPaths((request) {
         expect(request.url.queryParameters['gv'], '42');
         expect(request.url.queryParameters['p'], '9');

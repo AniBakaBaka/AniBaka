@@ -1,8 +1,7 @@
 import 'dart:collection';
 
-import 'package:baka/api/playback.dart';
 import 'package:baka/api/post.dart';
-import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/source/models/source_rule.dart';
@@ -11,7 +10,6 @@ import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
 
 late SourceAdapterService sourceRepository;
-late SourceCatalog sourceCatalog;
 
 /// 搜索和播放共用同一目录、适配器缓存与 HTTP 会话。
 class SourceAdapterService {
@@ -183,9 +181,8 @@ class SourceAdapterService {
   /// 播放、投屏、缓存共用线路选择与预解析结果。调用方决定请求的生命周期。
   Future<String?> resolveEpisodeUrl(PlaybackRequest request, int index) async {
     SourceOperation.check();
-    final episodes = request.episodes;
-    if (index < 0 || index >= episodes.length) return null;
-    final episode = episodes[index];
+    final episode = request.episodeAt(index);
+    if (episode == null) return null;
     final line = episode.playableLine(request.lineIndex ?? 1);
     if (line == null) return null;
     final token = episode.lineAt(line)!;

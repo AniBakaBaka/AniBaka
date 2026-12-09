@@ -1,4 +1,5 @@
 import 'package:baka/app/watch_party_links.dart';
+import 'package:baka/playback/domain/watch_party.dart';
 import 'package:baka/core/account_session.dart';
 import 'dart:io';
 
@@ -43,7 +44,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
     final raw = barcode?.rawValue;
     final value = raw == null || raw.isEmpty ? barcode?.displayValue : raw;
     if (value == null || value.isEmpty) return;
-    final inviteCode = WatchPartyLinks.inviteCodeFromValue(value);
+    final inviteCode = WatchPartyInvite.codeFromValue(value);
     if (inviteCode != null) {
       setState(() => _isSending = true);
       await _controller.stop();

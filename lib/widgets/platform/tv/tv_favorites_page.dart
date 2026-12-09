@@ -7,7 +7,7 @@ import 'package:baka/models/collection.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
-import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/widgets/anime/collection_poster.dart';
 import 'package:baka/widgets/common/skeletonizer.dart';
 

@@ -11,8 +11,8 @@ import 'package:baka/api/bgm.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/network_service.dart';
-import 'package:baka/models/playback_request.dart' show PlaybackMedia;
-import 'package:baka/services/playback/playback_settings.dart';
+import 'package:baka/playback/domain/playback_request.dart' show PlaybackMedia;
+import 'package:baka/playback/data/playback_settings.dart';
 import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_interpreter.dart';
 import 'package:baka/source/hls/hls_ad_filter.dart';
@@ -27,7 +27,7 @@ import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/video_url_extractor.dart';
 import 'package:baka/source/webview_adapter.dart';
 
-export 'package:baka/models/playback_request.dart' show PlaybackMedia;
+export 'package:baka/playback/domain/playback_request.dart' show PlaybackMedia;
 
 const PlaybackMedia _noMedia = (url: '', httpHeaders: <String, String>{});
 

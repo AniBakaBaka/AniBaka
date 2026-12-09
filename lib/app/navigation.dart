@@ -1,5 +1,5 @@
-import 'package:baka/models/playback_request.dart';
-import 'package:baka/widgets/anime_detail/controller/video_source_search_controller.dart';
+import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/services/matching/video_source_search_controller.dart';
 import 'package:flutter/material.dart';
 
 typedef DetailRouteArgs = ({

@@ -6,7 +6,7 @@ import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/search/search_verification_page.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/app/navigation.dart';
-import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/common/value_selector.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';

@@ -1,5 +1,5 @@
 import 'package:baka/models/bgm.dart';
-import 'package:baka/models/playback_episode.dart';
+import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/source/models/source.dart';
 
 class SourceSearchResult {

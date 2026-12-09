@@ -1,4 +1,4 @@
-import 'package:baka/models/playback_episode.dart';
+import 'package:baka/playback/domain/playback_episode.dart';
 
 class Series {
   final String name;

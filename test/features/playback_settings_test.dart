@@ -1,7 +1,8 @@
 import 'package:baka/instance.dart';
-import 'package:baka/models/playback_state.dart';
-import 'package:baka/services/playback/playback_settings.dart';
-import 'package:baka/widgets/baka_player/controller.dart';
+import 'package:baka/playback/domain/playback_state.dart';
+import 'package:baka/playback/data/playback_settings.dart';
+import 'package:baka/playback/engine/mpv_configuration.dart';
+import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,7 +18,7 @@ void main() {
     test(
       'changed preferences survive reload without rewriting legacy keys',
       () async {
-        const previous = PlaybackPreferences();
+        const previous = defaultPlaybackPreferences;
         expect(PlaybackSettingsService.loadAll().pauseInBackground, isTrue);
         final next = previous.copyWith(
           pauseInBackground: false,
@@ -45,6 +46,23 @@ void main() {
       },
     );
 
+    test('在设置中关闭增强后，快捷开关恢复刚才使用的档位', () async {
+      final controller = PlaybackController();
+      addTearDown(controller.dispose);
+      controller.preferences.value = controller.preferences.value.copyWith(
+        videoEnhancementMode: VideoEnhancementMode.high,
+        lastVideoEnhancementMode: VideoEnhancementMode.low,
+      );
+
+      await controller.setVideoEnhancementMode(VideoEnhancementMode.off);
+      expect(await controller.toggleVideoEnhancement(), isTrue);
+      expect(
+        PlaybackSettingsService.loadAll().videoEnhancementMode,
+        VideoEnhancementMode.high,
+      );
+      expect(controller.enhancement.value, VideoEnhancementMode.off);
+    });
+
     test('播放器处理字幕期间，后一次设置仍按操作顺序保存', () async {
       final controller = PlaybackController();
       addTearDown(controller.dispose);
@@ -63,7 +81,7 @@ void main() {
     });
 
     test('persists and migrates the video renderer selection', () async {
-      const previous = PlaybackPreferences();
+      const previous = defaultPlaybackPreferences;
       final next = previous.copyWith(videoRenderer: 'gpu-next');
 
       await PlaybackSettingsService.saveChanges(previous, next);
@@ -156,7 +174,15 @@ void main() {
       () {
         final config = videoControllerConfiguration('gpu-next', android: true);
         expect(config.vo, 'gpu-next,gpu');
-        expect(config.hwdec, isNull);
+        expect(config.hwdec, 'auto-safe');
+        expect(
+          videoControllerConfiguration(
+            'gpu-next',
+            hwdecMode: 'no',
+            android: true,
+          ).hwdec,
+          'no',
+        );
         expect(videoControllerConfiguration('gpu', android: true).vo, isNull);
         final direct = videoControllerConfiguration(
           'mediacodec_embed',
@@ -175,16 +201,19 @@ void main() {
       },
     );
 
-    test('mediacodec_embed pins hwdec but never sets vo on initial load', () {
-      final properties = buildPlayerProperties(
-        videoRenderer: 'mediacodec_embed',
-        android: true,
-      );
+    test(
+      'opening a file leaves the decoder and surface selected at creation intact',
+      () {
+        final properties = buildPlayerProperties(
+          videoRenderer: 'mediacodec_embed',
+          android: true,
+        );
 
-      expect(properties['hwdec'], 'mediacodec');
-      expect(properties, isNot(contains('vo')));
-      expect(properties, isNot(contains('vid')));
-    });
+        expect(properties, isNot(contains('hwdec')));
+        expect(properties, isNot(contains('vo')));
+        expect(properties, isNot(contains('vid')));
+      },
+    );
 
     test(
       'effectiveHwdec forces mediacodec only for direct renderer on Android',

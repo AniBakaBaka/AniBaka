@@ -1,4 +1,4 @@
-import 'package:baka/services/playback/episode_numbering.dart';
+import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -117,6 +117,8 @@ void main() {
       final list = episodes([1, 1.5, 3]);
       expect(findBgmEpisode(list, 3)?['id'], 30);
       expect(findBgmEpisode(list, 2), isNull);
+      final duplicates = episodes([1, 3, 3, 4]);
+      expect(findBgmEpisode(duplicates, 3), same(duplicates[1]));
     });
   });
 }

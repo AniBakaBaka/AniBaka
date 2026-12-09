@@ -3,12 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:baka/instance.dart';
-import 'package:baka/services/playback/animejanai_playback.dart';
-import 'package:baka/services/playback/animejanai_runtime.dart';
-import 'package:baka/services/playback/dlss_global_playback.dart';
-import 'package:baka/services/playback/video_enhancement_bridge.dart';
+import 'package:baka/playback/engine/enhancement/animejanai_playback.dart';
+import 'package:baka/playback/engine/enhancement/animejanai_runtime.dart';
+import 'package:baka/playback/engine/enhancement/dlss_global_playback.dart';
+import 'package:baka/playback/engine/enhancement/video_enhancement_bridge.dart';
 import 'package:baka/widgets/settings/settings_widgets.dart';
-import 'package:baka/widgets/settings/video_enhancement_settings.dart';
+import 'package:baka/playback/presentation/panels/video_enhancement_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,9 +18,8 @@ class _ReadyRifeInstaller extends AnimeJaNaiInstaller {
   @override
   Future<void> ensureInterpolation(
     AnimeJaNaiRuntime runtime, {
+    required AnimeJaNaiInterpolationMode mode,
     bool allowInstall = true,
-    AnimeJaNaiPackage package = animeJaNaiRifePackage,
-    AnimeJaNaiPackage model = animeJaNaiRifeModel,
   }) async {}
 }
 
@@ -41,7 +40,7 @@ class _Player extends AnimeJaNaiPlayer {
     'seeking': 'no',
     'time-pos': '12.5',
     'playback-restart': '0',
-    for (final a in AnimeJaNaiAdjustment.values) a.property: '0',
+    for (final a in AnimeJaNaiAdjustment.values) a.name: '0',
   };
   final commands = <List<String>>[];
   int reads = 0, pauses = 0, resumes = 0;
@@ -118,7 +117,7 @@ class _Player extends AnimeJaNaiPlayer {
   }
 
   @override
-  Future<String> property(String name, {bool fresh = false}) async {
+  Future<String> getProperty(String name) async {
     reads++;
     return values[name] ?? '';
   }
@@ -612,6 +611,25 @@ void main() {
       expect(player.values['brightness'], '8.0');
       await comparison.close();
     });
+
+    test(
+      'a failed original capture restores the enhanced slot and resumes playback',
+      () async {
+        await start();
+        await expectLater(
+          playback.captureComparison(
+            captureFrame: () async {
+              if (player.slot == 0) throw StateError('capture failed');
+              return Uint8List.fromList([1]);
+            },
+          ),
+          throwsStateError,
+        );
+        expect(player.slot, service.slot);
+        expect(player.playing, isTrue);
+        expect(playback.status.active, isTrue);
+      },
+    );
   });
 
   test(

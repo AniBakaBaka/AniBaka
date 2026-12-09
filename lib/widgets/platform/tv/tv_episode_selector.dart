@@ -1,10 +1,9 @@
-import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
@@ -39,16 +38,11 @@ class _TvEpisodeSelectorState extends State<TvEpisodeSelector> {
   bool _showLines = false;
   bool _sortAscending = true;
   late final _episodes = widget.request.episodes;
-  late final _numbering = EpisodeNumbering.forEpisodes(_episodes);
+  late final _numbering = widget.request.numbering;
   late final _focusedEpisode = ValueNotifier(
     _episodes.isEmpty ? -1 : widget.currentIndex.clamp(0, _episodes.length - 1),
   );
-  late final _lineIndexes =
-      widget.currentIndex < 0 || widget.currentIndex >= _episodes.length
-      ? const <int>[]
-      : _episodes[widget.currentIndex].availableLineIndexes.toList(
-          growable: false,
-        );
+  late final _lineIndexes = widget.request.lineIndexesAt(widget.currentIndex);
   late final _scroll = ScrollController(
     initialScrollOffset: _focusedEpisode.value < 0 ? 0 : _offset,
     keepScrollOffset: false,

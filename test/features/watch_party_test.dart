@@ -1,3 +1,4 @@
+import 'package:baka/playback/domain/playback_state.dart';
 import '../support/app_dependencies.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -6,16 +7,17 @@ import 'package:baka/app/watch_party_links.dart';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/bgm.dart';
-import 'package:baka/models/playback_request.dart';
-import 'package:baka/models/watch_party.dart';
+import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/playback/domain/watch_party.dart';
 import 'package:baka/services/collection/collection_repository.dart';
-import 'package:baka/services/playback/history_repository.dart';
-import 'package:baka/services/playback/playback_content.dart';
-import 'package:baka/services/playback/watch_party.dart';
+import 'package:baka/playback/data/history_repository.dart';
+import 'package:baka/playback/application/playback_content.dart';
+import 'package:baka/playback/integrations/watch_party.dart';
 import 'package:baka/services/source/source_repository.dart';
-import 'package:baka/widgets/baka_player/controller.dart';
-import 'package:baka/widgets/watch_party/watch_party_sheet.dart';
+import 'package:baka/playback/engine/playback_controller.dart';
+import 'package:baka/playback/presentation/panels/watch_party_sheet.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -205,18 +207,18 @@ void main() {
 
     test('watch party QR values accept links, app links, and invite codes', () {
       expect(
-        WatchPartyLinks.inviteCodeFromValue(
+        WatchPartyInvite.codeFromValue(
           'https://www.anibaka.com/watch/Abc_123-xyz?from=qr',
         ),
         'Abc_123-xyz',
       );
       expect(
-        WatchPartyLinks.inviteCodeFromValue('anibaka://watch/1234567890'),
+        WatchPartyInvite.codeFromValue('anibaka://watch/1234567890'),
         '1234567890',
       );
-      expect(WatchPartyLinks.inviteCodeFromValue('1234567890'), '1234567890');
+      expect(WatchPartyInvite.codeFromValue('1234567890'), '1234567890');
       expect(
-        WatchPartyLinks.inviteCodeFromValue('https://example.com/watch/x'),
+        WatchPartyInvite.codeFromValue('https://example.com/watch/x'),
         isNull,
       );
     });
@@ -233,15 +235,12 @@ void main() {
         },
       );
       final snapshot = WatchPartySnapshot.fromJson(json);
-      final appended = snapshot.appendChat(
-        const WatchPartyChatMessage(
-          id: '102',
-          memberId: 'member-1',
-          username: 'Tester',
-          message: 'next',
-        ),
-        2,
-      );
+      final appended = snapshot.appendChat(const (
+        id: '102',
+        memberId: 'member-1',
+        username: 'Tester',
+        message: 'next',
+      ), 2);
       expect(snapshot.chat.length, 100);
       expect(snapshot.chat.first.id, '2');
       expect(appended.chat.first.id, '3');
@@ -354,6 +353,40 @@ void main() {
       await oldController.dispose();
       await newController.dispose();
     });
+  });
+
+  testWidgets('a delayed clipboard response preserves a newer invite draft', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    Instances.sp = await SharedPreferences.getInstance();
+    configurePlaybackServices();
+    final service = WatchPartyService(
+      session: AccountSession(Instances.sp, refreshTokens: (_) async => null),
+    );
+    addTearDown(service.dispose);
+    final clipboard = Completer<Map<String, String>>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') return clipboard.future;
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: WatchPartySheet(service: service)),
+      ),
+    );
+    await tester.tap(find.text('加入房间').first);
+    await tester.pumpAndSettle();
+    final input = find.byKey(const ValueKey('party-invite-input'));
+    await tester.tap(find.byTooltip('粘贴邀请'));
+    await tester.enterText(input, 'my-new-invite');
+    clipboard.complete({'text': 'old-invite'});
+    await tester.pump();
+    expect(tester.widget<TextField>(input).controller!.text, 'my-new-invite');
   });
 
   testWidgets('compact room keeps the invite action and chat draft', (

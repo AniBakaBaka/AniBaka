@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'package:baka/widgets/settings/video_enhancement_settings.dart';
+import 'package:baka/playback/presentation/panels/video_enhancement_settings.dart';
 import 'package:baka/widgets/settings/settings_widgets.dart';
 
 class LabsSettingsPage extends StatelessWidget {

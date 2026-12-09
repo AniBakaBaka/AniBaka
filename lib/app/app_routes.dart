@@ -1,8 +1,8 @@
 import 'package:baka/app/navigation.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/login/login_page.dart';
-import 'package:baka/pages/player/download_page.dart';
-import 'package:baka/pages/player/player_page.dart';
+import 'package:baka/pages/download/download_page.dart';
+import 'package:baka/playback/presentation/player_page.dart';
 import 'package:baka/pages/search/search_page.dart';
 import 'package:baka/pages/source/source_management_page.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_placeholder.dart';

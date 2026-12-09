@@ -4,7 +4,7 @@ import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/collection/collection_repository.dart';
-import 'package:baka/services/playback/history_repository.dart';
+import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,7 +32,7 @@ void configurePlaybackServices() {
 }
 
 SourceCatalog configureSourceServices() {
-  sourceCatalog = SourceCatalog(Instances.sp);
+  final sourceCatalog = SourceCatalog(Instances.sp);
   addTearDown(sourceCatalog.dispose);
   sourceRepository = SourceAdapterService(sourceCatalog);
   addTearDown(sourceRepository.dispose);

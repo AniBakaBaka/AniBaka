@@ -1,14 +1,16 @@
 import 'dart:async';
 
 import 'package:baka/instance.dart';
-import 'package:baka/models/playback_state.dart';
-import 'package:baka/models/skip_segment.dart';
-import 'package:baka/services/playback/danmaku_controller.dart';
-import 'package:baka/services/playback/media_session.dart';
-import 'package:baka/widgets/baka_player/controller.dart';
-import 'package:baka/widgets/baka_player/view.dart';
-import 'package:baka/widgets/baka_player/widgets/bottom_control.dart';
-import 'package:baka/widgets/baka_player/widgets/player_info_hud.dart';
+import 'package:baka/playback/domain/playback_state.dart';
+import 'package:baka/playback/domain/skip_segment.dart';
+import 'package:baka/playback/domain/danmaku_item.dart';
+import 'package:baka/playback/engine/danmaku_controller.dart';
+import 'package:baka/playback/integrations/media_session.dart';
+import 'package:baka/playback/engine/mpv_configuration.dart';
+import 'package:baka/playback/engine/playback_controller.dart';
+import 'package:baka/playback/presentation/player_view.dart';
+import 'package:baka/playback/presentation/controls/bottom_control.dart';
+import 'package:baka/playback/presentation/controls/player_info_hud.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,37 +19,28 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _DanmakuSyncCounter implements DanmakuListener {
   int syncCount = 0;
+  final injected = <DanmakuItem>[];
   Duration lastPosition = Duration.zero;
 
   @override
-  void onDanmakuTimeSync(Duration position) {
+  void onDanmakuTimeSync(Duration position, {bool reposition = false}) {
     syncCount++;
     lastPosition = position;
   }
 
   @override
-  void onDanmakuInject(DanmakuItem item) {}
-  @override
-  void onDanmakuItemsChanged() {}
+  void onDanmakuInject(DanmakuItem item) => injected.add(item);
   @override
   void onDanmakuOptionChanged(DanmakuOption next, DanmakuOption previous) {}
-  @override
-  void onDanmakuPause() {}
-  @override
-  void onDanmakuPlaybackRateChanged(double rate) {}
-  @override
-  void onDanmakuReset() {}
-  @override
-  void onDanmakuResume() {}
 }
 
 class _StatsPlayback extends PlaybackController {
   int reads = 0;
 
   @override
-  Future<PlaybackTechnicalInfo> loadTechnicalInfo() async {
+  Future<Map<String, String>> loadTechnicalInfo() async {
     reads++;
-    return const PlaybackTechnicalInfo();
+    return const {};
   }
 }
 
@@ -137,7 +130,11 @@ void main() {
       controller.setSkipContext(
         const SkipContext(sourceKey: 'video', episodeNumber: 2),
       );
-      controller.timeline.value = PlaybackTimelineState(duration: duration);
+      controller.timeline.value = (
+        position: Duration.zero,
+        buffered: Duration.zero,
+        duration: duration,
+      );
       return controller;
     }
 
@@ -210,7 +207,9 @@ void main() {
         );
         expect(controller.skipSelection.value!.range.endMs, ending.endMs);
         controller.cancelSkipSelection();
-        controller.timeline.value = const PlaybackTimelineState(
+        controller.timeline.value = const (
+          position: Duration.zero,
+          buffered: Duration.zero,
           duration: Duration(seconds: 30),
         );
         controller.beginSkipSelection('ed');
@@ -252,11 +251,20 @@ void main() {
     });
 
     testWidgets(
-      'fullscreen danmaku entry stays next to the trailing controls',
+      'fullscreen danmaku and enhancement actions stay aligned at both sizes',
       (tester) async {
-        final controller = PlaybackController();
-        const send = ValueKey('send');
-        const effects = ValueKey('effects');
+        final danmaku = DanmakuController();
+        final controller = PlaybackController()
+          ..attachDanmaku(danmaku)
+          ..setControlsVisible(true);
+        controller.mediaInfo.value = const (
+          title: '',
+          episode: '第 1 集',
+          imageUrl: '',
+          logoUrl: '',
+          episodeNumber: null,
+          totalEpisodes: 0,
+        );
         for (final width in [800.0, 360.0]) {
           final wide = width == 800;
           await tester.pumpWidget(
@@ -265,40 +273,112 @@ void main() {
                 body: Center(
                   child: SizedBox(
                     width: width,
-                    child: BottomControl(
+                    height: 400,
+                    child: BakaPlayer(
                       controller: controller,
-                      triggerFullScreen: () {},
-                      isFullScreen: true,
-                      isWideLayout: wide,
-                      updatesEnabled: false,
-                      episodeTitle: const SizedBox(width: 150, height: 24),
-                      danmakuBar: const SizedBox(
-                        key: send,
-                        width: 112,
-                        height: 34,
-                      ),
-                      extraButtons: const SizedBox(
-                        key: effects,
-                        width: 96,
-                        height: 34,
-                      ),
+                      full: true,
+                      danmakuEnabled: true,
+                      onPickEpisode: () {},
                     ),
                   ),
                 ),
               ),
             ),
           );
-          final entry = tester.getRect(find.byKey(send));
-          final buttons = tester.getRect(find.byKey(effects));
+          final send = find.widgetWithText(OutlinedButton, '发弹幕');
+          final settings = find.widgetWithIcon(
+            OutlinedButton,
+            Icons.tune_rounded,
+          );
+          final anime4k = find.widgetWithText(OutlinedButton, 'Anime4K');
+          Rect surface(Finder button) => tester.getRect(
+            find.descendant(of: button, matching: find.byType(Material)),
+          );
+          final entry = surface(send);
+          final effects = surface(anime4k);
+          expect(entry.height, wide ? 42 : 34);
+          expect(effects.height, entry.height);
+          final settingsSurface = surface(settings);
+          expect(settingsSurface.height, entry.height);
+          expect(settingsSurface.topLeft, entry.topRight);
+          expect(effects.top, entry.top);
+          expect(effects.left - tester.getRect(settings).right, 8);
+          final lastAction = find
+              .descendant(
+                of: find.byType(BottomControl),
+                matching: find.byType(OutlinedButton),
+              )
+              .last;
           final controls = tester.getRect(find.byType(BottomControl));
-          expect(entry.center.dy, buttons.center.dy);
-          expect(buttons.left - entry.right, 8);
-          expect(controls.right - buttons.right, wide ? 48 : 18);
+          expect(controls.right - surface(lastAction).right, wide ? 48 : 18);
         }
+        await tester.tap(find.byTooltip('弹幕设置'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('弹幕设置'), findsOneWidget);
+        expect(controller.overlay.value.showDanmakuInput, isFalse);
+        await tester.tap(find.byTooltip('关闭设置'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        await tester.tap(find.byTooltip('关闭弹幕'));
+        await tester.pump();
+        expect(find.text('发弹幕'), findsNothing);
+        expect(
+          find.widgetWithIcon(OutlinedButton, Icons.tune_rounded),
+          findsNothing,
+        );
+        expect(find.widgetWithText(OutlinedButton, 'Anime4K'), findsOneWidget);
+        await tester.tap(find.byTooltip('开启弹幕'));
+        await tester.pump();
+        await tester.tap(find.text('发弹幕'));
+        await tester.pump();
+        expect(find.byType(TextField), findsOneWidget);
         await tester.pumpWidget(const SizedBox.shrink());
         await controller.dispose();
+        danmaku.dispose();
       },
     );
+
+    testWidgets('全屏面板选择的倍速和画面比例回显在控制栏', (tester) async {
+      final controller = PlaybackController()..setControlsVisible(true);
+      Future<void> finishPanelTransition() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 280));
+        await tester.pump();
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: BakaPlayer(controller: controller, full: true)),
+        ),
+      );
+      await tester.tap(find.text('1.0x'));
+      await finishPanelTransition();
+      final speed = find.text('3.0x');
+      await tester.scrollUntilVisible(
+        speed,
+        150,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('4.0x'), findsNothing);
+      await tester.tap(speed);
+      await tester.pump();
+      expect(controller.core.value.playbackRate, 3.0);
+      await tester.tap(find.byTooltip('关闭设置'));
+      await finishPanelTransition();
+      expect(find.widgetWithText(TextButton, '3.0x'), findsOneWidget);
+      await tester.tap(find.text('画面'));
+      await finishPanelTransition();
+      await tester.tap(find.text('覆盖'));
+      await tester.pump();
+      expect(controller.preferences.value.videoFit, BoxFit.cover);
+      await tester.tap(find.byTooltip('关闭设置'));
+      await finishPanelTransition();
+      expect(find.widgetWithText(TextButton, '覆盖'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await controller.dispose();
+    });
 
     testWidgets('open statistics stay idle while the playhead is paused', (
       tester,
@@ -327,7 +407,7 @@ void main() {
       await controller.dispose();
     });
 
-    testWidgets('double tap seeks on release inside a narrow player', (
+    testWidgets('tap gestures follow the double-tap preference immediately', (
       tester,
     ) async {
       const brightness = MethodChannel(
@@ -344,7 +424,8 @@ void main() {
       controller.preferences.value = controller.preferences.value.copyWith(
         doubleTapAction: 'seek',
       );
-      controller.timeline.value = const PlaybackTimelineState(
+      controller.timeline.value = const (
+        buffered: Duration.zero,
         position: Duration(seconds: 30),
         duration: Duration(minutes: 2),
       );
@@ -370,16 +451,132 @@ void main() {
       await tap.up();
       expect(controller.timeline.value.position.inSeconds, 40);
       expect(controller.core.value.playing, isFalse);
+      await tester.pump();
+      final feedback = find
+          .ancestor(of: find.text('快进 10 秒'), matching: find.byType(Container))
+          .first;
+      final player = tester.getRect(find.byType(BakaPlayer));
+      final badge = tester.getRect(feedback);
+      expect(badge.height, 36);
+      expect(badge.center, player.center + Offset(player.width / 4, 0));
+      controller.preferences.value = controller.preferences.value.copyWith(
+        enableDoubleTap: false,
+      );
+      await tester.pump();
+      final visible = controller.overlay.value.controlsVisible;
+      await tester.tapAt(right);
+      expect(controller.overlay.value.controlsVisible, !visible);
       await tester.pump(kDoubleTapMinTime);
       await tester.pumpWidget(const SizedBox.shrink());
       await controller.dispose();
+    });
+
+    testWidgets('replacing a player releases its held speed key', (
+      tester,
+    ) async {
+      final first = PlaybackController();
+      final second = PlaybackController();
+      first.timeline.value = const (
+        position: Duration.zero,
+        buffered: Duration.zero,
+        duration: Duration(minutes: 2),
+      );
+      Widget player(PlaybackController controller) => MaterialApp(
+        home: Scaffold(body: BakaPlayer(controller: controller)),
+      );
+      await tester.pumpWidget(player(first));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(kLongPressTimeout);
+      expect(first.overlay.value.doubleSpeed, isTrue);
+      first.previewSeek(const Duration(seconds: 15));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      final panel = tester.getRect(find.byType(BakaPlayer));
+      Rect toast(String text) => tester.getRect(
+        find
+            .ancestor(of: find.text(text), matching: find.byType(Container))
+            .first,
+      );
+      final speed = toast('快进 2x');
+      final preview = toast('00:15');
+      expect(speed.size, const Size(112, 36));
+      expect(preview.size, speed.size);
+      expect(preview.left - speed.right, 8);
+      expect((preview.right + speed.left) / 2, panel.center.dx);
+      await tester.pumpWidget(player(second));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      expect(first.overlay.value.doubleSpeed, isFalse);
+      expect(second.overlay.value.doubleSpeed, isFalse);
+      expect(second.timeline.value.position, Duration.zero);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await first.dispose();
+      await second.dispose();
+    });
+
+    testWidgets('pausing before automatic fullscreen keeps the inline route', (
+      tester,
+    ) async {
+      final controller = PlaybackController();
+      controller.preferences.value = controller.preferences.value.copyWith(
+        autoFullscreen: true,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: BakaPlayer(controller: controller)),
+        ),
+      );
+      controller.core.value = controller.core.value.copyWith(playing: true);
+      controller.core.value = controller.core.value.copyWith(playing: false);
+      await tester.pump();
+      expect(tester.widget<BakaPlayer>(find.byType(BakaPlayer)).full, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await controller.dispose();
+    });
+
+    testWidgets('danmaku input takes focus and sends once while paused', (
+      tester,
+    ) async {
+      final controller = PlaybackController();
+      final events = _DanmakuSyncCounter();
+      final danmaku = DanmakuController()..attach(events);
+      controller.attachDanmaku(danmaku);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: BakaPlayer(controller: controller)),
+        ),
+      );
+      controller.setDanmakuInputVisible(true);
+      await tester.pump();
+      await tester.pump();
+      expect(
+        tester
+            .widget<EditableText>(find.byType(EditableText))
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+      expect(danmaku.running, isFalse);
+      await tester.enterText(find.byType(TextField), '草稿');
+      final submit = tester
+          .widget<TextField>(find.byType(TextField))
+          .onSubmitted!;
+      await tester.tap(find.byTooltip('发送弹幕'));
+      submit('草稿');
+      expect(events.injected.single.text, '草稿');
+      expect(controller.overlay.value.showDanmakuInput, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await controller.dispose();
+      danmaku.dispose();
     });
 
     testWidgets(
       'drag preview never publishes watch progress and can be cancelled',
       (tester) async {
         final controller = PlaybackController();
-        controller.timeline.value = const PlaybackTimelineState(
+        controller.timeline.value = const (
+          position: Duration.zero,
+          buffered: Duration.zero,
           duration: Duration(minutes: 2),
         );
         var notifications = 0;
@@ -390,7 +587,6 @@ void main() {
               body: Center(
                 child: BottomControl(
                   controller: controller,
-                  triggerFullScreen: () {},
                   isWideLayout: false,
                   updatesEnabled: true,
                 ),
@@ -422,10 +618,11 @@ void main() {
     );
 
     testWidgets(
-      'joining as a viewer stops reverse seeks and clears the active drag',
+      'rewind waits for a media position and joining as a viewer ends the gesture',
       (tester) async {
         final controller = PlaybackController();
-        controller.timeline.value = const PlaybackTimelineState(
+        controller.timeline.value = const (
+          buffered: Duration.zero,
           position: Duration(minutes: 1),
           duration: Duration(minutes: 2),
         );
@@ -434,7 +631,8 @@ void main() {
         controller.updateDoubleSpeedOffset(-256);
         await tester.pump(const Duration(milliseconds: 150));
         final position = controller.timeline.value.position;
-        expect(position, lessThan(const Duration(minutes: 1)));
+        expect(controller.overlay.value.longPressRate, isNegative);
+        expect(position, const Duration(minutes: 1));
         await controller.configureWatchParty(
           connected: true,
           canControl: false,
@@ -573,20 +771,18 @@ void main() {
       () async {
         final controller = PlaybackController();
         final handler = PlaybackAudioHandler();
-        final service = MediaSessionService(audioHandler: handler);
         var nextCalls = 0;
         var previousCalls = 0;
 
-        controller.setMediaInfo(
-          const PlaybackMediaInfo(
-            title: '作品',
-            episode: '第 2 集',
-            imageUrl: 'https://example.test/cover.jpg',
-            episodeNumber: 2,
-            totalEpisodes: 12,
-          ),
+        controller.mediaInfo.value = const (
+          logoUrl: '',
+          title: '作品',
+          episode: '第 2 集',
+          imageUrl: 'https://example.test/cover.jpg',
+          episodeNumber: 2,
+          totalEpisodes: 12,
         );
-        service.attach(
+        handler.attach(
           controller,
           onNextEpisode: () => nextCalls++,
           onPreviousEpisode: () => previousCalls++,
@@ -609,7 +805,7 @@ void main() {
         expect(handler.mediaItem.value?.title, '作品 - 第 2 集');
         expect(handler.mediaItem.value?.duration, const Duration(minutes: 24));
 
-        service.detach();
+        handler.detach();
         await controller.dispose();
       },
     );

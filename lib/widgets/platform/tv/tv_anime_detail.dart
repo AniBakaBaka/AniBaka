@@ -10,14 +10,14 @@ import 'package:baka/api/bgm.dart';
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/models/anime_detail_view_data.dart';
 import 'package:baka/models/collection.dart';
-import 'package:baka/models/playback_episode.dart';
-import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/domain/playback_episode.dart';
+import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/services/collection/collection_repository.dart';
-import 'package:baka/services/playback/episode_numbering.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
-import 'package:baka/widgets/anime_detail/controller/video_source_search_controller.dart';
+import 'package:baka/services/matching/video_source_search_controller.dart';
+import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/widgets/anime_detail/score_distribution_chart.dart';
 import 'package:baka/widgets/platform/tv/tv_episode_selector.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
@@ -75,14 +75,11 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
   Future<void> _selectSource() async {
     final request = _playbackRequest();
     final episode = request.episodeIndex ?? 0;
-    final search =
-        VideoSourceSearchController(
-            seedData: request.metadata,
-            targetEpisodeIndex: episode,
-          )
-          ..targetEpisodeNumber = EpisodeNumbering.forEpisodes(
-            request.episodes,
-          ).numberAt(episode);
+    final search = VideoSourceSearchController(
+      repository: sourceRepository,
+      seedData: request.metadata,
+      targetEpisodeIndex: episode,
+    )..targetEpisodeNumber = request.numbering.numberAt(episode);
     final selection = await VideoSourceSearchSheet.show(
       context,
       seedData: request.metadata,
@@ -214,9 +211,7 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
                 context,
                 _playbackRequest(
                   index: index,
-                  number: EpisodeNumbering.forEpisodes(
-                    request.episodes,
-                  ).numberAt(index),
+                  number: request.numbering.numberAt(index),
                 ),
               ),
               onClose: () => Navigator.pop(context),

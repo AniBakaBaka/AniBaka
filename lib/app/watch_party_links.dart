@@ -5,9 +5,10 @@ import 'package:app_links/app_links.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/models/playback_request.dart';
-import 'package:baka/services/playback/watch_party.dart';
-import 'package:baka/widgets/watch_party/watch_party_sheet.dart';
+import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/playback/domain/watch_party.dart';
+import 'package:baka/playback/integrations/watch_party.dart';
+import 'package:baka/playback/presentation/panels/watch_party_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:win32_registry/win32_registry.dart';
 
@@ -15,7 +16,7 @@ class WatchPartyLinks {
   WatchPartyLinks(this.party, {Stream<Uri>? incoming}) {
     _linkSubscription = (incoming ?? AppLinks().uriLinkStream).listen(
       (uri) {
-        final code = _inviteCodeFromUri(uri);
+        final code = WatchPartyInvite.codeFromUri(uri);
         if (code != null) unawaited(joinInviteLink(code));
       },
       onError: (Object error, StackTrace stackTrace) {
@@ -25,7 +26,6 @@ class WatchPartyLinks {
   }
 
   final WatchPartyService party;
-  static final _inviteCodePattern = RegExp(r'^[A-Za-z0-9_-]{6,128}$');
   final _ready = Completer<void>();
   bool _closed = false;
   int _revision = 0;
@@ -43,14 +43,6 @@ class WatchPartyLinks {
   }
 
   late final StreamSubscription<Uri> _linkSubscription;
-
-  /// 从字符串解析邀请码（支持 URL、URI 或纯邀请码）
-  static String? inviteCodeFromValue(String value) {
-    final normalized = value.trim();
-    if (_inviteCodePattern.hasMatch(normalized)) return normalized;
-    final uri = Uri.tryParse(normalized);
-    return uri == null ? null : _inviteCodeFromUri(uri);
-  }
 
   /// 通过邀请码加入房间并自动引导播放器与弹窗
   Future<void> joinInviteLink(String code) async {
@@ -97,20 +89,6 @@ class WatchPartyLinks {
     } finally {
       if (revision == _revision) _joiningCode = null;
     }
-  }
-
-  static String? _inviteCodeFromUri(Uri uri) {
-    final code = switch ((uri.scheme, uri.host, uri.pathSegments)) {
-      ('anibaka', 'watch', [final code, ...]) => code,
-      (
-        'https' || 'http',
-        'www.anibaka.com' || 'anibaka.com',
-        ['watch', final code, ...],
-      ) =>
-        code,
-      _ => null,
-    };
-    return code != null && _inviteCodePattern.hasMatch(code) ? code : null;
   }
 
   static void registerWindowsScheme() {

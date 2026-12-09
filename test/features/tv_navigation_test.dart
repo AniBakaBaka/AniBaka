@@ -1,19 +1,3 @@
-import 'package:baka/core/api_transport.dart';
-import 'package:baka/core/app_storage.dart';
-import 'package:baka/instance.dart';
-import 'package:baka/models/playback_episode.dart';
-import 'package:baka/models/playback_request.dart';
-import 'package:baka/models/playback_state.dart';
-import 'package:baka/services/collection/collection_repository.dart';
-import 'package:baka/services/playback/danmaku_controller.dart';
-import 'package:baka/services/playback/history_repository.dart';
-import 'package:baka/services/playback/playback_content.dart';
-import 'package:baka/services/source/source_repository.dart';
-import 'package:baka/widgets/baka_player/index.dart';
-import 'package:baka/widgets/platform/tv/tv_anime_detail.dart';
-import 'package:baka/widgets/platform/tv/tv_episode_selector.dart';
-import 'package:baka/widgets/platform/tv/tv_player_layout.dart';
-import 'package:baka/widgets/platform/tv/tv_settings_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,7 +6,37 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:baka/core/api_transport.dart';
+import 'package:baka/core/app_storage.dart';
+import 'package:baka/instance.dart';
+import 'package:baka/playback/application/playback_content.dart';
+import 'package:baka/playback/application/playback_session.dart';
+import 'package:baka/playback/data/history_repository.dart';
+import 'package:baka/playback/domain/playback_episode.dart';
+import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/playback/engine/danmaku_controller.dart';
+import 'package:baka/playback/engine/playback_controller.dart';
+import 'package:baka/playback/integrations/watch_party.dart';
+import 'package:baka/playback/presentation/layouts/tv_player_layout.dart';
+import 'package:baka/playback/presentation/panels/tv_settings_panel.dart';
+import 'package:baka/playback/presentation/player_view.dart';
+import 'package:baka/services/collection/collection_repository.dart';
+import 'package:baka/services/source/source_repository.dart';
+import 'package:baka/widgets/platform/tv/tv_anime_detail.dart';
+import 'package:baka/widgets/platform/tv/tv_episode_selector.dart';
+
 import '../support/app_dependencies.dart';
+
+class _OpenedSession extends PlaybackSession {
+  _OpenedSession({
+    required super.content,
+    required super.controller,
+    required super.party,
+  }) : super(onNotice: (message, {isError = false}) => fail(message));
+
+  @override
+  bool get hasOpenedMedia => true;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -217,8 +231,7 @@ void main() {
   testWidgets('遥控器从播放器焦点快进，返回逐层关闭选集和控制栏', (tester) async {
     Instances.isTV = true;
     addTearDown(() => Instances.isTV = false);
-    final danmaku = DanmakuController();
-    final controller = PlaybackController()..attachDanmaku(danmaku);
+    final controller = PlaybackController();
     final content = PlaybackContent(
       request: PlaybackRequest(
         source: '_local',
@@ -230,20 +243,21 @@ void main() {
       collections: collections,
       history: historyRepository,
     );
-    controller.timeline.value = const PlaybackTimelineState(
+    final party = WatchPartyService(session: historyRepository.session);
+    final session = _OpenedSession(
+      content: content,
+      controller: controller,
+      party: party,
+    );
+    controller.attachDanmaku(session.danmaku);
+    controller.timeline.value = const (
+      position: Duration.zero,
+      buffered: Duration.zero,
       duration: Duration(minutes: 1),
     );
     await tester.pumpWidget(
       MaterialApp(
-        home: TvPlayerLayout(
-          content: content,
-          controller: controller,
-          danmakuController: danmaku,
-          inited: true,
-          onEpisodeChanged: (_) {},
-          onUrlChanged: (_) {},
-          onWatchPartyPressed: () {},
-        ),
+        home: TvPlayerLayout(session: session, onWatchPartyPressed: () {}),
       ),
     );
     final gesture = find.byWidgetPredicate(
@@ -268,8 +282,7 @@ void main() {
     expect(find.text('快进10s'), findsNothing);
     expect(find.byType(BakaPlayer), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
-    await controller.dispose();
-    danmaku.dispose();
-    await content.dispose();
+    await session.dispose();
+    await party.dispose();
   });
 }

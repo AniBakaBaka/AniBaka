@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:baka/services/playback/dlss_frame_generation_runtime.dart';
+import 'package:baka/playback/engine/enhancement/dlss_runtime_installer.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 

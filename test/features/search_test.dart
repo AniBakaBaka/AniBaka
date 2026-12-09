@@ -8,7 +8,7 @@ import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/anime_filter.dart';
-import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/search/search_page.dart';
 import 'package:baka/pages/search/tag_page.dart';
