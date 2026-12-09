@@ -3,15 +3,12 @@ import 'package:baka/core/network_service.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:baka/models/ai_rule_authoring.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/services/source/rule_validation_runner.dart';
 import 'package:baka/services/source/site_probe_service.dart';
 import 'package:baka/source/engine/rule_language_spec.dart';
 import 'package:baka/source/store/bundled_rule_store.dart';
 import 'package:dio/dio.dart';
-
-typedef RuleProgressCallback = void Function(RuleAuthoringProgress progress);
 
 class AiRuleAuthoringException implements Exception {
   const AiRuleAuthoringException(this.message);
@@ -24,12 +21,18 @@ class AiRuleAuthoringException implements Exception {
 
 class AiRuleAuthoringService {
   AiRuleAuthoringService({
+    required String baseUrl,
+    required String model,
+    String apiKey = '',
     Dio? modelClient,
     RuleValidationRunner? validationRunner,
     this._probeService,
     Future<void> Function(Uri)? uriValidator,
     this.includeBundledExamples = true,
-  }) : _modelClient =
+  }) : _baseUrl = baseUrl.trim().replaceFirst(RegExp(r'/+$'), ''),
+       _model = model.trim(),
+       _apiKey = apiKey.trim(),
+       _modelClient =
            modelClient ??
            NetworkService.createDio(
              BaseOptions(
@@ -54,6 +57,7 @@ class AiRuleAuthoringService {
   static final RegExp _multiSpace = RegExp(r'\s+');
   static final RegExp _chineseChar = RegExp(r'[\u3400-\u9fff]');
 
+  final String _baseUrl, _model, _apiKey;
   final Dio _modelClient;
   final RuleValidationRunner _validationRunner;
   SiteProbeService? _probeService;
@@ -74,11 +78,11 @@ class AiRuleAuthoringService {
     _modelClient.close(force: true);
   }
 
-  Future<void> testConnection(AiProviderConfig config) async {
-    if (!config.isConfigured) {
+  Future<void> testConnection() async {
+    if (_baseUrl.isEmpty || _model.isEmpty) {
       throw const AiRuleAuthoringException('请先填写 Base URL 和模型名称');
     }
-    final content = await _complete(config, const [
+    final content = await _complete(const [
       {
         'role': 'user',
         'content': 'Reply with exactly {"ok":true} and no other text.',
@@ -90,53 +94,76 @@ class AiRuleAuthoringService {
     }
   }
 
-  Future<RuleAuthoringResult> run({
-    required AiProviderConfig provider,
-    required RuleAuthoringSeed seed,
-    required RuleProgressCallback onProgress,
+  Future<
+    ({CustomSourceConfig config, Map<String, dynamic> validation, int rounds})
+  >
+  run({
+    required String siteUrl,
+    required String keyword,
+    required void Function(int round, String stage, String message) onProgress,
+    String instructions = '',
+    CustomSourceConfig? currentConfig,
+    String? seriesId,
+    String? episodeId,
+    String? failureMessage,
+    bool repairing = false,
+    int maxRounds = 25,
   }) async {
-    if (!provider.isConfigured) {
+    if (_baseUrl.isEmpty || _model.isEmpty) {
       throw const AiRuleAuthoringException('AI 模型尚未配置');
     }
-    final siteUri = Uri.tryParse(seed.siteUrl.trim());
+    final siteUri = Uri.tryParse(siteUrl.trim());
     if (siteUri == null ||
         (siteUri.scheme != 'http' && siteUri.scheme != 'https') ||
         siteUri.host.isEmpty) {
       throw const AiRuleAuthoringException('请输入有效的 HTTP(S) 站点地址');
     }
-    if (seed.keyword.trim().isEmpty) {
+    if (keyword.trim().isEmpty) {
       throw const AiRuleAuthoringException('请输入站内可搜索到的测试关键词');
     }
     await _uriValidator(siteUri);
 
-    final targetId = seed.currentConfig?.id ?? _newSourceId(siteUri.host);
+    final targetId = currentConfig?.id ?? _newSourceId(siteUri.host);
     if (includeBundledExamples) await BundledRuleStore.load();
     final messages = <Map<String, String>>[
       {
         'role': 'system',
         'content': _systemPrompt(includeExamples: includeBundledExamples),
       },
-      {'role': 'user', 'content': _initialPrompt(seed)},
+      {
+        'role': 'user',
+        'content': jsonEncode({
+          'task': repairing ? 'repair_existing_rule' : 'create_new_rule',
+          'siteUrl': siteUrl.trim(),
+          'testKeyword': keyword.trim(),
+          if (instructions.trim().isNotEmpty)
+            'instructions': instructions.trim(),
+          'seriesId': ?seriesId,
+          'episodeId': ?episodeId,
+          if (failureMessage != null)
+            'playbackFailure': SiteProbeService.safeError(failureMessage),
+          if (currentConfig != null)
+            'currentRule': _redactNode(currentConfig.toJson()),
+        }),
+      },
     ];
     var probeCount = 0;
     var candidateCount = 0;
-    RuleValidationReport? lastValidation;
+    Map<String, dynamic>? lastValidation;
 
-    final isUnlimited = seed.maxRounds <= 0;
-    final probeLimit = math.max(maxProbes, seed.maxRounds * 3);
+    final isUnlimited = maxRounds <= 0;
+    final probeLimit = math.max(maxProbes, maxRounds * 3);
 
-    for (var round = 1; isUnlimited || round <= seed.maxRounds; round++) {
+    for (var round = 1; isUnlimited || round <= maxRounds; round++) {
       _throwIfCancelled();
       onProgress(
-        RuleAuthoringProgress(
-          round: round,
-          stage: 'model',
-          message: isUnlimited
-              ? '正在请求模型分析（第 $round 轮·不限轮数）'
-              : '正在请求模型分析（$round/${seed.maxRounds}）',
-        ),
+        round,
+        'model',
+        isUnlimited
+            ? '正在请求模型分析（第 $round 轮·不限轮数）'
+            : '正在请求模型分析（$round/$maxRounds）',
       );
-      final content = await _complete(provider, messages);
+      final content = await _complete(messages);
       messages.add({'role': 'assistant', 'content': content});
 
       Map<String, dynamic> action;
@@ -155,13 +182,7 @@ class AiRuleAuthoringService {
 
       final summary = _publicSummary(action['summary']);
       if (summary != null) {
-        onProgress(
-          RuleAuthoringProgress(
-            round: round,
-            stage: 'summary',
-            message: summary,
-          ),
-        );
+        onProgress(round, 'summary', summary);
       }
 
       switch (action['action']?.toString()) {
@@ -195,13 +216,11 @@ class AiRuleAuthoringService {
                 raw as Map<String, dynamic>,
               );
               onProgress(
-                RuleAuthoringProgress(
-                  round: round,
-                  stage: 'probe',
-                  message: isUnlimited
-                      ? '正在探测站点（已探测 $probeCount 次）：${_displayHost(request.url)}'
-                      : '正在探测站点（$probeCount/$probeLimit）：${_displayHost(request.url)}',
-                ),
+                round,
+                'probe',
+                isUnlimited
+                    ? '正在探测站点（已探测 $probeCount 次）：${_displayHost(request.url)}'
+                    : '正在探测站点（$probeCount/$probeLimit）：${_displayHost(request.url)}',
               );
               final probe = _probeService ??= SiteProbeService();
               results.add(await probe.execute(request));
@@ -240,20 +259,14 @@ class AiRuleAuthoringService {
             continue;
           }
           late final CustomSourceConfig candidate;
-          onProgress(
-            RuleAuthoringProgress(
-              round: round,
-              stage: 'validation',
-              message: '第 $candidateCount 次候选规则验证中...',
-            ),
-          );
+          onProgress(round, 'validation', '第 $candidateCount 次候选规则验证中...');
           try {
             candidate = CustomSourceConfig(
               id: targetId,
               name:
                   (action['name'] ??
                           (rawRule is Map ? rawRule['name'] : null) ??
-                          seed.currentConfig?.name ??
+                          currentConfig?.name ??
                           '自动生成图源')
                       .toString(),
               baseUrl: siteUri.origin,
@@ -262,29 +275,26 @@ class AiRuleAuthoringService {
             );
             lastValidation = await _validationRunner.validate(
               candidate,
-              keyword: seed.keyword.trim(),
-              preferredSeriesId: seed.seriesId,
-              preferredEpisodeId: seed.episodeId,
+              keyword: keyword.trim(),
+              preferredSeriesId: seriesId,
+              preferredEpisodeId: episodeId,
             );
           } catch (error) {
             // Parsing now happens at the boundary; malformed AI candidates
             // still return feedback for the next round instead of ending it.
-            lastValidation = RuleValidationReport(
-              success: false,
-              stage: 'static',
-              message: SiteProbeService.safeError(error),
-            );
+            lastValidation = {
+              'success': false,
+              'stage': 'static',
+              'message': SiteProbeService.safeError(error),
+              'seriesCount': 0,
+              'lineCount': 0,
+              'episodeCount': 0,
+            };
           }
           _throwIfCancelled();
-          if (lastValidation.success) {
-            onProgress(
-              RuleAuthoringProgress(
-                round: round,
-                stage: 'success',
-                message: lastValidation.message,
-              ),
-            );
-            return RuleAuthoringResult(
+          if (lastValidation['success'] == true) {
+            onProgress(round, 'success', lastValidation['message'] as String);
+            return (
               config: candidate,
               validation: lastValidation,
               rounds: round,
@@ -294,7 +304,7 @@ class AiRuleAuthoringService {
             'role': 'user',
             'content': jsonEncode({
               'type': 'candidate_validation_failed',
-              'report': lastValidation.toJson(),
+              'report': lastValidation,
               'instruction': '根据失败阶段修改规则，必要时继续请求 probe。',
             }),
           });
@@ -319,30 +329,24 @@ class AiRuleAuthoringService {
 
     final suffix = lastValidation == null
         ? ''
-        : '，最后失败于 ${lastValidation.stage}：${lastValidation.message}';
-    throw AiRuleAuthoringException('已达到 ${seed.maxRounds} 轮上限$suffix');
+        : '，最后失败于 ${lastValidation['stage']}：${lastValidation['message']}';
+    throw AiRuleAuthoringException('已达到 $maxRounds 轮上限$suffix');
   }
 
-  Future<String> _complete(
-    AiProviderConfig config,
-    List<Map<String, String>> messages,
-  ) async {
+  Future<String> _complete(List<Map<String, String>> messages) async {
     _throwIfCancelled();
     try {
       final response = await _modelClient.post<dynamic>(
-        config.chatCompletionsUri.toString(),
-        data: {
-          'model': config.model.trim(),
-          'messages': messages,
-          'temperature': 0.1,
-        },
+        _baseUrl.endsWith('/chat/completions')
+            ? _baseUrl
+            : '$_baseUrl/chat/completions',
+        data: {'model': _model, 'messages': messages, 'temperature': 0.1},
         options: Options(
           headers: {
             'Content-Type': 'application/json',
             'x-opencode-session': _sessionId,
             'User-Agent': 'AniBaka-AI-Rule/1.0',
-            if (config.apiKey.trim().isNotEmpty)
-              'Authorization': 'Bearer ${config.apiKey.trim()}',
+            if (_apiKey.isNotEmpty) 'Authorization': 'Bearer $_apiKey',
           },
         ),
         cancelToken: _cancelToken,
@@ -388,26 +392,6 @@ class AiRuleAuthoringService {
         '无法解析模型响应：${SiteProbeService.safeError(error)}',
       );
     }
-  }
-
-  String _initialPrompt(RuleAuthoringSeed seed) {
-    final current = seed.currentConfig == null
-        ? null
-        : _redactNode(seed.currentConfig!.toJson());
-    return jsonEncode({
-      'task': seed.mode == RuleAuthoringMode.repair
-          ? 'repair_existing_rule'
-          : 'create_new_rule',
-      'siteUrl': seed.siteUrl.trim(),
-      'testKeyword': seed.keyword.trim(),
-      if (seed.instructions.trim().isNotEmpty)
-        'instructions': seed.instructions.trim(),
-      if (seed.seriesId != null) 'seriesId': seed.seriesId,
-      if (seed.episodeId != null) 'episodeId': seed.episodeId,
-      if (seed.failureMessage != null)
-        'playbackFailure': SiteProbeService.safeError(seed.failureMessage!),
-      'currentRule': ?current,
-    });
   }
 
   static Object? _redactNode(Object? node, [String key = '']) {

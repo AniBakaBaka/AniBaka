@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import 'package:baka/models/ai_rule_authoring.dart';
 import 'package:baka/services/source/ai_rule_authoring_service.dart';
 import 'package:baka/services/source/ai_rule_settings.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -55,22 +54,24 @@ class _AiRuleSettingsPageState extends State<AiRuleSettingsPage> {
     super.dispose();
   }
 
-  AiProviderConfig get _config => AiProviderConfig(
-    baseUrl: _baseUrl.text,
-    model: _model.text,
-    apiKey: _apiKey.text,
-  );
-
   Future<void> _submit({bool test = false}) async {
     if (_busy || !_form.currentState!.validate()) return;
     setState(() => _busy = true);
     try {
       if (test) {
-        _testService = AiRuleAuthoringService();
-        await _testService!.testConnection(_config);
+        _testService = AiRuleAuthoringService(
+          baseUrl: _baseUrl.text,
+          model: _model.text,
+          apiKey: _apiKey.text,
+        );
+        await _testService!.testConnection();
         if (mounted) showSnackBar('连接成功');
       } else {
-        await AiRuleSettingsService.save(_config);
+        await AiRuleSettingsService.save(
+          baseUrl: _baseUrl.text,
+          model: _model.text,
+          apiKey: _apiKey.text,
+        );
         if (!mounted) return;
         showSnackBar('已保存');
         Navigator.pop(context);

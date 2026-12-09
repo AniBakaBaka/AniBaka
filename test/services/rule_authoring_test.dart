@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:baka/models/ai_rule_authoring.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/services/source/ai_rule_authoring_service.dart';
 import 'package:baka/services/source/rule_validation_runner.dart';
@@ -140,34 +139,33 @@ void main() {
       });
 
       final service = AiRuleAuthoringService(
+        baseUrl: 'http://${modelServer.address.host}:${modelServer.port}/v1',
+        model: 'fake',
         probeService: _FakeProbeService(),
         validationRunner: _SuccessfulValidationRunner(),
         uriValidator: (_) async {},
         includeBundledExamples: false,
       );
       addTearDown(service.dispose);
-      final progress = <RuleAuthoringProgress>[];
-      Future<RuleAuthoringResult> generate() => service.run(
-        provider: AiProviderConfig(
-          baseUrl: 'http://${modelServer.address.host}:${modelServer.port}/v1',
-          model: 'fake',
-        ),
-        seed: const RuleAuthoringSeed(
-          mode: RuleAuthoringMode.create,
-          siteUrl: 'https://anime.example',
-          keyword: '孤独摇滚',
-        ),
-        onProgress: progress.add,
+      final stages = <String>[];
+      Future<
+        ({
+          CustomSourceConfig config,
+          Map<String, dynamic> validation,
+          int rounds,
+        })
+      >
+      generate() => service.run(
+        siteUrl: 'https://anime.example',
+        keyword: '孤独摇滚',
+        onProgress: (_, stage, _) => stages.add(stage),
       );
 
       final result = await generate();
       expect(calls, 3);
       expect(result.config.baseUrl, 'https://anime.example');
       expect(result.config.id, startsWith('ai_anime_example_'));
-      expect(
-        progress.map((item) => item.stage),
-        containsAll(['summary', 'probe', 'success']),
-      );
+      expect(stages, containsAll(['summary', 'probe', 'success']));
       abort = true;
       await expectLater(
         generate(),
@@ -204,8 +202,8 @@ void main() {
       final report = await runner
           .validate(config, keyword: 'test')
           .timeout(const Duration(seconds: 5));
-      expect(report.success, isTrue, reason: report.message);
-      expect(report.mediaKind, 'file');
+      expect(report['success'], isTrue, reason: report['message'] as String?);
+      expect(report['mediaKind'], 'file');
       expect(requests, ['GET']);
       release.complete();
     },
@@ -248,8 +246,8 @@ void main() {
       final runner = RuleValidationRunner();
       addTearDown(runner.dispose);
       final report = await runner.validate(config, keyword: 'test');
-      expect(report.success, isTrue, reason: report.message);
-      expect(report.mediaKind, 'hls-segment');
+      expect(report['success'], isTrue, reason: report['message']);
+      expect(report['mediaKind'], 'hls-segment');
       expect(paths, [
         '/media',
         '/cdn/master',
@@ -276,11 +274,11 @@ void main() {
       keyword: 'test',
       preferredEpisodeId: 'missing',
     );
-    expect(series.success, isFalse);
-    expect(series.stage, 'search');
-    expect(episode.success, isFalse);
-    expect(episode.stage, 'detail');
-    expect(episode.episodeCount, 1);
+    expect(series['success'], isFalse);
+    expect(series['stage'], 'search');
+    expect(episode['success'], isFalse);
+    expect(episode['stage'], 'detail');
+    expect(episode['episodeCount'], 1);
     expect(mediaRequests, 0);
   });
 
@@ -301,8 +299,8 @@ void main() {
     await started.future;
     runner.dispose();
     final report = await pending.timeout(const Duration(seconds: 5));
-    expect(report.success, isFalse);
-    expect(report.stage, 'media');
+    expect(report['success'], isFalse);
+    expect(report['stage'], 'media');
     release.complete();
   });
 
@@ -323,8 +321,8 @@ void main() {
       final runner = RuleValidationRunner();
       addTearDown(runner.dispose);
       final report = await runner.validate(config, keyword: 'test');
-      expect(report.success, isFalse);
-      expect(report.stage, 'media');
+      expect(report['success'], isFalse);
+      expect(report['stage'], 'media');
     });
   }
 }
@@ -427,18 +425,18 @@ class _LocalProbeOverrides extends HttpOverrides {
 
 class _SuccessfulValidationRunner extends RuleValidationRunner {
   @override
-  Future<RuleValidationReport> validate(
+  Future<Map<String, dynamic>> validate(
     CustomSourceConfig config, {
     required String keyword,
     String? preferredSeriesId,
     String? preferredEpisodeId,
-  }) async => const RuleValidationReport(
-    success: true,
-    stage: 'media',
-    message: 'ok',
-    seriesCount: 1,
-    lineCount: 1,
-    episodeCount: 1,
-    mediaKind: 'file',
-  );
+  }) async => const {
+    'success': true,
+    'stage': 'media',
+    'message': 'ok',
+    'seriesCount': 1,
+    'lineCount': 1,
+    'episodeCount': 1,
+    'mediaKind': 'file',
+  };
 }

@@ -1,7 +1,6 @@
 import 'dart:collection';
 import 'dart:convert';
 
-import 'package:baka/models/ai_rule_authoring.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/pages/setting/ai_rule_settings_page.dart';
 import 'package:baka/services/source/ai_rule_settings.dart';
@@ -18,9 +17,16 @@ import 'package:flutter/services.dart';
 enum _TestStage { search, episodes, playback }
 
 class AiRuleAuthoringPage extends StatefulWidget {
-  const AiRuleAuthoringPage({super.key, this.seed, this.source});
+  const AiRuleAuthoringPage({
+    super.key,
+    this.source,
+    this.keyword,
+    this.seriesId,
+    this.episodeId,
+    this.failureMessage,
+  });
 
-  final RuleAuthoringSeed? seed;
+  final String? keyword, seriesId, episodeId, failureMessage;
   final CustomSourceConfig? source;
 
   @override
@@ -45,9 +51,9 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   late final TextEditingController _pipelineController;
   late final String _sourceId;
 
-  AiProviderConfig? _provider;
+  ({String baseUrl, String model, String apiKey})? _provider;
   AiRuleAuthoringService? _service;
-  RuleValidationReport? _report;
+  Map<String, dynamic>? _report;
   int _rounds = 0;
   final _activity = _AuthoringActivity();
   String? _error;
@@ -70,36 +76,29 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
   bool get _busy => _running || _runningTest != null || _saving;
 
-  CustomSourceConfig? get _original =>
-      widget.source ?? widget.seed?.currentConfig;
   bool get _isBuiltinSource => AdapterRegistry.isBuiltinSource(_sourceId);
 
-  bool get _isRepairing =>
-      widget.seed?.mode == RuleAuthoringMode.repair ||
-      widget.seed?.failureMessage != null;
+  bool get _isRepairing => widget.failureMessage != null;
 
   @override
   void initState() {
     super.initState();
-    final source = _original;
-    final seed = widget.seed;
+    final source = widget.source;
 
     _sourceId = source?.id ?? DateTime.now().millisecondsSinceEpoch.toString();
-    _maxRounds = seed?.maxRounds ?? 35;
+    _maxRounds = _isRepairing ? 25 : 35;
     _enabled.value = _isBuiltinSource
         ? sourceCatalog.isBuiltinEnabled(_sourceId)
         : source?.enabled ?? true;
 
     _nameController = TextEditingController(text: source?.name ?? '');
-    _siteController = TextEditingController(
-      text: seed?.siteUrl ?? source?.baseUrl ?? '',
-    );
+    _siteController = TextEditingController(text: source?.baseUrl ?? '');
     _keywordController = TextEditingController(
-      text: seed?.keyword.trim().isNotEmpty == true ? seed!.keyword : '孤独摇滚',
+      text: widget.keyword?.trim().isNotEmpty == true
+          ? widget.keyword!
+          : '孤独摇滚',
     );
-    _instructionsController = TextEditingController(
-      text: seed?.instructions ?? '',
-    );
+    _instructionsController = TextEditingController();
     _descriptionController = TextEditingController(
       text: source?.description ?? '',
     );
@@ -108,7 +107,6 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
       text: pipeline == null ? _emptyPipeline : _encodePipeline(pipeline),
     );
 
-    if (seed?.instructions.isNotEmpty == true) _showAdvanced = true;
     for (final controller in [
       _pipelineController,
       _siteController,
@@ -122,7 +120,11 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   Future<void> _loadProvider() async {
     try {
       final provider = await AiRuleSettingsService.load();
-      if (mounted) _provider = provider;
+      if (!mounted) return;
+      _provider =
+          provider.baseUrl.trim().isEmpty || provider.model.trim().isEmpty
+          ? null
+          : provider;
     } catch (error) {
       if (mounted) _error = '模型配置读取失败：$error';
     } finally {
@@ -185,11 +187,11 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
         id: _sourceId,
         name: name.isNotEmpty ? name : '未命名图源',
         baseUrl: _siteController.text.trim(),
-        iconUrl: _original?.iconUrl,
+        iconUrl: widget.source?.iconUrl,
         description: _descriptionController.text.trim(),
         pipeline: pipeline,
         enabled: _enabled.value,
-        createdAt: _original?.createdAt,
+        createdAt: widget.source?.createdAt,
       );
       if (validate) config.validate();
       return config;
@@ -211,30 +213,22 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
   Future<void> _start() async {
     if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
     final provider = _provider;
-    if (provider == null || !provider.isConfigured) {
+    if (provider == null) {
       await _openSettings();
       return;
     }
 
     HapticFeedback.mediumImpact();
-    final original = widget.seed;
     final hasDraft =
-        _original != null || _pipelineController.text != _emptyPipeline;
+        widget.source != null || _pipelineController.text != _emptyPipeline;
     final draft = hasDraft ? _readRule(validate: false) : null;
     if (hasDraft && draft == null) return;
-    final seed = RuleAuthoringSeed(
-      mode: original?.mode ?? RuleAuthoringMode.create,
-      siteUrl: _siteController.text.trim(),
-      keyword: _keywordController.text.trim(),
-      instructions: _instructionsController.text.trim(),
-      currentConfig: draft,
-      seriesId: original?.seriesId,
-      episodeId: original?.episodeId,
-      failureMessage: original?.failureMessage,
-      maxRounds: _maxRounds,
-    );
 
-    final service = AiRuleAuthoringService();
+    final service = AiRuleAuthoringService(
+      baseUrl: provider.baseUrl,
+      model: provider.model,
+      apiKey: provider.apiKey,
+    );
     setState(() {
       _service = service;
       _report = null;
@@ -244,10 +238,17 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
     try {
       final result = await service.run(
-        provider: provider,
-        seed: seed,
-        onProgress: (progress) {
-          if (mounted) _activity.add(progress);
+        repairing: _isRepairing && widget.source != null,
+        siteUrl: _siteController.text.trim(),
+        keyword: _keywordController.text.trim(),
+        instructions: _instructionsController.text.trim(),
+        currentConfig: draft,
+        seriesId: widget.seriesId,
+        episodeId: widget.episodeId,
+        failureMessage: widget.failureMessage,
+        maxRounds: _maxRounds,
+        onProgress: (round, stage, message) {
+          if (mounted) _activity.add(round, stage, message);
         },
       );
       if (mounted) {
@@ -287,7 +288,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     try {
       final saved = await sourceCatalog.saveSource(
         config,
-        replace: _original != null,
+        replace: widget.source != null,
       );
 
       if (!mounted) return;
@@ -458,11 +459,9 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
         OutlinedButton.icon(
           onPressed: _busy ? null : _openSettings,
           icon: const Icon(Icons.tune_rounded),
-          label: Text(
-            _provider?.isConfigured == true ? _provider!.model : '选择 AI 模型',
-          ),
+          label: Text(_provider?.model ?? '选择 AI 模型'),
         ),
-        if (widget.seed?.failureMessage case final String failure)
+        if (widget.failureMessage case final String failure)
           Text('异常诊断：$failure', style: TextStyle(color: colors.error)),
         TextFormField(
           controller: _siteController,
@@ -642,12 +641,12 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
               ),
             if (report != null) ...[
               Text(
-                report.success ? '规则验证通过（$_rounds 轮）' : '规则未通过验证',
+                report['success'] == true ? '规则验证通过（$_rounds 轮）' : '规则未通过验证',
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
-              Text(report.message),
+              Text(report['message'] as String),
               Text(
-                '搜索 ${report.seriesCount} 部 · ${report.lineCount} 条线路 · ${report.episodeCount} 集 · ${report.mediaKind ?? '未识别媒体'}',
+                '搜索 ${report['seriesCount']} 部 · ${report['lineCount']} 条线路 · ${report['episodeCount']} 集 · ${report['mediaKind'] ?? '未识别媒体'}',
               ),
             ],
             if (_activity.logs.isNotEmpty)
@@ -843,7 +842,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
               ? 'AI 修复图源'
               : _isBuiltinSource
               ? '编辑内置源'
-              : _original != null
+              : widget.source != null
               ? '编辑图源'
               : 'AI 规则工坊',
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
@@ -969,7 +968,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 /// 高频进度通知仅刷新进度区域；环形队列保留最近 50 条，淘汰时不搬移数组。
 class _AuthoringActivity extends ChangeNotifier {
   final logs = ListQueue<String>(50);
-  RuleAuthoringProgress? progress;
+  ({int round, String stage, String message})? progress;
   String? summary;
 
   void clear() {
@@ -979,21 +978,21 @@ class _AuthoringActivity extends ChangeNotifier {
     notifyListeners();
   }
 
-  void add(RuleAuthoringProgress value) {
-    if (value.stage == 'summary') {
-      if (summary == value.message) return;
-      summary = value.message;
+  void add(int round, String stage, String text) {
+    if (stage == 'summary') {
+      if (summary == text) return;
+      summary = text;
     } else {
-      final message = value.message.trim();
-      if (progress?.round == value.round &&
-          progress?.stage == value.stage &&
+      final message = text.trim();
+      if (progress?.round == round &&
+          progress?.stage == stage &&
           progress?.message.trim() == message) {
         return;
       }
-      progress = value;
+      progress = (round: round, stage: stage, message: text);
       if (message.isNotEmpty) {
         if (logs.length == 50) logs.removeFirst();
-        logs.addLast('R${value.round} [${value.stage.toUpperCase()}] $message');
+        logs.addLast('R$round [${stage.toUpperCase()}] $message');
       }
     }
     notifyListeners();

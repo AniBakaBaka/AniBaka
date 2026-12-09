@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:baka/models/ai_rule_authoring.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/services/source/site_probe_service.dart';
 import 'package:baka/source/source_adapter.dart';
@@ -22,7 +21,7 @@ class RuleValidationRunner {
     _activeAdapters.clear();
   }
 
-  Future<RuleValidationReport> validate(
+  Future<Map<String, dynamic>> validate(
     CustomSourceConfig config, {
     required String keyword,
     String? preferredSeriesId,
@@ -78,24 +77,24 @@ class RuleValidationRunner {
       final mediaKind = await source.runOperation(
         () => _verifyMedia(source.dio, prepared.url, prepared.httpHeaders),
       );
-      return RuleValidationReport(
-        success: true,
-        stage: stage,
-        message: '搜索、详情、播放解析和实际媒体读取均通过',
-        seriesCount: seriesCount,
-        lineCount: lineCount,
-        episodeCount: episodeCount,
-        mediaKind: mediaKind,
-      );
+      return {
+        'success': true,
+        'stage': stage,
+        'message': '搜索、详情、播放解析和实际媒体读取均通过',
+        'seriesCount': seriesCount,
+        'lineCount': lineCount,
+        'episodeCount': episodeCount,
+        'mediaKind': mediaKind,
+      };
     } catch (error) {
-      return RuleValidationReport(
-        success: false,
-        stage: stage,
-        message: SiteProbeService.safeError(error),
-        seriesCount: seriesCount,
-        lineCount: lineCount,
-        episodeCount: episodeCount,
-      );
+      return {
+        'success': false,
+        'stage': stage,
+        'message': SiteProbeService.safeError(error),
+        'seriesCount': seriesCount,
+        'lineCount': lineCount,
+        'episodeCount': episodeCount,
+      };
     } finally {
       _activeAdapters.remove(adapter);
       adapter?.dispose();
