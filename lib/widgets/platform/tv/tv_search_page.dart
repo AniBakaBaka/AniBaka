@@ -1,8 +1,10 @@
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:flutter/material.dart';
 
+import 'package:baka/pages/search/open_search_series.dart';
 import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/search/search_verification_page.dart';
+import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
@@ -21,6 +23,7 @@ class TvSearchPage extends StatefulWidget {
 
 class _TvSearchPageState extends State<TvSearchPage> {
   late final _svc = AnimeSearchController(
+    repository: sourceRepository,
     initialKeyword: widget.initialKeyword,
     initialSource: widget.initialSource,
   );
@@ -254,6 +257,19 @@ class _TvSearchPageState extends State<TvSearchPage> {
     );
   }
 
+  void _openResult(BuildContext context, SourceSearchResult item) {
+    if (item.series != null) {
+      openSearchSeries(context, item, _svc.repository);
+    } else if (item.source == 'bgm') {
+      NavigationService.toPlayback(
+        context,
+        PlaybackRequest.fromMap(item.cardData),
+      );
+    } else {
+      NavigationService.toDetail(context, item.cardData);
+    }
+  }
+
   Widget _buildResultsArea() => ValueListenableBuilder(
     valueListenable: _svc.results,
     builder: (context, results, _) {
@@ -312,7 +328,8 @@ class _TvSearchPageState extends State<TvSearchPage> {
                 mainAxisSpacing: 24,
               ),
               itemCount: results.length,
-              itemBuilder: (_, index) => _TvSearchResultCard(results[index]),
+              itemBuilder: (_, index) =>
+                  _TvSearchResultCard(results[index], onOpen: _openResult),
             ),
           ),
         ],
@@ -345,8 +362,9 @@ class _TvSearchPageState extends State<TvSearchPage> {
 }
 
 class _TvSearchResultCard extends StatelessWidget {
-  const _TvSearchResultCard(this.item);
+  const _TvSearchResultCard(this.item, {required this.onOpen});
   final SourceSearchResult item;
+  final void Function(BuildContext, SourceSearchResult) onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -354,18 +372,7 @@ class _TvSearchResultCard extends StatelessWidget {
         ? item.cardData['score'] as double?
         : item.series?.score;
     return TvFocusable(
-      onPressed: () {
-        if (item.series != null) {
-          NavigationService.openSeries(context, item);
-        } else if (item.source == 'bgm') {
-          NavigationService.toPlayback(
-            context,
-            PlaybackRequest.fromMap(item.cardData),
-          );
-        } else {
-          NavigationService.toDetail(context, item.cardData);
-        }
-      },
+      onPressed: () => onOpen(context, item),
       borderRadius: BorderRadius.circular(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

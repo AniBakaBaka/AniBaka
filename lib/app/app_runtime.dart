@@ -17,7 +17,6 @@ import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/network_service.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/rule_hub.dart';
-import 'package:baka/pages/player/download_page.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/services/download/download_manager.dart';
@@ -180,7 +179,7 @@ class AppRuntime {
         label: '前往缓存中心',
         onPressed: () {
           final context = Instances.navigatorKey.currentContext;
-          if (context != null) DownloadManagerPage.show(context);
+          if (context != null) NavigationService.toDownloads(context);
         },
       ),
     );

@@ -1,8 +1,9 @@
 import 'package:baka/app/navigation.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/pages/search/open_search_series.dart';
 import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/search/search_verification_page.dart';
-import 'package:baka/pages/source/source_management_page.dart';
+import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
 
@@ -19,6 +20,7 @@ class SearchPage extends StatefulWidget {
 class _SearchPageState extends State<SearchPage> {
   static const _layoutKey = 'search_is_vertical_layout';
   late final _search = AnimeSearchController(
+    repository: sourceRepository,
     initialKeyword: widget.k,
     initialSource: widget.initialSource,
   );
@@ -143,10 +145,7 @@ class _SearchPageState extends State<SearchPage> {
                   icon: const Icon(Icons.settings_outlined, size: 19),
                   onPressed: () async {
                     _search.cancel();
-                    await NavigationService.push<void>(
-                      context,
-                      const SourceManagementPage(),
-                    );
+                    await NavigationService.toSourceManagement(context);
                     if (!mounted) return;
                     await _search.reloadSources();
                     if (mounted) _search.submit();
@@ -304,7 +303,11 @@ class _SearchPageState extends State<SearchPage> {
                     item.cardData,
                     onTap: item.series == null
                         ? null
-                        : () => NavigationService.openSeries(context, item),
+                        : () => openSearchSeries(
+                            context,
+                            item,
+                            _search.repository,
+                          ),
                   );
                 },
               ),

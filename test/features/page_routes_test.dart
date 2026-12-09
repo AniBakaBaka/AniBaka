@@ -1,4 +1,8 @@
+import 'package:baka/app/app_routes.dart';
+import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
+import 'package:baka/models/playback_request.dart';
+import 'package:baka/pages/player/player_page.dart';
 import 'package:baka/widgets/navigation/bottom_navigation.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +10,51 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('从嵌套导航替换播放页时保留播放请求和选集参数', (tester) async {
+    final root = GlobalKey<NavigatorState>();
+    final request = PlaybackRequest(source: '_local');
+    late PlayerPage player;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: root,
+        onGenerateRoute: (settings) {
+          // Inspect the real route's page without starting the native player.
+          final route = buildAppRoute(settings) as MaterialPageRoute<void>;
+          return MaterialPageRoute<void>(
+            settings: settings,
+            builder: (context) {
+              player = route.builder(context) as PlayerPage;
+              return const Text('播放中');
+            },
+          );
+        },
+        home: Navigator(
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (context) => TextButton(
+              onPressed: () => NavigationService.toPlayback(
+                context,
+                request,
+                posIndex: 3,
+                autoMatch: false,
+                popFirst: true,
+              ),
+              child: const Text('播放'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('播放中'), findsOneWidget);
+    expect(root.currentState!.canPop(), isFalse);
+    expect(player.request, same(request));
+    expect(player.posIndex, 3);
+    expect(player.autoMatch, isFalse);
+  });
+
   testWidgets('导航栏隐藏时丢弃进行中的拖动，恢复后仍可点击', (tester) async {
     final selected = <int>[];
     Widget shell(bool visible) => MaterialApp(

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:baka/app/app_routes.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/core/api_transport.dart';
@@ -77,7 +78,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     Instances.sp = await SharedPreferences.getInstance();
-    sourceCatalog = SourceCatalog(Instances.sp);
+    final sourceCatalog = SourceCatalog(Instances.sp);
     sourceRepository = repository = _Repository(sourceCatalog);
     addTearDown(sourceCatalog.dispose);
     addTearDown(repository.dispose);
@@ -140,7 +141,10 @@ void main() {
         credentialOrigin: () => Uri.parse('https://www.anibaka.com'),
       );
       addTearDown(apiTransport.close);
-      final search = AnimeSearchController(initialSource: 2);
+      final search = AnimeSearchController(
+        repository: repository,
+        initialSource: 2,
+      );
       addTearDown(search.dispose);
       search.input.text = 'gv73';
       await search.submit();
@@ -216,6 +220,7 @@ void main() {
     addTearDown(() => Instances.isTV = false);
     await tester.pumpWidget(
       MaterialApp(
+        onGenerateRoute: buildAppRoute,
         home: Builder(
           builder: (context) => TextButton(
             onPressed: () => NavigationService.toSearch(
@@ -237,7 +242,7 @@ void main() {
       'Show',
     );
     final request = repository.requests.single;
-    expect(request.key, sourceCatalog.enabledBuiltinSources.first.key);
+    expect(request.key, repository.catalog.enabledBuiltinSources.first.key);
     expect(request.query, 'Show');
     request.response.complete([
       SourceSearchResult(
@@ -293,6 +298,7 @@ void main() {
     'gv words use the selected source and retries retain the original result',
     (tester) async {
       final search = AnimeSearchController(
+        repository: repository,
         initialKeyword: 'gvoice',
         initialSource: 2,
       );
@@ -336,7 +342,7 @@ void main() {
       expect(find.text('正在搜索…'), findsOneWidget);
       final request = repository.requests.single;
       expect(request.query, 'new');
-      expect(request.key, sourceCatalog.enabledBuiltinSources.first.key);
+      expect(request.key, repository.catalog.enabledBuiltinSources.first.key);
       request.response.complete([]);
       await tester.pumpAndSettle();
       expect(find.text('未找到结果'), findsOneWidget);
@@ -352,6 +358,7 @@ void main() {
     'aggregate results stream in bounded batches and late sources cannot overwrite a new search',
     (tester) async {
       final search = AnimeSearchController(
+        repository: repository,
         initialKeyword: 'first',
         initialSource: 1,
       );

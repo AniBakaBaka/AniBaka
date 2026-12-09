@@ -17,8 +17,11 @@ import 'package:flutter/widgets.dart';
 enum SearchStatus { history, loading, done, failed }
 
 class AnimeSearchController {
-  AnimeSearchController({String? initialKeyword, int? initialSource})
-    : input = TextEditingController(text: initialKeyword) {
+  AnimeSearchController({
+    required this.repository,
+    String? initialKeyword,
+    int? initialSource,
+  }) : input = TextEditingController(text: initialKeyword) {
     _ready = reloadSources(initialSource: initialSource);
     if (input.text.trim().isNotEmpty) submit();
   }
@@ -32,6 +35,7 @@ class AnimeSearchController {
     (key: 'all', label: '聚合搜索'),
   ];
 
+  final SourceAdapterService repository;
   final TextEditingController input;
   final sources = ValueNotifier((items: _defaultSources, selected: 0));
   final status = ValueNotifier(SearchStatus.history);
@@ -49,14 +53,14 @@ class AnimeSearchController {
 
   Future<void> reloadSources({int? initialSource}) async {
     try {
-      await sourceRepository.init();
+      await repository.init();
     } catch (error) {
       Log.w('Search', '加载搜索源失败: $error');
       return;
     }
     if (_disposed) return;
     final previous = sources.value;
-    final items = [..._defaultSources, ...sourceCatalog.searchSources];
+    final items = [..._defaultSources, ...repository.catalog.searchSources];
     final selectedKey = previous.items[previous.selected].key;
     final index = initialSource != null && previous.selected == 0
         ? initialSource
@@ -157,7 +161,7 @@ class AnimeSearchController {
               : key;
           try {
             final items = await operation.run(
-              () => sourceRepository.search(
+              () => repository.search(
                 source,
                 query,
                 enhanceWithBgm: !all && !AdapterRegistry.isCustomSource(source),

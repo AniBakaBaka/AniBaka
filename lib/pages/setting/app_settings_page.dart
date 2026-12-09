@@ -19,7 +19,6 @@ import 'package:baka/pages/login/account_security_page.dart';
 import 'package:baka/pages/setting/labs_settings_page.dart';
 import 'package:baka/pages/setting/network_settings_page.dart';
 import 'package:baka/pages/setting/playback_settings_page.dart';
-import 'package:baka/pages/source/source_management_page.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/account/login_service.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
@@ -236,10 +235,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                 value: ruleRepository.updateCount > 0
                     ? '${ruleRepository.updateCount} 个更新'
                     : null,
-                onTap: () => NavigationService.push<void>(
-                  context,
-                  const SourceManagementPage(),
-                ),
+                onTap: () => NavigationService.toSourceManagement(context),
               ),
             ),
             SettingsTile(

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:baka/app/app_routes.dart';
 import 'package:baka/app/app_runtime.dart';
 import 'package:baka/app_state.dart';
 import 'package:baka/instance.dart';
@@ -56,6 +57,7 @@ class BakaApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           scrollBehavior: const AppScrollBehavior(),
           navigatorKey: Instances.navigatorKey,
+          onGenerateRoute: buildAppRoute,
           scaffoldMessengerKey: scaffoldMessengerKey,
           themeMode: Instances.isTV
               ? ThemeMode.dark

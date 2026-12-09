@@ -8,7 +8,6 @@ import 'package:baka/pages/library/library_page.dart';
 import 'package:baka/pages/login/qr_scanner_page.dart';
 import 'package:baka/pages/media_library/media_library_page.dart';
 import 'package:baka/pages/mine/mine_profile.dart';
-import 'package:baka/pages/player/download_page.dart';
 import 'package:baka/pages/setting/app_settings_page.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -272,7 +271,7 @@ class MinePage extends StatelessWidget {
             '下载',
             Icons.download_outlined,
             Colors.greenAccent,
-            onOpenDownloads ?? () => DownloadManagerPage.show(context),
+            onOpenDownloads ?? () => NavigationService.toDownloads(context),
           ),
           button(
             '社区',
