@@ -9,7 +9,6 @@ import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/collection.dart';
-import 'package:baka/models/page.dart';
 import 'package:baka/pages/library/library_page.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_placeholder.dart';
 import 'package:baka/services/account/bangumi_session.dart';
@@ -85,11 +84,12 @@ class _OfflinePutApi extends BangumiApi {
 class _LoadingCollections extends CollectionRepository {
   _LoadingCollections(super.session, super.bangumi);
 
-  final response = Completer<PageData<AnimeCollection>>();
+  final response =
+      Completer<({List<AnimeCollection> list, int total, int pageSize})>();
   int listRequests = 0;
 
   @override
-  Future<PageData<AnimeCollection>> getList({
+  Future<({List<AnimeCollection> list, int total, int pageSize})> getList({
     int page = 1,
     int pageSize = 20,
     int? status,
@@ -239,20 +239,6 @@ void main() {
     );
   });
 
-  test('pagination accepts Go nil slices and rejects malformed entries', () {
-    final empty = parsePage({
-      'list': null,
-      'total': 0,
-      'page': 1,
-      'page_size': 20,
-    }, AnimeCollection.fromJson);
-    expect(empty.list, isEmpty);
-    expect(
-      () => parseList([42], AnimeCollection.fromJson),
-      throwsA(isA<TypeError>()),
-    );
-  });
-
   late CollectionRepository repo;
   late BangumiSession bangumi;
   late SharedPreferences prefs;
@@ -370,7 +356,7 @@ void main() {
         AnimeCollection(bgmId: i, status: i.isOdd ? 1 : 3),
       const AnimeCollection(postId: 7, status: 1),
     ]);
-    expect((await repo.getStats()).wish, 4);
+    expect((await repo.getStats())[CollectionStatus.wish], 4);
     final postOnly = await repo.find(bgmId: 99, postId: 7);
     expect(postOnly?.postId, 7);
     final first = await repo.getList(pageSize: 2, status: 3);
@@ -397,7 +383,14 @@ void main() {
       6,
     );
     final stats = await repo.getStats();
-    expect((stats.doing, stats.wish, stats.total), (3, 2, 5));
+    expect(
+      (
+        stats[CollectionStatus.doing],
+        stats[CollectionStatus.wish],
+        stats[null],
+      ),
+      (3, 2, 5),
+    );
   });
 
   test('收藏详情保留封面，数字相同的贴文和 Bangumi 条目仍能分辨', () {
@@ -696,7 +689,7 @@ void main() {
     final api = _SlowCollectionsApi();
     final local = await connectedRepository(api);
     final stats = await local.getStats();
-    expect(stats.doing, 1);
+    expect(stats[CollectionStatus.doing], 1);
     final page = await local.getList();
     expect(page.total, 1);
     api.response.complete({});
@@ -825,7 +818,7 @@ void main() {
     repo.revision.addListener(() => notified++);
 
     final stats = await repo.getStats();
-    expect(stats.wish, 1);
+    expect(stats[CollectionStatus.wish], 1);
     expect(notified, greaterThan(0));
     await repo.getList();
     expect(api.owners, ['test']);
@@ -1158,7 +1151,6 @@ void main() {
       loading.response.complete((
         list: <AnimeCollection>[],
         total: 0,
-        page: 1,
         pageSize: 20,
       ));
       await tester.pumpAndSettle();
@@ -1590,7 +1582,6 @@ void main() {
       loading.response.complete((
         list: <AnimeCollection>[],
         total: 0,
-        page: 1,
         pageSize: 20,
       ));
       await tester.pumpAndSettle();

@@ -9,23 +9,18 @@ typedef HistoryRecord = Map<String, dynamic>;
   return (name == null || name == 'history' ? 'internal' : name, id);
 }
 
-class AnimeHistoryGroup {
-  AnimeHistoryGroup(this.bgmId);
-  final int? bgmId;
-  final records = <HistoryRecord>[];
-  HistoryRecord get latest => records.first;
+typedef AnimeHistoryGroup = ({int? bgmId, List<HistoryRecord> records});
 
-  /// The most recent route for each numbered episode. Unnumbered specials
-  /// retain their own playback entries because catalog indices vary by source.
-  List<HistoryRecord> get episodes {
-    final numbers = <int>{};
-    return records
-        .where((record) {
-          final number = toInt(record['episodeNumber']);
-          return number == null || numbers.add(number);
-        })
-        .toList(growable: false);
-  }
+/// The most recent route for each numbered episode. Unnumbered specials
+/// retain their own playback entries because catalog indices vary by source.
+List<HistoryRecord> historyEpisodes(List<HistoryRecord> records) {
+  final numbers = <int>{};
+  return records
+      .where((record) {
+        final number = toInt(record['episodeNumber']);
+        return number == null || numbers.add(number);
+      })
+      .toList(growable: false);
 }
 
 /// Repository order is newest first. A legacy alias can identify a subject
@@ -42,7 +37,10 @@ List<AnimeHistoryGroup> groupAnimeHistory(
   for (final record in history) {
     if (include != null && !include(record)) continue;
     final key = keyFor(record);
-    final group = groups[key] ??= AnimeHistoryGroup(key is int ? key : null);
+    final group = groups[key] ??= (
+      bgmId: key is int ? key : null,
+      records: <HistoryRecord>[],
+    );
     if (latestLimit == null || group.records.isEmpty) group.records.add(record);
     if (groups.length == latestLimit) break;
   }

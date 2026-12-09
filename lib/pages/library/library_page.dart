@@ -35,7 +35,7 @@ class _LibraryPageState extends State<LibraryPage> {
   int? _historyAccount;
   bool _deletingHistory = false;
   final _collections = FilteredPages<AnimeCollection>((item) => item.nsfw);
-  CollectionStats? _stats;
+  Map<CollectionStatus?, int>? _stats;
   late int _selectedIndex = widget.initialIndex;
   bool _isCollectionLoading = false;
   int _collectionGeneration = 0;
@@ -221,7 +221,7 @@ class _LibraryPageState extends State<LibraryPage> {
               itemCount: groups.length,
               itemBuilder: (_, index) {
                 final group = groups[index];
-                final record = group.latest;
+                final record = group.records.first;
                 final episode = _historyEpisodeNumber(record);
                 return CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
@@ -270,7 +270,7 @@ class _LibraryPageState extends State<LibraryPage> {
   Future<void> _confirmHistoryDeletion(AnimeHistoryGroup group) async {
     final account = historyRepository.session.generation;
     HapticFeedback.mediumImpact();
-    final title = trimmed(group.latest['title']) ?? '这部番剧';
+    final title = trimmed(group.records.first['title']) ?? '这部番剧';
     final confirmed = await showAppConfirmDialog(
       context,
       title: '删除观看历史',
@@ -494,9 +494,7 @@ class _LibraryPageState extends State<LibraryPage> {
           final status = filters[index];
           final label = status?.label ?? '全部';
           final statusValue = status?.value;
-          final count = status == null
-              ? _stats?.total
-              : _stats?.countForStatus(status);
+          final count = _stats?[status];
           final isSelected = _collectionStatusFilter == statusValue;
 
           return ChoiceChip(
@@ -555,11 +553,11 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     return _buildGrid(groups.length, (context, index) {
       final group = groups[index];
-      final episodes = group.episodes;
+      final episodes = historyEpisodes(group.records);
       return _HistoryCard(
-        data: group.latest,
+        data: group.records.first,
         onTap: () => _navigateToPlayer(
-          PlaybackRequest.fromHistory(group.latest, bgmId: group.bgmId),
+          PlaybackRequest.fromHistory(group.records.first, bgmId: group.bgmId),
         ),
         episodeCount: episodes.length,
         onDelete: _deletingHistory

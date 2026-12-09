@@ -463,6 +463,10 @@ void main() {
           '{"code":200,"data":{"list":[],"total":0,"page":1,"page_size":20}}';
       expect((await AniBakaApi.getCollections()).list, isEmpty);
       expect(await AniBakaApi.getPlayHistory(), isEmpty);
+      body = '{"code":200,"data":{"list":null,"total":0,"page_size":20}}';
+      expect((await AniBakaApi.getCollections()).list, isEmpty);
+      body = '{"code":200,"data":{"list":[42],"total":1,"page_size":20}}';
+      await expectLater(AniBakaApi.getCollections(), throwsA(isA<TypeError>()));
       body = '{"code":200,"data":{"status":3,"bgm_id":42}}';
       expect((await AniBakaApi.saveCollection(collection)).bgmId, 42);
 

@@ -57,7 +57,8 @@ final class AniBakaApi {
     ),
   );
 
-  static Future<PageData<AnimeCollection>> getCollections({
+  static Future<({List<AnimeCollection> list, int total, int pageSize})>
+  getCollections({
     int page = 1,
     int pageSize = 20,
     int? status,
@@ -71,18 +72,36 @@ final class AniBakaApi {
         if (bgmId != null) 'bgm_id': '$bgmId',
       },
     );
-    return parsePage(
-      await apiTransport.getData<Map<String, dynamic>>(uri.toString()),
-      AnimeCollection.fromJson,
+    final pageData = await apiTransport.getData<Map<String, dynamic>>(
+      uri.toString(),
+    );
+    return (
+      list: [
+        for (final item in pageData['list'] as List? ?? const [])
+          AnimeCollection.fromJson(item as Map<String, dynamic>),
+      ],
+      total: pageData['total'] as int,
+      pageSize: pageData['page_size'] as int,
     );
   }
 
-  static Future<CollectionStats> getCollectionStats() async =>
-      CollectionStats.fromJson(
-        await apiTransport.getData<Map<String, dynamic>>(
-          '$_baseUrl/collection/stats',
-        ),
-      );
+  /// A null filter counts the entire collection, including unknown statuses.
+  static Future<Map<CollectionStatus?, int>> getCollectionStats() async {
+    final json = await apiTransport.getData<Map<String, dynamic>>(
+      '$_baseUrl/collection/stats',
+    );
+    return {
+      null: json['total'] as int,
+      for (final status in CollectionStatus.values)
+        status:
+            json[switch (status) {
+                  CollectionStatus.doing => 'do',
+                  CollectionStatus.onHold => 'on_hold',
+                  _ => status.name,
+                }]
+                as int,
+    };
+  }
 
   static Future<AnimeCollection?> getCollectionByPostId(int postId) =>
       _getCollection('$_baseUrl/collection/post/$postId');

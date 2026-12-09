@@ -9,7 +9,6 @@ import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/models/collection.dart';
-import 'package:baka/models/page.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 
@@ -72,10 +71,13 @@ class CollectionRepository {
   final _refreshRequests = RequestCache<(int, int), void>(limit: 1);
   final _syncRequests = RequestCache<(int, int), BangumiSyncReport>(limit: 0);
   final _listRequests =
-      RequestCache<(int, int, int, int, int?), PageData<AnimeCollection>>(
-        limit: 0,
-      );
-  final _statsRequests = RequestCache<(int, int), CollectionStats>(limit: 0);
+      RequestCache<
+        (int, int, int, int, int?),
+        ({List<AnimeCollection> list, int total, int pageSize})
+      >(limit: 0);
+  final _statsRequests = RequestCache<(int, int), Map<CollectionStatus?, int>>(
+    limit: 0,
+  );
   final _detailRequests =
       RequestCache<((int, int), int, int?, int?), AnimeCollection?>(limit: 0);
 
@@ -266,7 +268,7 @@ class CollectionRepository {
     });
   }
 
-  Future<PageData<AnimeCollection>> getList({
+  Future<({List<AnimeCollection> list, int total, int pageSize})> getList({
     int page = 1,
     int pageSize = 20,
     int? status,
@@ -281,7 +283,7 @@ class CollectionRepository {
       (account, version, page, pageSize, status),
       () async {
         unawaited(syncPending());
-        final PageData<AnimeCollection> result;
+        final ({List<AnimeCollection> list, int total, int pageSize}) result;
         try {
           result = await AniBakaApi.getCollections(
             page: page,
@@ -356,7 +358,7 @@ class CollectionRepository {
     return result;
   }
 
-  Future<CollectionStats> getStats() async {
+  Future<Map<CollectionStatus?, int>> getStats() async {
     if (!isLocalMode) {
       final generation = session.generation;
       try {
@@ -712,7 +714,7 @@ class _CollectionIndex {
   late final view = UnmodifiableListView(items);
   Map<int, int>? _bgm, _posts;
   Map<int, List<int>>? _byStatus;
-  CollectionStats? _stats;
+  Map<CollectionStatus?, int>? _stats;
 
   Map<int, int> _index(bool byBgm) {
     final positions = <int, int>{};
@@ -800,7 +802,11 @@ class _CollectionIndex {
     return true;
   }
 
-  PageData<AnimeCollection> page(int page, int size, int? status) {
+  ({List<AnimeCollection> list, int total, int pageSize}) page(
+    int page,
+    int size,
+    int? status,
+  ) {
     List<int>? positions;
     if (status != null) {
       if (_byStatus == null) {
@@ -822,32 +828,26 @@ class _CollectionIndex {
           ? items.sublist(start, end)
           : [for (var i = start; i < end; i++) items[positions[i]]],
       total: total,
-      page: page,
       pageSize: size,
     );
   }
 
-  CollectionStats get stats {
+  Map<CollectionStatus?, int> get stats {
     if (_stats case final stats?) return stats;
-    final counts = List<int>.filled(CollectionStatus.values.length + 1, 0);
+    final counts = <CollectionStatus?, int>{
+      null: items.length,
+      for (final status in CollectionStatus.values) status: 0,
+    };
     if (_byStatus case final groups?) {
       for (final status in CollectionStatus.values) {
-        counts[status.value] = groups[status.value]?.length ?? 0;
+        counts[status] = groups[status.value]?.length ?? 0;
       }
     } else {
       for (final item in items) {
-        if (CollectionStatus.fromValue(item.status) != null) {
-          counts[item.status]++;
-        }
+        final status = CollectionStatus.fromValue(item.status);
+        if (status != null) counts[status] = counts[status]! + 1;
       }
     }
-    return _stats = CollectionStats(
-      wish: counts[1],
-      collect: counts[2],
-      doing: counts[3],
-      onHold: counts[4],
-      dropped: counts[5],
-      total: items.length,
-    );
+    return _stats = Map.unmodifiable(counts);
   }
 }

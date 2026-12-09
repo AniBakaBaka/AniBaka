@@ -415,7 +415,7 @@ class _LibraryGrid extends StatefulWidget {
 }
 
 class _LibraryGridState extends State<_LibraryGrid> {
-  late Future<CollectionStats> _stats = collections.getStats();
+  late Future<Map<CollectionStatus?, int>> _stats = collections.getStats();
   late final _history = ListenableBuilder(
     listenable: historyRepository.revision,
     builder: (context, _) => _statsCard(
@@ -435,37 +435,38 @@ class _LibraryGridState extends State<_LibraryGrid> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<CollectionStats>(
-    future: _stats,
-    builder: (context, snapshot) => _grid([
-      _statsCard(
-        context,
-        icon: Icons.play_circle_fill_rounded,
-        title: '正在看',
-        value: snapshot.data?.doing.toString() ?? '—',
-        subtitle: snapshot.hasError ? '统计暂不可用' : '追番同步中',
-        color: Colors.pinkAccent,
-      ),
-      _statsCard(
-        context,
-        icon: Icons.star_rounded,
-        title: '已收藏',
-        value: snapshot.data?.total.toString() ?? '—',
-        subtitle: '想看/看过/在看',
-        color: Colors.amber,
-      ),
-      _history,
-      _statsCard(
-        context,
-        icon: Icons.library_books_rounded,
-        title: '日志管理',
-        value: '导出',
-        subtitle: '导出运行日志',
-        color: Colors.indigoAccent,
-        onPressed: () => showTvLogExportDialog(context),
-      ),
-    ]),
-  );
+  Widget build(BuildContext context) =>
+      FutureBuilder<Map<CollectionStatus?, int>>(
+        future: _stats,
+        builder: (context, snapshot) => _grid([
+          _statsCard(
+            context,
+            icon: Icons.play_circle_fill_rounded,
+            title: '正在看',
+            value: snapshot.data?[CollectionStatus.doing]?.toString() ?? '—',
+            subtitle: snapshot.hasError ? '统计暂不可用' : '追番同步中',
+            color: Colors.pinkAccent,
+          ),
+          _statsCard(
+            context,
+            icon: Icons.star_rounded,
+            title: '已收藏',
+            value: snapshot.data?[null]?.toString() ?? '—',
+            subtitle: '想看/看过/在看',
+            color: Colors.amber,
+          ),
+          _history,
+          _statsCard(
+            context,
+            icon: Icons.library_books_rounded,
+            title: '日志管理',
+            value: '导出',
+            subtitle: '导出运行日志',
+            color: Colors.indigoAccent,
+            onPressed: () => showTvLogExportDialog(context),
+          ),
+        ]),
+      );
 }
 
 Widget _grid(List<Widget> children) => GridView(

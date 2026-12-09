@@ -67,7 +67,7 @@ class WindowsContinueWatching extends StatelessWidget {
   }
 
   Widget _card(BuildContext context, AnimeHistoryGroup group) {
-    final record = group.latest;
+    final record = group.records.first;
     final finished = record['isFinished'] == true;
     final position = toInt(record['position']);
     final number = toInt(record['episodeNumber'])?.toString().padLeft(2, '0');
