@@ -149,25 +149,27 @@ class _ThreadPageState extends State<ThreadPage>
       children: [
         _header(theme, isDark),
         Expanded(
-          child: TabBarView(
-            controller: _channels,
-            children: [
-              for (final channel in _tabs)
-                if (channel.feed case final tab?)
-                  ListenableBuilder(
-                    listenable: tab,
-                    builder: (_, _) => RetainedTab(
-                      keepAlive: tab.comments.isNotEmpty,
-                      child: _page(tab, theme),
+          child: SelectionArea(
+            child: TabBarView(
+              controller: _channels,
+              children: [
+                for (final channel in _tabs)
+                  if (channel.feed case final tab?)
+                    ListenableBuilder(
+                      listenable: tab,
+                      builder: (_, _) => RetainedTab(
+                        keepAlive: tab.comments.isNotEmpty,
+                        child: _page(tab, theme),
+                      ),
+                    )
+                  else
+                    ValueListenableBuilder(
+                      valueListenable: _watchRooms,
+                      builder: (_, snapshot, _) =>
+                          _watchPartyPage(theme, snapshot),
                     ),
-                  )
-                else
-                  ValueListenableBuilder(
-                    valueListenable: _watchRooms,
-                    builder: (_, snapshot, _) =>
-                        _watchPartyPage(theme, snapshot),
-                  ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
