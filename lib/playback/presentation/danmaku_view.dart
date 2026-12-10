@@ -45,14 +45,13 @@ class _DanmakuViewState extends State<DanmakuView>
   double _clockMs = 0;
   double _viewWidth = 0;
   double _viewHeight = 0;
-  double _lineHeight = 0;
+  double _trackHeight = 0;
   double _nextExpiryMs = double.infinity;
   double _nextScrollAdmissionMs = double.negativeInfinity;
   double _nextTopAdmissionMs = double.negativeInfinity;
   double _nextBottomAdmissionMs = double.negativeInfinity;
   int _scrollingCount = 0;
-  String? _cachedFontFamily;
-  TextStyle? _cachedFontStyle;
+  late TextStyle _textStyle;
 
   DanmakuController get _controller => widget.controller;
   bool get _hasViewport => _viewWidth > 0 && _viewHeight > 0;
@@ -61,6 +60,8 @@ class _DanmakuViewState extends State<DanmakuView>
   void initState() {
     super.initState();
     _ticker = createTicker((_) => _advance());
+    _measureFont();
+    PaintingBinding.instance.systemFonts.addListener(_relayout);
     widget.controller.attach(this);
     _log('Danmaku view created: items=${_controller.items.length}');
   }
@@ -71,6 +72,7 @@ class _DanmakuViewState extends State<DanmakuView>
     if (!identical(oldWidget.controller, widget.controller)) {
       _log('Danmaku controller replaced');
       oldWidget.controller.detach(this);
+      _measureFont();
       widget.controller.attach(this);
     }
   }
@@ -82,6 +84,7 @@ class _DanmakuViewState extends State<DanmakuView>
       'clockMs=${_clockMs.round()}',
     );
     widget.controller.detach(this);
+    PaintingBinding.instance.systemFonts.removeListener(_relayout);
     _wakeTimer?.cancel();
     _clearActive();
     _ticker.dispose();
@@ -89,26 +92,26 @@ class _DanmakuViewState extends State<DanmakuView>
     super.dispose();
   }
 
-  void _advance() {
-    _clockMs = _controller.position.inMicroseconds / 1000;
-    _expire();
-    _emitDue();
-    // Fixed comments stay visually unchanged until emitted or expired.
-    if (_scrollingCount > 0) _repaint.value++;
-
-    if (_scrollingCount == 0 || !_ticker.isActive) _scheduleWork();
-  }
+  void _advance() => onDanmakuTimeSync(_controller.position);
 
   @override
   void onDanmakuTimeSync(Duration position, {bool reposition = false}) {
-    _clockMs = position.inMicroseconds / 1000;
+    final now = position.inMicroseconds / 1000;
+    final moved = _scrollingCount > 0 && _clockMs != now;
+    _clockMs = now;
+    final expired = now >= _nextExpiryMs;
     if (reposition) {
       _clearActive();
+      _resetTracks();
       _cursor = _lowerBound(_controller.items, _clockMs);
+    } else if (expired) {
+      _expire();
+    }
+    final count = _active.length;
+    _emitDue();
+    if (reposition || moved || expired || _active.length != count) {
       _repaint.value++;
     }
-    _expire();
-    _emitDue();
     _scheduleWork();
   }
 
@@ -125,49 +128,38 @@ class _DanmakuViewState extends State<DanmakuView>
 
   @override
   void onDanmakuOptionChanged(DanmakuOption next, DanmakuOption previous) {
-    _clockMs = _controller.position.inMicroseconds / 1000;
     _log(
       'Danmaku option changed: fontSize=${next.fontSize} area=${next.area} '
       'fontFamily=${next.fontFamily} '
       'opacity=${next.opacity} hideScroll=${next.hideScroll} '
       'hideTop=${next.hideTop} hideBottom=${next.hideBottom}',
     );
-    _active.removeWhere((entry) {
-      final hidden = switch (entry.item.type) {
-        1 => next.hideScroll,
-        5 => next.hideTop,
-        3 || 4 => next.hideBottom,
-        _ => true,
-      };
-      if (hidden) _disposeEntry(entry);
-      return hidden;
-    });
-
     final styleChanged =
         next.fontSize != previous.fontSize ||
         next.fontFamily != previous.fontFamily ||
         next.strokeWidth != previous.strokeWidth ||
         next.opacity != previous.opacity;
-    if (_hasViewport) {
-      if (styleChanged || next.area != previous.area) _rebuildTracks(next);
-      _relayout(next, relayoutText: styleChanged);
+    if (styleChanged ||
+        next.area != previous.area ||
+        next.hideScroll != previous.hideScroll ||
+        next.hideTop != previous.hideTop ||
+        next.hideBottom != previous.hideBottom) {
+      _relayout(relayoutText: styleChanged);
     }
-    _repaint.value++;
-    _scheduleWork();
   }
 
   void _scheduleWork() {
-    _wakeTimer?.cancel();
-    if (!_controller.running || !_hasViewport || !mounted) {
-      _ticker.stop();
-      return;
-    }
-    if (_scrollingCount > 0) {
-      if (!_ticker.isActive) _ticker.start();
+    if (_controller.running && _hasViewport && _scrollingCount > 0) {
+      if (!_ticker.isActive) {
+        _wakeTimer?.cancel();
+        _ticker.start();
+      }
       return;
     }
 
+    _wakeTimer?.cancel();
     _ticker.stop();
+    if (!_controller.running || !_hasViewport) return;
     final items = _controller.items;
     final nextItemMs = _cursor < items.length
         ? items[_cursor].time.toDouble()
@@ -187,12 +179,10 @@ class _DanmakuViewState extends State<DanmakuView>
     final oldest =
         _clockMs - math.max(_topDurationMs, _controller.option.duration * 1000);
     if (items[_cursor].time < oldest) _cursor = _lowerBound(items, oldest);
-    final count = _active.length;
     while (_cursor < items.length && items[_cursor].time <= _clockMs) {
       _tryEmit(items[_cursor]);
       _cursor++;
     }
-    if (_active.length != count) _repaint.value++;
   }
 
   void _tryEmit(DanmakuItem item, {bool injected = false}) {
@@ -250,7 +240,7 @@ class _DanmakuViewState extends State<DanmakuView>
         durationMs: durationMs,
         speed: speed,
         x: 0,
-        y: index * _lineHeight * _trackSpacing,
+        y: index * _trackHeight,
         layout: layout,
       );
       _active.add(entry);
@@ -308,7 +298,6 @@ class _DanmakuViewState extends State<DanmakuView>
   }
 
   void _expire() {
-    if (_clockMs < _nextExpiryMs) return;
     _nextExpiryMs = double.infinity;
     _active.removeWhere((entry) {
       if (_clockMs < entry.endMs) {
@@ -318,7 +307,6 @@ class _DanmakuViewState extends State<DanmakuView>
       _disposeEntry(entry);
       return true;
     });
-    _repaint.value++;
   }
 
   void _updateViewport(BoxConstraints constraints) {
@@ -338,35 +326,25 @@ class _DanmakuViewState extends State<DanmakuView>
       _scheduleWork();
       return;
     }
-    _rebuildTracks(_controller.option);
-    _relayout(_controller.option, relayoutText: false);
-    _advance();
+    _relayout(relayoutText: false);
   }
 
-  void _rebuildTracks(DanmakuOption option) {
-    _lineHeight = _measureLineHeight(option);
-    final available = math.max(0.0, _viewHeight * option.area);
-    final rows = _lineHeight > 0
-        ? (available / (_lineHeight * _trackSpacing)).floor()
-        : 0;
-    _scrollTracks = List.generate(rows, (_) => DanmakuScrollTrack());
-    _topBusyUntil = List.filled(
-      rows ~/ 2,
-      double.negativeInfinity,
-      growable: false,
-    );
-    _bottomBusyUntil = List.filled(
-      rows ~/ 2,
-      double.negativeInfinity,
-      growable: false,
-    );
-  }
-
-  void _relayout(DanmakuOption option, {required bool relayoutText}) {
+  void _relayout({bool relayoutText = true}) {
+    final option = _controller.option;
+    _clockMs = _controller.position.inMicroseconds / 1000;
+    if (relayoutText) _measureFont();
+    _resetTracks();
+    _nextExpiryMs = double.infinity;
     _active.removeWhere((entry) {
       final scroll = entry.item.type == 1;
+      final top = entry.item.type == 5;
+      final hidden = switch (entry.item.type) {
+        1 => option.hideScroll,
+        5 => option.hideTop,
+        _ => option.hideBottom,
+      };
       final trackCount = scroll ? _scrollTracks.length : _topBusyUntil.length;
-      if (entry.track >= trackCount) {
+      if (hidden || entry.track >= trackCount || entry.endMs <= _clockMs) {
         _disposeEntry(entry);
         return true;
       }
@@ -385,49 +363,42 @@ class _DanmakuViewState extends State<DanmakuView>
       }
       if (scroll) {
         entry.speed = (_viewWidth + entry.layout.size.width) / entry.durationMs;
-        entry.y = entry.track * _lineHeight * _trackSpacing;
+        entry.y = entry.track * _trackHeight;
+        _scrollTracks[entry.track].register(
+          startMs: entry.startMs,
+          width: entry.layout.size.width,
+          endMs: entry.endMs,
+          speed: entry.speed,
+        );
       } else {
         entry.x = (_viewWidth - entry.layout.size.width) / 2;
-        entry.y = _fixedTrackY(entry.track, top: entry.item.type == 5);
+        entry.y = _fixedTrackY(entry.track, top: top);
+        final busy = top ? _topBusyUntil : _bottomBusyUntil;
+        busy[entry.track] = math.max(busy[entry.track], entry.endMs);
       }
+      _nextExpiryMs = math.min(_nextExpiryMs, entry.endMs);
       return false;
     });
-
-    _resetTracks();
-    _nextExpiryMs = double.infinity;
-    for (final entry in _active) {
-      _nextExpiryMs = math.min(_nextExpiryMs, entry.endMs);
-      switch (entry.item.type) {
-        case 1:
-          _scrollTracks[entry.track].register(
-            startMs: entry.startMs,
-            width: entry.layout.size.width,
-            endMs: entry.endMs,
-            speed: entry.speed,
-          );
-        case 5:
-          _topBusyUntil[entry.track] = math.max(
-            _topBusyUntil[entry.track],
-            entry.endMs,
-          );
-        case 3:
-        case 4:
-          _bottomBusyUntil[entry.track] = math.max(
-            _bottomBusyUntil[entry.track],
-            entry.endMs,
-          );
-      }
-    }
+    _emitDue();
+    _repaint.value++;
+    _scheduleWork();
   }
 
-  double _fixedTrackY(int index, {required bool top}) => top
-      ? index * _lineHeight * _trackSpacing
-      : _viewHeight - (index + 1) * _lineHeight * _trackSpacing;
+  double _fixedTrackY(int index, {required bool top}) =>
+      top ? index * _trackHeight : _viewHeight - (index + 1) * _trackHeight;
 
   void _resetTracks() {
     _nextScrollAdmissionMs = double.negativeInfinity;
     _nextTopAdmissionMs = double.negativeInfinity;
     _nextBottomAdmissionMs = double.negativeInfinity;
+    final available = math.max(0.0, _viewHeight * _controller.option.area);
+    final rows = _trackHeight > 0 ? (available / _trackHeight).floor() : 0;
+    if (_scrollTracks.length != rows) {
+      _scrollTracks = List.generate(rows, (_) => DanmakuScrollTrack());
+      _topBusyUntil = List.filled(rows ~/ 2, double.negativeInfinity);
+      _bottomBusyUntil = List.filled(rows ~/ 2, double.negativeInfinity);
+      return;
+    }
     for (final track in _scrollTracks) {
       track.reset();
     }
@@ -440,7 +411,6 @@ class _DanmakuViewState extends State<DanmakuView>
   }
 
   void _clearActive() {
-    _resetTracks();
     _repeatWindow.clear();
     for (final entry in _active) {
       entry.layout.dispose();
@@ -460,42 +430,23 @@ class _DanmakuViewState extends State<DanmakuView>
     Log.i('TvDanmaku', message);
   }
 
-  double _measureLineHeight(DanmakuOption option) {
-    final painter = _textPainter('弹幕Ag', _fillStyle(Colors.white, option));
-    final height = painter.size.height;
+  void _measureFont() {
+    final option = _controller.option;
+    final family = option.fontFamily;
+    final base = TextStyle(
+      fontSize: option.fontSize,
+      fontWeight: FontWeight.bold,
+      letterSpacing: 2,
+    );
+    _textStyle = AppFonts.usesGoogleFont(family)
+        ? GoogleFonts.getFont(family, textStyle: base)
+        : base.copyWith(
+            fontFamily: family == AppFonts.systemFont ? null : family,
+          );
+    final painter = _textPainter('弹幕Ag', _textStyle);
+    _trackHeight = painter.height * _trackSpacing;
     painter.dispose();
-    return height;
   }
-
-  TextStyle _fontStyle(String fontFamily) {
-    if (_cachedFontFamily != fontFamily) {
-      _cachedFontFamily = fontFamily;
-      const base = TextStyle(fontWeight: FontWeight.bold, letterSpacing: 2);
-      if (AppFonts.usesGoogleFont(fontFamily)) {
-        _cachedFontStyle = GoogleFonts.getFont(fontFamily, textStyle: base);
-        GoogleFonts.pendingFonts().then((_) {
-          if (!mounted || _cachedFontFamily != fontFamily || !_hasViewport) {
-            return;
-          }
-          final option = _controller.option;
-          _rebuildTracks(option);
-          _relayout(option, relayoutText: true);
-          _repaint.value++;
-        });
-      } else {
-        _cachedFontStyle = fontFamily == AppFonts.systemFont
-            ? base
-            : base.copyWith(fontFamily: fontFamily);
-      }
-    }
-    return _cachedFontStyle!;
-  }
-
-  TextStyle _fillStyle(Color color, DanmakuOption option) =>
-      _fontStyle(option.fontFamily).copyWith(
-        color: color.withValues(alpha: option.opacity.clamp(0.0, 1.0)),
-        fontSize: option.fontSize,
-      );
 
   TextPainter _textPainter(String text, TextStyle style) => TextPainter(
     text: TextSpan(text: text, style: style),
@@ -505,7 +456,11 @@ class _DanmakuViewState extends State<DanmakuView>
   )..layout();
 
   _TextLayout? _layoutDanmaku(String text, Color color, DanmakuOption option) {
-    final fill = _textPainter(text, _fillStyle(color, option));
+    final opacity = option.opacity.clamp(0.0, 1.0);
+    final fill = _textPainter(
+      text,
+      _textStyle.copyWith(color: color.withValues(alpha: opacity)),
+    );
     if (fill.size.isEmpty) {
       fill.dispose();
       return null;
@@ -514,14 +469,11 @@ class _DanmakuViewState extends State<DanmakuView>
         ? null
         : _textPainter(
             text,
-            _fontStyle(option.fontFamily).copyWith(
-              fontSize: option.fontSize,
+            _textStyle.copyWith(
               foreground: Paint()
                 ..style = PaintingStyle.stroke
                 ..strokeWidth = option.strokeWidth
-                ..color = Colors.black.withValues(
-                  alpha: option.opacity.clamp(0.0, 1.0),
-                ),
+                ..color = Colors.black.withValues(alpha: opacity),
             ),
           );
     return _TextLayout(fill: fill, stroke: stroke);

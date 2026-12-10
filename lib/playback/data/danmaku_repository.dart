@@ -62,8 +62,9 @@ class DanmakuRepository {
   void cacheItems(String key, List<DanmakuItem> items) {
     if (items.length > maxCachedItems) return;
     _cache[key] = items;
-    while (cacheSize.items > maxCachedItems) {
-      _cache.remove(_cache.keys.last);
+    var count = cacheSize.items;
+    while (count > maxCachedItems) {
+      count -= _cache.remove(_cache.keys.last)!.length;
     }
   }
 
@@ -94,7 +95,7 @@ List<DanmakuItem> decodeDanmaku(String raw) {
 List<DanmakuItem> _decodeItems(List<dynamic> rows) {
   final items = rows.map(DanmakuItem.tryParse).nonNulls.toList();
   if (!items.isSortedBy((item) => item.time)) {
-    items.sort((a, b) => a.time.compareTo(b.time));
+    mergeSort(items, compare: (a, b) => a.time.compareTo(b.time));
   }
   return items;
 }

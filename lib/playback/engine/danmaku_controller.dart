@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+import 'package:baka/core/api_transport.dart' show decodeJson;
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/playback/domain/danmaku_item.dart';
@@ -14,9 +15,7 @@ import 'package:baka/utils/substring_matcher.dart';
 
 /// 当前播放器的弹幕时间轴、显示选项和视图订阅。
 class DanmakuController extends ChangeNotifier {
-  DanmakuController({Stopwatch? clock}) : _elapsed = clock ?? Stopwatch() {
-    _elapsed.start();
-  }
+  DanmakuController({Stopwatch? clock}) : _elapsed = clock ?? Stopwatch();
 
   static const String _settingsKey = 'danmaku_settings';
   static const String _blockWordsKey = 'danmaku_block_words';
@@ -56,28 +55,38 @@ class DanmakuController extends ChangeNotifier {
 
   void loadSettings() {
     final preferences = Instances.sp;
-    final rawSettings = preferences.getString(_settingsKey);
-    final settings = rawSettings == null
-        ? const <String, dynamic>{}
-        : jsonDecode(rawSettings) as Map<String, dynamic>;
-    final rawWords = preferences.getString(_blockWordsKey);
-    blockWords = rawWords == null
-        ? const <String>[]
-        : (jsonDecode(rawWords) as List).cast<String>();
-    blockRepeat = preferences.getBool(_blockRepeatKey) ?? false;
-    blockColor = preferences.getBool(_blockColorKey) ?? false;
+    T read<T>(String key, T fallback) {
+      if (preferences.get(key) case final String raw) {
+        try {
+          return decodeJson<T>(raw);
+        } on FormatException {
+          Log.w('Danmaku', '无法读取弹幕设置 $key');
+        }
+      }
+      return fallback;
+    }
+
+    final settings = read(_settingsKey, const <String, dynamic>{});
+    double number(String key, double fallback, double min, double max) {
+      final value = toDouble(settings[key]);
+      return value != null && value.isFinite ? value.clamp(min, max) : fallback;
+    }
+
+    blockWords = read(_blockWordsKey, const <dynamic>[]).whereType<String>();
+    blockRepeat = preferences.get(_blockRepeatKey) == true;
+    blockColor = preferences.get(_blockColorKey) == true;
+    final font = settings['fontFamily'];
     updateOption(
       DanmakuOption(
-        fontSize:
-            toDouble(settings['fontSize']) ?? DanmakuOption.defaultFontSize,
-        fontFamily: AppFonts.normalizeFont(settings['fontFamily'] as String?),
-        area: toDouble(settings['area']) ?? 1.0,
-        opacity: toDouble(settings['opacity']) ?? 1.0,
-        duration: toDouble(settings['duration']) ?? 8.0,
+        fontSize: number('fontSize', DanmakuOption.defaultFontSize, 10, 36),
+        fontFamily: AppFonts.normalizeFont(font is String ? font : null),
+        area: number('area', 1, 0, 1),
+        opacity: number('opacity', 1, 0, 1),
+        duration: number('duration', 8, 5, 15),
         hideTop: settings['hideTop'] == true,
         hideBottom: settings['hideBottom'] == true,
         hideScroll: settings['hideScroll'] == true,
-        strokeWidth: toDouble(settings['strokeWidth']) ?? 2.0,
+        strokeWidth: number('strokeWidth', 2, 0, 5),
       ),
     );
   }
@@ -97,7 +106,7 @@ class DanmakuController extends ChangeNotifier {
 
   List<String> get blockWords => _blockWords;
   set blockWords(Iterable<String> words) {
-    _blockWords = List.unmodifiable(words);
+    _blockWords = List.unmodifiable(words.where((word) => word.isNotEmpty));
     _blockMatcher = _blockWords.isEmpty ? null : SubstringMatcher(_blockWords);
   }
 
@@ -175,7 +184,7 @@ class DanmakuController extends ChangeNotifier {
   }
 
   set playbackRate(double value) {
-    final rate = value > 0 ? value : 1.0;
+    final rate = value.isFinite && value > 0 ? value : 1.0;
     if (_playbackRate == rate) return;
     _anchor = _mediaPosition;
     _elapsed.reset();
@@ -230,10 +239,7 @@ class DanmakuController extends ChangeNotifier {
     }
   }
 
-  bool isBlocked(String text) {
-    if (_blockWords.isEmpty) return false;
-    return _blockMatcher!.matches(text);
-  }
+  bool isBlocked(String text) => _blockMatcher?.matches(text) ?? false;
 
   bool isColorBlocked(Color color) =>
       blockColor && color.toARGB32() != Colors.white.toARGB32();
@@ -251,6 +257,7 @@ class DanmakuController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _elapsed.stop();
     _load?.cancel();
     _load = null;
     _listeners = const [];
