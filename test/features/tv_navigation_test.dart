@@ -17,7 +17,7 @@ import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/engine/danmaku_controller.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/integrations/watch_party.dart';
-import 'package:baka/playback/presentation/layouts/tv_player_layout.dart';
+import 'package:baka/pages/player/tv_player_layout.dart';
 import 'package:baka/playback/presentation/panels/tv_settings_panel.dart';
 import 'package:baka/playback/presentation/player_view.dart';
 import 'package:baka/services/collection/collection_repository.dart';
