@@ -1,12 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:baka/api/bgm.dart';
 import 'package:baka/api/post.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
-import 'package:baka/instance.dart';
+import 'package:baka/services/search/search_history_store.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/models/source_search_result.dart';
@@ -19,16 +18,17 @@ enum SearchStatus { history, loading, done, failed }
 class AnimeSearchController {
   AnimeSearchController({
     required this.repository,
+    required SearchHistoryStore historyStore,
     String? initialKeyword,
     int? initialSource,
-  }) : input = TextEditingController(text: initialKeyword) {
+  }) : _historyStore = historyStore,
+       history = ValueNotifier(historyStore.read()),
+       input = TextEditingController(text: initialKeyword) {
     _ready = reloadSources(initialSource: initialSource);
     if (input.text.trim().isNotEmpty) submit();
   }
 
   static const aggregateSourceIndex = 1;
-  static const _historyKey = 'search_history';
-  static const _historyLimit = 15;
   static final _postId = RegExp(r'^gv([0-9]+)$');
   static const _defaultSources = [
     (key: 'bgm', label: 'BGM'),
@@ -36,13 +36,14 @@ class AnimeSearchController {
   ];
 
   final SourceAdapterService repository;
+  final SearchHistoryStore _historyStore;
   final TextEditingController input;
   final sources = ValueNotifier((items: _defaultSources, selected: 0));
   final status = ValueNotifier(SearchStatus.history);
   final results = FilteredPages<SourceSearchResult>(
     (item) => item.postData != null && ContentFilter.isNsfw(item.postData!),
   );
-  final history = ValueNotifier(_readHistory());
+  final ValueNotifier<List<String>> history;
 
   late final Future<void> _ready;
   ({String query, int? postId, SourceOperation operation, Future<void> done})?
@@ -185,15 +186,8 @@ class AnimeSearchController {
         }
       }
 
-      if (!operation.isCancelled &&
-          statusAfterSearch == SearchStatus.done &&
-          history.value.firstOrNull != query) {
-        _saveHistory([
-          query,
-          ...history.value
-              .where((item) => item != query)
-              .take(_historyLimit - 1),
-        ]);
+      if (!operation.isCancelled && statusAfterSearch == SearchStatus.done) {
+        history.value = _historyStore.record(query);
       }
     } catch (error) {
       statusAfterSearch = SearchStatus.failed;
@@ -209,36 +203,14 @@ class AnimeSearchController {
     }
   }
 
-  static List<String> _readHistory() {
-    final stored = Instances.sp.getString(_historyKey);
-    if (stored == null) return const [];
-    try {
-      final decoded = jsonDecode(stored);
-      if (decoded is! List) return const [];
-      final entries = <String>{};
-      for (final item in decoded) {
-        final term = item.toString().trim();
-        if (term.isNotEmpty) entries.add(term);
-        if (entries.length == _historyLimit) break;
-      }
-      return entries.toList();
-    } on FormatException {
-      return const [];
-    }
+  void removeHistory(String term) {
+    history.value = _historyStore.remove(term);
   }
 
-  void _saveHistory(List<String> entries) {
-    history.value = entries;
-    if (entries.isEmpty) {
-      Instances.sp.remove(_historyKey);
-    } else {
-      Instances.sp.setString(_historyKey, jsonEncode(entries));
-    }
+  void clearHistory() {
+    _historyStore.clear();
+    history.value = const [];
   }
-
-  void removeHistory(String term) =>
-      _saveHistory([...history.value]..remove(term));
-  void clearHistory() => _saveHistory(const []);
 
   void dispose() {
     _disposed = true;

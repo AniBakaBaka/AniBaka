@@ -3,6 +3,7 @@ import 'package:baka/instance.dart';
 import 'package:baka/pages/search/open_search_series.dart';
 import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/search/search_verification_page.dart';
+import 'package:baka/services/search/search_history_store.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
@@ -21,6 +22,7 @@ class _SearchPageState extends State<SearchPage> {
   static const _layoutKey = 'search_is_vertical_layout';
   late final _search = AnimeSearchController(
     repository: sourceRepository,
+    historyStore: SearchHistoryStore(Instances.sp),
     initialKeyword: widget.k,
     initialSource: widget.initialSource,
   );
