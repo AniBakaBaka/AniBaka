@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/painting.dart';
 
+import 'package:baka/core/app_logger.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/playback/domain/playback_state.dart';
 
@@ -73,9 +74,8 @@ class PlaybackSettingsService {
   static final _speedLabelTrim = RegExp(r'\.?0+$');
 
   static String normalizeHwdecMode(String? mode) {
-    final effective = Instances.isTV && mode == 'auto' ? null : mode;
-    if (effective != null && hwdecModeLabels.containsKey(effective)) {
-      return effective;
+    if (mode != null && hwdecModeLabelsForPlatform.containsKey(mode)) {
+      return mode;
     }
     return Instances.isTV ? 'mediacodec-copy' : 'auto';
   }
@@ -121,7 +121,6 @@ class PlaybackSettingsService {
     _normalImageBytes ??= cache.maximumSizeBytes;
     cache.maximumSize = enabled ? lowMemoryImageCount : _normalImageCount!;
     cache.maximumSizeBytes = enabled ? lowMemoryImageBytes : _normalImageBytes!;
-    if (enabled) cache.clearLiveImages();
   }
 
   static Future<void> setLowMemoryMode(bool value) async {
@@ -131,24 +130,32 @@ class PlaybackSettingsService {
 
   static PlaybackPreferences loadAll() {
     final sp = Instances.sp;
-    final subtitles = sp.getString(_subtitleSettingsKey);
+    var subtitles = defaultSubtitleConfig;
+    if (sp.get(_subtitleSettingsKey) case final String raw) {
+      try {
+        subtitles = subtitleConfigFromJson(
+          jsonDecode(raw) as Map<String, dynamic>,
+        );
+      } catch (error) {
+        Log.w('Playback', '字幕设置无法读取，已使用默认值', error);
+      }
+    }
     final storedMode = sp.getString(_videoEnhancementModeKey);
-    var enhancementMode = VideoEnhancementMode.fromStorage(storedMode);
-    var lastEnhancementMode = VideoEnhancementMode.fromStorage(
-      sp.getString(
-        storedMode == null
-            ? 'player_anime4KLevel'
-            : _lastVideoEnhancementModeKey,
-      ),
-    );
-    if (lastEnhancementMode == VideoEnhancementMode.off) {
-      lastEnhancementMode = enhancementMode == VideoEnhancementMode.off
-          ? _defaults.lastVideoEnhancementMode
-          : enhancementMode;
-    }
-    if (storedMode == null && sp.getBool('player_enableAnime4K') == true) {
-      enhancementMode = lastEnhancementMode;
-    }
+    final lastEnhancementMode =
+        [
+              sp.getString(_lastVideoEnhancementModeKey),
+              storedMode,
+              sp.getString('player_anime4KLevel'),
+            ]
+            .map(VideoEnhancementMode.fromStorage)
+            .firstWhere(
+              (mode) => mode != VideoEnhancementMode.off,
+              orElse: () => _defaults.lastVideoEnhancementMode,
+            );
+    final enhancementMode =
+        storedMode == null && sp.getBool('player_enableAnime4K') == true
+        ? lastEnhancementMode
+        : VideoEnhancementMode.fromStorage(storedMode);
 
     return _defaults.copyWith(
       rememberLastPosition: sp.getBool(_rememberLastPositionKey),
@@ -168,11 +175,7 @@ class PlaybackSettingsService {
       videoEnhancementMode: enhancementMode,
       lastVideoEnhancementMode: lastEnhancementMode,
       showSubtitle: sp.getBool(_showSubtitleKey),
-      subtitleConfig: subtitles == null
-          ? null
-          : subtitleConfigFromJson(
-              jsonDecode(subtitles) as Map<String, dynamic>,
-            ),
+      subtitleConfig: subtitles,
       hwdecMode: normalizeHwdecMode(sp.getString(_hwdecModeKey)),
       videoRenderer: normalizeVideoRenderer(sp.getString(_videoRendererKey)),
       filterHlsAds: sp.getBool(_filterHlsAdsKey),
@@ -194,7 +197,6 @@ class PlaybackSettingsService {
     _doubleTapSeekDurationKey: settings.doubleTapSeekDuration,
     _showSystemTimeKey: settings.showSystemTime,
     _videoEnhancementModeKey: settings.videoEnhancementMode.name,
-    _lastVideoEnhancementModeKey: settings.lastVideoEnhancementMode.name,
     _showSubtitleKey: settings.showSubtitle,
     _hwdecModeKey: settings.hwdecMode,
     _videoRendererKey: settings.videoRenderer,
@@ -211,6 +213,13 @@ class PlaybackSettingsService {
     final sp = Instances.sp;
     final before = _storedValues(previous);
     await Future.wait([
+      // The previous level may exist only in legacy settings or in the active mode.
+      if (previous.videoEnhancementMode != next.videoEnhancementMode ||
+          previous.lastVideoEnhancementMode != next.lastVideoEnhancementMode)
+        sp.setString(
+          _lastVideoEnhancementModeKey,
+          next.lastVideoEnhancementMode.name,
+        ),
       for (final MapEntry(:key, :value) in _storedValues(next).entries)
         if (before[key] != value)
           switch (value) {

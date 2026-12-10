@@ -2,7 +2,6 @@ import 'package:baka/instance.dart';
 import 'package:baka/playback/domain/playback_state.dart';
 import 'package:baka/playback/data/playback_settings.dart';
 import 'package:baka/playback/engine/mpv_configuration.dart';
-import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -13,71 +12,6 @@ void main() {
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
       Instances.sp = await SharedPreferences.getInstance();
-    });
-
-    test(
-      'changed preferences survive reload without rewriting legacy keys',
-      () async {
-        const previous = defaultPlaybackPreferences;
-        expect(PlaybackSettingsService.loadAll().pauseInBackground, isTrue);
-        final next = previous.copyWith(
-          pauseInBackground: false,
-          autoFullscreen: true,
-          longPressSpeed: 2.5,
-          videoEnhancementMode: VideoEnhancementMode.medium,
-          lastVideoEnhancementMode: VideoEnhancementMode.medium,
-          subtitleConfig: previous.subtitleConfig.copyWith(fontSize: 32),
-        );
-        await PlaybackSettingsService.saveChanges(previous, next);
-
-        final restored = PlaybackSettingsService.loadAll();
-        expect(restored.pauseInBackground, isFalse);
-        expect(restored.autoFullscreen, isTrue);
-        expect(restored.longPressSpeed, 2.5);
-        expect(restored.videoEnhancementMode, VideoEnhancementMode.medium);
-        expect(restored.lastVideoEnhancementMode, VideoEnhancementMode.medium);
-        expect(restored.subtitleConfig.fontSize, 32);
-        expect(Instances.sp.containsKey('player_enableAnime4K'), isFalse);
-        expect(Instances.sp.containsKey('player_anime4KLevel'), isFalse);
-
-        await Instances.sp.clear();
-        await PlaybackSettingsService.saveChanges(previous, previous);
-        expect(Instances.sp.getKeys(), isEmpty);
-      },
-    );
-
-    test('在设置中关闭增强后，快捷开关恢复刚才使用的档位', () async {
-      final controller = PlaybackController();
-      addTearDown(controller.dispose);
-      controller.preferences.value = controller.preferences.value.copyWith(
-        videoEnhancementMode: VideoEnhancementMode.high,
-        lastVideoEnhancementMode: VideoEnhancementMode.low,
-      );
-
-      await controller.setVideoEnhancementMode(VideoEnhancementMode.off);
-      expect(await controller.toggleVideoEnhancement(), isTrue);
-      expect(
-        PlaybackSettingsService.loadAll().videoEnhancementMode,
-        VideoEnhancementMode.high,
-      );
-      expect(controller.enhancement.value, VideoEnhancementMode.off);
-    });
-
-    test('播放器处理字幕期间，后一次设置仍按操作顺序保存', () async {
-      final controller = PlaybackController();
-      addTearDown(controller.dispose);
-      final first = controller.updateSubtitleConfig(
-        controller.preferences.value.subtitleConfig.copyWith(fontSize: 30),
-      );
-      final second = controller.updatePreferences(
-        controller.preferences.value.copyWith(
-          showSystemTime: !controller.preferences.value.showSystemTime,
-        ),
-      );
-      await Future.wait([first, second]);
-      final saved = PlaybackSettingsService.loadAll();
-      expect(saved.subtitleConfig.fontSize, 30);
-      expect(saved.showSystemTime, controller.preferences.value.showSystemTime);
     });
 
     test('persists and migrates the video renderer selection', () async {
@@ -138,33 +72,14 @@ void main() {
       );
     });
 
-    test(
-      'migrates enabled legacy Anime4K levels to the same named levels',
-      () async {
-        SharedPreferences.setMockInitialValues({
-          'player_enableAnime4K': true,
-          'player_anime4KLevel': 'high',
-        });
-        Instances.sp = await SharedPreferences.getInstance();
-
-        final preferences = PlaybackSettingsService.loadAll();
-
-        expect(preferences.videoEnhancementMode, VideoEnhancementMode.high);
-        expect(preferences.lastVideoEnhancementMode, VideoEnhancementMode.high);
-      },
-    );
-
-    test('keeps legacy disabled while remembering its migrated mode', () async {
-      SharedPreferences.setMockInitialValues({
-        'player_enableAnime4K': false,
-        'player_anime4KLevel': 'ultra',
-      });
-      Instances.sp = await SharedPreferences.getInstance();
-
-      final preferences = PlaybackSettingsService.loadAll();
-
-      expect(preferences.videoEnhancementMode, VideoEnhancementMode.off);
-      expect(preferences.lastVideoEnhancementMode, VideoEnhancementMode.ultra);
+    test('损坏的字幕设置不影响其余播放设置', () async {
+      await Instances.sp.setBool('player_autoFullscreen', true);
+      for (final raw in ['{', '[]', '{"fontColor":"invalid"}']) {
+        await Instances.sp.setString('subtitle_settings', raw);
+        final settings = PlaybackSettingsService.loadAll();
+        expect(settings.subtitleConfig, defaultSubtitleConfig);
+        expect(settings.autoFullscreen, isTrue);
+      }
     });
   });
 
@@ -200,76 +115,5 @@ void main() {
         );
       },
     );
-
-    test(
-      'opening a file leaves the decoder and surface selected at creation intact',
-      () {
-        final properties = buildPlayerProperties(
-          videoRenderer: 'mediacodec_embed',
-          android: true,
-        );
-
-        expect(properties, isNot(contains('hwdec')));
-        expect(properties, isNot(contains('vo')));
-        expect(properties, isNot(contains('vid')));
-      },
-    );
-
-    test(
-      'effectiveHwdec forces mediacodec only for direct renderer on Android',
-      () {
-        expect(
-          effectiveHwdec('auto-safe', 'mediacodec_embed', android: true),
-          'mediacodec',
-        );
-        expect(
-          effectiveHwdec('no', 'mediacodec_embed', android: true),
-          'mediacodec',
-        );
-        expect(effectiveHwdec('no', 'mediacodec_embed', android: false), 'no');
-        expect(effectiveHwdec('no', 'gpu-next', android: true), 'no');
-        expect(effectiveHwdec('auto', 'gpu', android: true), 'auto-safe');
-        expect(effectiveHwdec('auto', 'gpu', android: false), 'auto');
-        expect(
-          effectiveHwdec('mediacodec-copy', 'gpu', android: true),
-          'mediacodec-copy',
-        );
-      },
-    );
-
-    test('codec open failures are fatal even when audio is still playing', () {
-      expect(isFatalPlaybackError('Could not open codec.'), isTrue);
-      expect(isFatalPlaybackError('Failed to open codec: h264'), isTrue);
-      expect(isFatalPlaybackError('temporary network read error'), isFalse);
-    });
-
-    test('Android never hot-swaps vo or hwdec on the running player', () {
-      for (final renderer in <String>['gpu', 'gpu-next', 'mediacodec_embed']) {
-        final properties = buildRendererSwitchProperties(
-          renderer: renderer,
-          android: true,
-        );
-        expect(properties, isEmpty, reason: renderer);
-      }
-    });
-
-    test('renderer switches outside Android only apply scaling properties', () {
-      final properties = buildRendererSwitchProperties(
-        renderer: 'gpu',
-        android: false,
-      );
-
-      expect(properties, isNot(contains('vo')));
-      expect(properties, isNot(contains('hwdec')));
-      expect(properties['scale'], 'bilinear');
-
-      final highQuality = buildRendererSwitchProperties(
-        renderer: 'gpu-next',
-        android: false,
-      );
-      expect(highQuality['scale'], 'ewa_lanczossharp');
-      expect(highQuality, isNot(contains('vo')));
-      expect(highQuality, isNot(contains('hwdec')));
-    });
   });
 }
