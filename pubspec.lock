@@ -781,8 +781,8 @@ packages:
     dependency: "direct overridden"
     description:
       path: "libs/ios/media_kit_libs_ios_video"
-      ref: "156de3b718dc51f34c3cf76d95fe1c72a1e8c73d"
-      resolved-ref: "156de3b718dc51f34c3cf76d95fe1c72a1e8c73d"
+      ref: "598eb20bfd9efcd81aaa307ba96ef880361040aa"
+      resolved-ref: "598eb20bfd9efcd81aaa307ba96ef880361040aa"
       url: "https://github.com/AniBakaBaka/media-kit.git"
     source: git
     version: "1.1.5"
@@ -798,8 +798,8 @@ packages:
     dependency: "direct overridden"
     description:
       path: "libs/macos/media_kit_libs_macos_video"
-      ref: "156de3b718dc51f34c3cf76d95fe1c72a1e8c73d"
-      resolved-ref: "156de3b718dc51f34c3cf76d95fe1c72a1e8c73d"
+      ref: "598eb20bfd9efcd81aaa307ba96ef880361040aa"
+      resolved-ref: "598eb20bfd9efcd81aaa307ba96ef880361040aa"
       url: "https://github.com/AniBakaBaka/media-kit.git"
     source: git
     version: "1.1.5"
@@ -815,8 +815,8 @@ packages:
     dependency: "direct overridden"
     description:
       path: "libs/windows/media_kit_libs_windows_video"
-      ref: "156de3b718dc51f34c3cf76d95fe1c72a1e8c73d"
-      resolved-ref: "156de3b718dc51f34c3cf76d95fe1c72a1e8c73d"
+      ref: "598eb20bfd9efcd81aaa307ba96ef880361040aa"
+      resolved-ref: "598eb20bfd9efcd81aaa307ba96ef880361040aa"
       url: "https://github.com/AniBakaBaka/media-kit.git"
     source: git
     version: "1.0.12"
@@ -824,8 +824,8 @@ packages:
     dependency: "direct main"
     description:
       path: media_kit_video
-      ref: "156de3b718dc51f34c3cf76d95fe1c72a1e8c73d"
-      resolved-ref: "156de3b718dc51f34c3cf76d95fe1c72a1e8c73d"
+      ref: "598eb20bfd9efcd81aaa307ba96ef880361040aa"
+      resolved-ref: "598eb20bfd9efcd81aaa307ba96ef880361040aa"
       url: "https://github.com/AniBakaBaka/media-kit.git"
     source: git
     version: "2.0.1"

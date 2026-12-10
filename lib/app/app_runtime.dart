@@ -30,7 +30,6 @@ import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/playback/data/playback_settings.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/engine/enhancement/animejanai_playback.dart';
-import 'package:baka/playback/engine/enhancement/dlss_global_playback.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/integrations/media_session.dart';
 import 'package:baka/playback/integrations/watch_party.dart';
@@ -163,8 +162,6 @@ class AppRuntime {
     downloads = DownloadService();
     _cleanup.addAll([downloads.dispose, danmakuRepository.clearCache]);
     await configurePlatform();
-    _cleanup.add(DlssGlobalPlayback.instance.close);
-    await DlssGlobalPlayback.instance.initialize();
     _cleanup.add(AnimeJaNaiService.instance.close);
     await AnimeJaNaiService.instance.initialize();
     try {

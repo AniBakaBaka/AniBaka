@@ -88,7 +88,7 @@ dependencies:
   media_kit_video:
     git:
       url: https://github.com/AniBakaBaka/media-kit.git
-      ref: 156de3b718dc51f34c3cf76d95fe1c72a1e8c73d
+      ref: 598eb20bfd9efcd81aaa307ba96ef880361040aa
       path: media_kit_video
   media_kit_libs_video: ^1.0.7
   flutter_volume_controller: ^2.0.2
@@ -131,17 +131,17 @@ dependency_overrides:
   media_kit_libs_ios_video:
     git:
       url: https://github.com/AniBakaBaka/media-kit.git
-      ref: 156de3b718dc51f34c3cf76d95fe1c72a1e8c73d
+      ref: 598eb20bfd9efcd81aaa307ba96ef880361040aa
       path: libs/ios/media_kit_libs_ios_video
   media_kit_libs_macos_video:
     git:
       url: https://github.com/AniBakaBaka/media-kit.git
-      ref: 156de3b718dc51f34c3cf76d95fe1c72a1e8c73d
+      ref: 598eb20bfd9efcd81aaa307ba96ef880361040aa
       path: libs/macos/media_kit_libs_macos_video
   media_kit_libs_windows_video:
     git:
       url: https://github.com/AniBakaBaka/media-kit.git
-      ref: 156de3b718dc51f34c3cf76d95fe1c72a1e8c73d
+      ref: 598eb20bfd9efcd81aaa307ba96ef880361040aa
       path: libs/windows/media_kit_libs_windows_video
 
 # For information on the generic Dart part of this file, see the

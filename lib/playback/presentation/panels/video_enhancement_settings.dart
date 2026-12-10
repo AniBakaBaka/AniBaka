@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:baka/playback/engine/enhancement/animejanai_playback.dart';
-import 'package:baka/playback/engine/enhancement/dlss_global_playback.dart';
 import 'package:baka/playback/presentation/panels/settings_panel.dart';
 
 import '../../../widgets/settings/settings_widgets.dart';
@@ -36,7 +35,6 @@ class VideoEnhancementSettings extends StatelessWidget {
   final AnimeJaNaiPlayback? playback;
   final Future<Uint8List?> Function()? captureFrame;
 
-  static final _dlss = DlssGlobalPlayback.instance;
   AnimeJaNaiService get _anime =>
       playback?.service ?? AnimeJaNaiService.instance;
 
@@ -83,23 +81,6 @@ class VideoEnhancementSettings extends StatelessWidget {
           onChanged: onChanged,
         );
 
-  Widget _dlssSlider(
-    String title,
-    double value,
-    ValueChanged<double>? change, {
-    double min = 0,
-    double max = 1,
-  }) => SettingsSliderTile(
-    icon: Icons.tune_rounded,
-    title: title,
-    value: value,
-    min: min,
-    max: max,
-    divisions: 40,
-    formatLabel: (v) => v.toStringAsFixed(2),
-    onChanged: change,
-  );
-
   @override
   Widget build(BuildContext context) {
     if (!Platform.isWindows) return const SizedBox.shrink();
@@ -110,19 +91,10 @@ class VideoEnhancementSettings extends StatelessWidget {
           listenable: Listenable.merge([_anime, playback]),
           builder: (context, _) => _animeSection(context),
         ),
-        ListenableBuilder(listenable: _dlss, builder: (_, _) => _dlssSection()),
         ListenableBuilder(
-          listenable: Listenable.merge([_anime, _dlss]),
+          listenable: _anime,
           builder: (_, _) => OutlinedButton(
-            onPressed: _anime.busy || _dlss.busy
-                ? null
-                : () async {
-                    _dlss.effects = DlssPlaybackEffects();
-                    await Future.wait([
-                      _anime.resetPicture(),
-                      _dlss.saveEffects(),
-                    ]);
-                  },
+            onPressed: _anime.busy ? null : _anime.resetPicture,
             child: const Text('重置自定义效果'),
           ),
         ),
@@ -249,71 +221,6 @@ class VideoEnhancementSettings extends StatelessWidget {
         ),
         if (_anime.busy)
           LinearProgressIndicator(value: _anime.installer.progress),
-      ],
-    );
-  }
-
-  Widget _dlssSection() {
-    final effects = _dlss.effects;
-    ValueChanged<T>? edit<T>(ValueChanged<T> change) => _dlss.busy
-        ? null
-        : (v) {
-            if (_dlss.busy) return;
-            change(v);
-            _dlss.saveEffects();
-          };
-    return SettingsSection(
-      title: 'DLSS',
-      children: [
-        _toggle('启用', _dlss.enabled, _dlss.busy ? null : _dlss.setEnabled),
-        _toggle(
-          '神经改绘',
-          effects.neuralRendering,
-          edit((v) => effects.neuralRendering = v),
-        ),
-        _dlssSlider(
-          '改绘强度',
-          effects.intensity,
-          edit((v) => effects.intensity = v),
-          min: .1,
-          max: 2,
-        ),
-        _select<int>(
-          icon: Icons.aspect_ratio_rounded,
-          title: '处理分辨率',
-          value: effects.maxHeight,
-          options: const {720: '720p', 1080: '1080p'},
-          onChanged: edit((value) => effects.maxHeight = value),
-        ),
-        _toggle(
-          '超分辨率',
-          effects.superResolution,
-          edit((v) => effects.superResolution = v),
-        ),
-        _dlssSlider(
-          '输出锐化',
-          effects.sharpness,
-          edit((v) => effects.sharpness = v),
-        ),
-        _toggle(
-          '帧生成',
-          effects.frameGeneration,
-          edit((v) => effects.frameGeneration = v),
-        ),
-        _toggle(
-          '画质对比',
-          effects.comparison,
-          edit((v) => effects.comparison = v),
-        ),
-        ListTile(
-          title: Text(_dlss.error ?? _dlss.status),
-          trailing: _dlss.busy
-              ? TextButton(
-                  onPressed: _dlss.cancelSetup,
-                  child: const Text('取消'),
-                )
-              : null,
-        ),
       ],
     );
   }

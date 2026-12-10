@@ -17,7 +17,6 @@ import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/playback/domain/playback_state.dart';
 import 'package:baka/playback/domain/skip_segment.dart';
 import 'package:baka/playback/engine/enhancement/animejanai_service.dart';
-import 'package:baka/playback/engine/enhancement/dlss_global_playback.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/presentation/controls/skip_selection_controls.dart';
 import 'package:baka/playback/presentation/danmaku_view.dart';
@@ -1078,7 +1077,6 @@ class _BakaPlayerState extends State<BakaPlayer> {
     );
     if (!Platform.isWindows) return [anime4kButton];
     final anime = AnimeJaNaiService.instance;
-    final dlss = DlssGlobalPlayback.instance;
     void settings() => showPlaybackEffects(
       context,
       controller.animeJaNai,
@@ -1099,24 +1097,6 @@ class _BakaPlayerState extends State<BakaPlayer> {
                   await anime.setEnabled(!anime.enabled);
                   if (mounted && anime.error != null) {
                     showSnackBar(anime.error!);
-                  }
-                },
-          onLongPress: settings,
-        ),
-      ),
-      ListenableBuilder(
-        listenable: dlss,
-        builder: (context, _) => _buildEnhancementButton(
-          isWide,
-          label: 'DLSS',
-          active: dlss.enabled,
-          busy: dlss.busy,
-          onTap: dlss.busy
-              ? null
-              : () async {
-                  await dlss.setEnabled(!dlss.enabled);
-                  if (mounted && dlss.error != null) {
-                    showSnackBar(dlss.error!);
                   }
                 },
           onLongPress: settings,

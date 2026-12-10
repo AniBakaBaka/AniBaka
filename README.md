@@ -41,8 +41,7 @@ Baka 是使用 Flutter 开发的多端媒体客户端，通过规则驱动的视
 - 本地播放历史及登录后的历史同步
 - Windows、Android、macOS、iOS 和 Android TV 界面
 - Windows Anime4K 实时画质增强
-- Windows AnimeJaNai 实时超分，支持 TensorRT / DirectML、三档切换和首次自动下载，可与 Anime4K、DLSS 叠加
-- Windows DLSS 5 实验性视频增强，实验室开关可为所有内置播放启用 NVIDIA 神经渲染、2 倍超分与帧生成，仅作用于内置播放器
+- Windows AnimeJaNai 实时超分，支持 TensorRT / DirectML、三档切换和首次自动下载，可与 Anime4K 叠加
 
 内置规则随应用打包，社区规则由
 [AniBakaRule](https://github.com/AniBakaBaka/AniBakaRule) 维护并通过规则中心获取。
@@ -139,10 +138,9 @@ fvm flutter build ios --release --no-codesign
 `pubspec.yaml` 固定提交，`pubspec.lock` 记录解析结果。运行 `fvm flutter pub get`
 即可获取，无需复制 `third_party` 或修改 Pub 缓存。
 
-- [media-kit](https://github.com/AniBakaBaka/media-kit/tree/main)：
-  Windows 播放器增强补丁、DLSS GPU 后端和 AnimeJaNai 内核打包均由 fork 维护；
-  主项目 CMake 仅启用 `MEDIA_KIT_VIDEO_ENABLE_DLSS` 和
-  `MEDIA_KIT_LIBS_ENABLE_ANIMEJANAI`，不再复制或覆盖插件源码。
+- [media-kit](https://github.com/AniBakaBaka/media-kit/tree/598eb20bfd9efcd81aaa307ba96ef880361040aa)：
+  主项目通过 `MEDIA_KIT_VIDEO_ENABLE_ANIBAKA_RENDERER` 启用 Windows 播放器的属性通知和画面捕获，
+  通过 `MEDIA_KIT_LIBS_ENABLE_ANIMEJANAI` 打包 AnimeJaNai 的 libmpv。
 - [screen_brightness](https://github.com/AniBakaBaka/screen_brightness/tree/main)：
   移除 Windows 亮度插件注册，保留上游 Dart API 和其他平台实现。
 

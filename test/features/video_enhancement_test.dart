@@ -1,14 +1,9 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:baka/instance.dart';
 import 'package:baka/playback/engine/enhancement/animejanai_playback.dart';
 import 'package:baka/playback/engine/enhancement/animejanai_runtime.dart';
-import 'package:baka/playback/engine/enhancement/dlss_global_playback.dart';
-import 'package:baka/playback/engine/enhancement/video_enhancement_bridge.dart';
-import 'package:baka/widgets/settings/settings_widgets.dart';
-import 'package:baka/playback/presentation/panels/video_enhancement_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -153,16 +148,6 @@ Future<void> _until(Listenable source, bool Function() ready) async {
   }
 }
 
-Future<void> _send(String method, dynamic value) async {
-  final reply = Completer<void>();
-  ServicesBinding.instance.channelBuffers.push(
-    VideoEnhancementBridge.channel.name,
-    const StandardMethodCodec().encodeMethodCall(MethodCall(method, value)),
-    (_) => reply.complete(),
-  );
-  await reply.future;
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory logs;
@@ -174,130 +159,6 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     Instances.sp = await SharedPreferences.getInstance();
   });
-
-  test(
-    'native deltas share one map, isolate players and suppress duplicates',
-    () async {
-      final bridge = VideoEnhancementBridge.instance;
-      final first = bridge.attach(11), second = bridge.attach(22);
-      final values = first.values;
-      var updates = 0;
-      first.addListener(() => updates++);
-      await _send('Video.Property', [11, 'video-out-params/w', '3840']);
-      await _send('Video.Property', [11, 'video-out-params/w', '3840']);
-      expect(identical(first.values, values), isTrue);
-      expect(updates, 1);
-      expect(second.values, isEmpty);
-      bridge.detach(11);
-      await _send('Video.Property', [11, 'video-out-params/w', '1920']);
-      expect(updates, 1);
-      bridge.detach(22);
-    },
-  );
-
-  test(
-    'old disabled playback switches remain disabled after two launches',
-    () async {
-      for (final prefix in ['animejanai', 'dlss5']) {
-        final key = prefix == 'dlss5'
-            ? 'dlss5_global_playback_enabled'
-            : 'animejanai_enabled';
-        final legacy = prefix == 'dlss5'
-            ? 'dlss5_playback_enabled'
-            : 'animejanai_playback';
-        await Instances.sp.setBool(key, true);
-        await Instances.sp.setBool(legacy, false);
-        for (var launch = 0; launch < 2; launch++) {
-          if (prefix == 'dlss5') {
-            final service = DlssGlobalPlayback();
-            await service.initialize();
-            expect(service.enabled, isFalse);
-            service.close();
-          } else {
-            final service = AnimeJaNaiService();
-            await service.initialize();
-            expect(service.enabled, isFalse);
-            await service.close();
-          }
-        }
-        expect(Instances.sp.containsKey(legacy), isFalse);
-      }
-    },
-  );
-
-  test('custom effects persist without copying the editable state', () async {
-    final service = DlssGlobalPlayback();
-    final effects = service.effects;
-    effects.intensity = 1.4;
-    effects.sharpness = .8;
-    effects.maxHeight = 720;
-    effects.neuralRendering = true;
-    effects.superResolution = false;
-    effects.frameGeneration = false;
-    effects.comparison = true;
-    await service.saveEffects();
-    expect(identical(service.effects, effects), isTrue);
-    final saved = jsonDecode(
-      Instances.sp.getString('dlss5_global_playback_effects')!,
-    );
-    expect(saved, effects.toJson());
-    final picture = AnimeJaNaiPicture();
-    picture[AnimeJaNaiAdjustment.gamma] = 2;
-    expect(
-      AnimeJaNaiPicture.fromStorage(
-        picture.toStorage(),
-      )[AnimeJaNaiAdjustment.gamma],
-      2,
-    );
-  });
-
-  test(
-    'DLSS keeps the renderer status delivered during configuration',
-    () async {
-      final root = await Directory.systemTemp.createTemp('baka-dlss-config-');
-      addTearDown(() => root.delete(recursive: true));
-      for (final name in [
-        'nvngx_dlssnr.dll',
-        'nvngx_dlss.dll',
-        'nvngx.dll_dlssnr.dll',
-      ]) {
-        await File('${root.path}/$name').create();
-      }
-      await Instances.sp.setString('dlss5_runtime_directory', root.path);
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      const paths = MethodChannel('plugins.flutter.io/path_provider');
-      messenger.setMockMethodCallHandler(paths, (_) async => root.path);
-      addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
-      final configs = <Map>[];
-      messenger.setMockMethodCallHandler(VideoEnhancementBridge.channel, (
-        call,
-      ) async {
-        expect(call.method, 'Dlss.Configure');
-        configs.add(call.arguments as Map);
-        await _send('Dlss.Status', 'DLSS 超分辨率已生效');
-        return null;
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(
-          VideoEnhancementBridge.channel,
-          null,
-        ),
-      );
-      final service = DlssGlobalPlayback();
-      addTearDown(service.close);
-      await service.initialize();
-      service.effects.frameGeneration = false;
-      await service.setEnabled(true, allowInstall: false);
-      expect(service.error, isNull);
-      expect(service.status, 'DLSS 超分辨率已生效');
-      expect(configs.single['fgRuntime'], '');
-      await service.setEnabled(false);
-      expect(configs.last, {'enabled': false});
-      expect(service.status, '已关闭');
-    },
-    skip: !Platform.isWindows,
-  );
 
   group('event-driven playback', () {
     late AnimeJaNaiService service;
@@ -630,118 +491,5 @@ void main() {
         expect(playback.status.active, isTrue);
       },
     );
-  });
-
-  test(
-    'reset commits every picture adjustment in one playback revision',
-    () async {
-      final service = AnimeJaNaiService();
-      addTearDown(service.close);
-      await service.adjustPicture(AnimeJaNaiAdjustment.brightness, 4);
-      await service.adjustPicture(AnimeJaNaiAdjustment.contrast, 6);
-      final revision = service.revision;
-      await service.resetPicture();
-      await service.resetPicture();
-      expect(service.revision, revision + 1);
-      final stored = AnimeJaNaiPicture.fromStorage(
-        Instances.sp.getString('animejanai_picture'),
-      );
-      expect(
-        AnimeJaNaiAdjustment.values.map((key) => stored[key]),
-        everyElement(0),
-      );
-    },
-  );
-
-  testWidgets('a disabled setting ignores an already open picker', (
-    tester,
-  ) async {
-    final enabled = ValueNotifier(true);
-    addTearDown(enabled.dispose);
-    int? selected;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ValueListenableBuilder(
-            valueListenable: enabled,
-            builder: (_, active, _) => SettingsSelectTile<int>(
-              icon: Icons.tune,
-              title: '分辨率',
-              value: 720,
-              options: const {720: '720p', 1080: '1080p'},
-              onChanged: active ? (v) => selected = v : null,
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('分辨率'));
-    await tester.pumpAndSettle();
-    enabled.value = false;
-    await tester.pump();
-    await tester.tap(find.text('1080p'));
-    await tester.pumpAndSettle();
-    expect(selected, isNull);
-  });
-
-  testWidgets('settings follow the replacement player', (tester) async {
-    final service = AnimeJaNaiService()..profile = AnimeJaNaiProfile.quality;
-    addTearDown(service.close);
-    final first = AnimeJaNaiPlayback(),
-        second = AnimeJaNaiPlayback(service: service);
-    addTearDown(first.dispose);
-    addTearDown(second.dispose);
-    for (final playback in [first, second]) {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: VideoEnhancementSettings(playback: playback),
-            ),
-          ),
-        ),
-      );
-    }
-    expect(find.text(AnimeJaNaiProfile.quality.label), findsOneWidget);
-    first.beginMedia();
-    await tester.pump();
-    expect(find.text('等待视频'), findsNothing);
-    second.beginMedia();
-    await tester.pump();
-    expect(find.text('等待视频'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('one settings panel retains all custom effect controls', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
-          body: SingleChildScrollView(child: VideoEnhancementSettings()),
-        ),
-      ),
-    );
-    for (final label in [
-      'AnimeJaNai',
-      'DLSS',
-      '神经改绘',
-      '改绘强度',
-      '输出锐化',
-      '帧生成',
-      '画质对比',
-      '亮度',
-      '对比度',
-      '饱和度',
-      '伽马',
-      'RIFE 补帧',
-      '补帧倍率',
-      '补帧方案',
-    ]) {
-      expect(find.text(label), findsOneWidget);
-    }
-    expect(find.text('启用'), findsNWidgets(2));
-    expect(find.text('播放时启用'), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

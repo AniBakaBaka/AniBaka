@@ -75,11 +75,10 @@ identify the corresponding mpv, FFmpeg, libplacebo and other component sources.
 - Upstream: <https://github.com/media-kit/media-kit>
 - License: MIT
 
-The fork retains the upstream history and carries AniBaka's Windows renderer
-and native GPU backend under `media_kit_video/windows/anibaka/`. The backend
-retains AniBaka's GPLv3 license and video2dlssnr's MIT notices. The Windows
-libraries package owns the pinned AnimeJaNai libmpv bundle and extraction tool.
-AniBaka opts in through CMake without copying plugin sources into this repository.
+The Windows renderer in `media_kit_video/windows/anibaka/` provides mpv
+property notifications and frame capture. Its GPU synchronization helper
+retains AniBaka's GPLv3 license. The Windows libraries package owns the pinned
+AnimeJaNai libmpv bundle and extraction tool.
 The package licenses are also installed in the Windows application's
 `data/licenses/` directory.
 

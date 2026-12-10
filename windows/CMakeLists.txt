@@ -59,8 +59,8 @@ add_subdirectory("runner")
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
-# The pinned media-kit packages own the renderer, GPU backend and libmpv bundle.
-set(MEDIA_KIT_VIDEO_ENABLE_DLSS ON)
+# Enable the Windows property and capture bridge for the AnimeJaNai libmpv bundle.
+set(MEDIA_KIT_VIDEO_ENABLE_ANIBAKA_RENDERER ON)
 set(MEDIA_KIT_LIBS_ENABLE_ANIMEJANAI ON)
 include(flutter/generated_plugins.cmake)
 
