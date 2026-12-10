@@ -8,7 +8,7 @@
 [![Flutter](https://img.shields.io/badge/Flutter-3.44.9-02569B?logo=flutter&logoColor=white)](https://flutter.dev/)
 [![Dart](https://img.shields.io/badge/Dart-%3E%3D3.8%20%3C%3D4.0-0175C2?logo=dart&logoColor=white)](https://dart.dev/)
 [![Release](https://img.shields.io/github/v/release/AniBakaBaka/AniBaka?logo=github)](https://github.com/AniBakaBaka/AniBaka/releases)
-[![CI](https://github.com/AniBakaBaka/AniBaka/actions/workflows/dart.yml/badge.svg)](https://github.com/AniBakaBaka/AniBaka/actions/workflows/dart.yml)
+[![CI](https://github.com/AniBakaBaka/AniBaka/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AniBakaBaka/AniBaka/actions/workflows/ci.yml)
 [![Downloads](https://img.shields.io/github/downloads/AniBakaBaka/AniBaka/total?logo=github)](https://github.com/AniBakaBaka/AniBaka/releases)
 [![Stars](https://img.shields.io/github/stars/AniBakaBaka/AniBaka?style=flat&logo=github)](https://github.com/AniBakaBaka/AniBaka/stargazers)
 [![License](https://img.shields.io/badge/License-GPLv3-blue.svg?logo=gnu&logoColor=white)](LICENSE)
