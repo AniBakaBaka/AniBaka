@@ -1,37 +1,38 @@
 /// Video URL extraction and validation utilities.
 abstract final class VideoUrlExtractor {
   /// Literal HTTP(S) and protocol-relative URLs in page content.
-  static final _directPattern = RegExp(
-    r'''(?:https?:)?//[^\s"'<>\\]+''',
-    caseSensitive: false,
-  );
-  static final _escapedPattern = RegExp(
-    r'''(?:https?:)?(?:/|\\/|\\u002f){2}(?:[^\s"'<>\\&]|&(?!quot;)|\\(?:/|u0026|u002f))+''',
+  static final _linkPattern = RegExp(
+    r'''(?:https?:)?(?:/|\\/|\\u002f){2}(?:[^\s"'<>\\&]|&(?!(?:quot|apos|#34|#39|#x22|#x27);)|\\(?:/|u0026|u002f))+''',
     caseSensitive: false,
   );
 
-  static final _videoExtRegex = RegExp(
+  // The WebView observer uses the same path and query patterns on browser URLs.
+  static final videoFilePath = RegExp(
     r'\.(?:mp4|flv|mkv|avi|ts|mknvideo)$',
     caseSensitive: false,
   );
 
-  static final _nonVideoRegex = RegExp(
-    r'(?:adposter|advertisement|/ads?/|ad\.m[3p][48u]|poster|thumbnail|tplv-|~tplv|byteimg\.com/(?!tos-|x-signature)|loading\.|ploading|(?:pre|mid|post)roll|commercial|promo\.|banner|\.(?:jpe?g|png|webp|gif|bmp|svg|ico)(?:[?#/&]|$))',
+  static final nonMediaPath = RegExp(
+    r'advertisement|/ads?/|ad\.(?:mp4|m3u8)|poster|thumbnail|tplv-|~tplv|loading\.|ploading|(?:pre|mid|post)roll|commercial|promo\.|banner|\.(?:jpe?g|png|webp|gif|bmp|svg|ico)(?:/|$)',
     caseSensitive: false,
   );
 
-  static final _cdnSignedRegex = RegExp(
-    r'(?:/video/tos/|/tos-cn-v-|sign\.bytetos|sign\.byteimg|bytefcdn|bot-workflow-sign\.byteimg\.com|xhscdn\.com|douyinvod\.com|bytedance|byteimg\.com/(?:tos-|x-signature)|[?&]verify=\d{9,}|x-amz-signature=|x-amz-algorithm=|x-amz-credential=|groupvideo\.photo\.qq\.com|photo\.qq\.com|dis_k=|dis_t=|ctyunxs\.cn|AWSAccessKeyId=)',
+  static final _cdnHost = RegExp(
+    r'(?:^|\.)(?:xhscdn\.com|douyinvod\.com|photo\.qq\.com|ctyunxs\.cn)$'
+    r'|sign\.byte(?:tos|img)|bytefcdn|bytedance',
+  );
+  static final _signatureQuery = RegExp(
+    r'(?:^|&)(?:(?:x-amz-(?:signature|algorithm|credential)|dis_[kt]|AWSAccessKeyId)=[^&]+'
+    r'|verify=\d{9,}|sign=[^&]+(?::|%3a)\d{9,}(?:&|$))',
     caseSensitive: false,
   );
 
-  /// `sign=<签名>:<时间戳>` 形式。
-  static final _expiringSignRegex = RegExp(r'^.+:\d{9,}$');
+  static final mimeQuery = RegExp(
+    r'(?:^|&)mime(?:_type)?=(image|video)(?:/|%2f|&|$)',
+    caseSensitive: false,
+  );
 
-  /// `verify=<unix 时间戳>-<签名>` 形式（如 31dm CDN）。
-  static final _verifyParamRegex = RegExp(r'^\d{9,}');
-
-  static final _playlistQuery = RegExp(
+  static final playlistQuery = RegExp(
     r'(?:^|&)(?:type=m3u8|mode=playlist)(?:&|$)',
     caseSensitive: false,
   );
@@ -39,9 +40,9 @@ abstract final class VideoUrlExtractor {
   static bool _isPlaylist(Uri uri, String path) =>
       path.endsWith('.m3u8') ||
       path.contains('/index/listres/') ||
-      _playlistQuery.hasMatch(uri.query) ||
+      playlistQuery.hasMatch(uri.query) ||
       path.contains('/hls/') &&
-          !path.substring(path.lastIndexOf('/') + 1).contains('.');
+          path.indexOf('.', path.lastIndexOf('/') + 1) < 0;
 
   static bool isHlsUrl(String url) {
     final uri = Uri.tryParse(url);
@@ -49,9 +50,17 @@ abstract final class VideoUrlExtractor {
   }
 
   static bool isSignedCdnUrl(String url) {
-    return _cdnSignedRegex.hasMatch(url) ||
-        _hasExpiringSign(url, url.toLowerCase());
+    final uri = Uri.tryParse(url);
+    return uri != null && _isSignedCdn(uri, uri.path.toLowerCase());
   }
+
+  static bool _isSignedCdn(Uri uri, String path) =>
+      _cdnHost.hasMatch(uri.host) ||
+      path.contains('/video/tos/') ||
+      path.contains('/tos-cn-v-') ||
+      (uri.host == 'byteimg.com' || uri.host.endsWith('.byteimg.com')) &&
+          (path.startsWith('/tos-') || path.startsWith('/x-signature')) ||
+      _signatureQuery.hasMatch(uri.query);
 
   /// 按需生成 / 临时缓存形态的媒体路径：`/temp/2607/01.mp4`、`/cache/...`、
   /// `/dlink/...` 等。
@@ -64,30 +73,7 @@ abstract final class VideoUrlExtractor {
   );
 
   static bool isOnDemandMediaPath(String url) {
-    if (url.isEmpty) return false;
-    final path = Uri.tryParse(url)?.path;
-    if (path == null || path.isEmpty) return false;
-    return _onDemandPathRegex.hasMatch(path);
-  }
-
-  /// query 中是否带过期型签名参数：
-  /// - `sign=<签名>:<时间戳>`
-  /// - `verify=<时间戳>-<签名>`（如 31dm）
-  static bool _hasExpiringSign(String url, String lower) {
-    if (!lower.contains('sign=') && !lower.contains('verify=')) return false;
-    try {
-      final uri = Uri.parse(url);
-      for (final entry in uri.queryParameters.entries) {
-        final key = entry.key.toLowerCase();
-        if (key == 'sign' && _expiringSignRegex.hasMatch(entry.value)) {
-          return true;
-        }
-        if (key == 'verify' && _verifyParamRegex.hasMatch(entry.value)) {
-          return true;
-        }
-      }
-    } catch (_) {}
-    return false;
+    return _onDemandPathRegex.hasMatch(Uri.tryParse(url)?.path ?? '');
   }
 
   static VideoUrlKind classify(String url) {
@@ -98,18 +84,22 @@ abstract final class VideoUrlExtractor {
       return VideoUrlKind.nonMedia;
     }
     final path = uri.path.toLowerCase();
-    final lower = url.toLowerCase();
-    if (lower.contains('mime=image') || lower.contains('image/')) {
+    final mime = mimeQuery.firstMatch(uri.query)?[1]?.toLowerCase();
+    if (mime == 'image' || path.contains('/image/')) {
       return VideoUrlKind.nonMedia;
     }
     if (path.contains('/index/listres/')) return VideoUrlKind.playlist;
-    final signed = isSignedCdnUrl(url);
-    if (!signed && _nonVideoRegex.hasMatch(url)) return VideoUrlKind.nonMedia;
+    final signed = _isSignedCdn(uri, path);
+    if (!signed &&
+        (nonMediaPath.hasMatch(path) ||
+            uri.host == 'byteimg.com' ||
+            uri.host.endsWith('.byteimg.com'))) {
+      return VideoUrlKind.nonMedia;
+    }
     if (_isPlaylist(uri, path)) return VideoUrlKind.playlist;
     if (signed ||
-        _videoExtRegex.hasMatch(path) ||
-        lower.contains('mime_type=video') ||
-        lower.contains('mime=video') ||
+        videoFilePath.hasMatch(path) ||
+        mime == 'video' ||
         _storageHost.hasMatch(uri.host)) {
       return VideoUrlKind.video;
     }
@@ -156,10 +146,7 @@ abstract final class VideoUrlExtractor {
   /// Encoded values and player query parameters must be handled by the rule.
   static String extractBest(String content, String pageUrl) {
     String? first;
-    final pattern = content.contains(r'\') || content.contains('&quot;')
-        ? _escapedPattern
-        : _directPattern;
-    for (final match in pattern.allMatches(content)) {
+    for (final match in _linkPattern.allMatches(content)) {
       final raw = _normalizeUrlText(match[0]!);
       final url = raw.startsWith('//') ? toAbsolute(raw, pageUrl) : raw;
       switch (classify(url)) {
@@ -207,12 +194,11 @@ abstract final class VideoUrlExtractor {
 
 enum VideoUrlKind { playlist, video, nonMedia, unknown }
 
-final _torrentUrlPattern = RegExp(
-  r'^magnet:|\.torrent(?:[?#&]|$)',
-  caseSensitive: false,
-);
-
-bool isTorrentLink(String value) => _torrentUrlPattern.hasMatch(value.trim());
+bool isTorrentLink(String value) {
+  final uri = Uri.tryParse(value.trim());
+  return uri != null &&
+      (uri.isScheme('magnet') || uri.path.toLowerCase().endsWith('.torrent'));
+}
 
 /// 线路 token / 媒体 URL 的就绪分类。
 enum MediaTokenKind {

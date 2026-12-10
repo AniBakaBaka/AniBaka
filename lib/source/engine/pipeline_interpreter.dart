@@ -3,13 +3,13 @@ import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_run.dart';
 import 'package:baka/source/engine/pipeline_values.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
+import 'package:baka/source/html_parser.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/video_url_extractor.dart';
 
 import 'pipeline_catalog_steps.dart' as catalog;
-import 'pipeline_document_steps.dart';
 import 'pipeline_media_steps.dart' as media;
 import 'pipeline_transform_steps.dart' as transforms;
 
@@ -72,26 +72,55 @@ class PipelineInterpreter {
     );
   }
 
-  Future<bool?> _runSteps(List<PipelineStep> steps, PipelineRun ctx) async {
-    // 有收集步骤时看是否命中，重复 ID 也算命中。其余分支看当前值。
+  Future<void> _runSteps(List<PipelineStep> steps, PipelineRun ctx) async {
+    final stack = <_First>[];
+    var current = steps.iterator;
+    // null 表示当前分支只转换值，false 表示收集过但没有命中。
     bool? matched;
-    for (final step in steps) {
+    while (true) {
       SourceOperation.check();
+      if (!current.moveNext()) {
+        if (stack.isEmpty) return;
+        final choice = stack.last;
+        if (!(matched ?? _hasValue(ctx.value))) {
+          choice.restore();
+          if (matched == false) choice.missedCollection = true;
+          if (choice.branches.moveNext()) {
+            current = choice.branches.current.iterator;
+            matched = null;
+            continue;
+          }
+          ctx.value = '';
+          matched = choice.missedCollection ? false : null;
+        }
+        if (matched != true) matched = choice.parentMatch ?? matched;
+        current = stack.removeLast().resume;
+        continue;
+      }
+      final step = current.current;
       bool? produced;
       switch (step.op) {
         case 'first':
-          produced = await _runFirst(step.branches, ctx);
+          final branches = step.branches.iterator;
+          if (branches.moveNext()) {
+            stack.add(_First(current, branches, matched, ctx.checkpoint()));
+            current = branches.current.iterator;
+            matched = null;
+          } else {
+            ctx.value = '';
+          }
         case 'template':
           ctx.value = ctx.render(step.str('value') ?? '');
         case 'setVar':
-          ctx.vars[step.str('name') ?? '_'] = ctx.render(
-            step.str('value') ?? '',
+          ctx.setVar(
+            step.str('name') ?? '_',
+            ctx.render(step.str('value') ?? ''),
           );
         case 'query':
           transforms.readQuery(step, ctx);
         case 'fetch':
         case 'follow':
-          await fetchDocument(step, ctx);
+          await ctx.fetchDocument(step);
         case 'delay':
           final ms = step.intValue('ms') ?? step.intValue('delay') ?? 0;
           if (ms > 0) {
@@ -107,7 +136,7 @@ class PipelineInterpreter {
         case 'crypto':
           ctx.value = transforms.transform(step, ctx);
         case 'json':
-          ctx.value = jsonPath(ctx.json, step.str('path') ?? '');
+          ctx.value = readJsonPath(ctx.json, step.str('path') ?? '');
         case 'pick':
           transforms.pick(step, ctx);
         case 'baseN':
@@ -117,9 +146,9 @@ class PipelineInterpreter {
         case 'maccmsVerify':
           await media.macCmsVerify(step, ctx);
         case 'searchList':
-          produced = ctx.addSeries(catalog.searchList(step, ctx));
+          produced = ctx.addSeries(searchList(step, ctx));
         case 'episodes':
-          produced = ctx.addSources(catalog.htmlEpisodes(step, ctx));
+          produced = ctx.addSources(htmlEpisodes(step, ctx));
         case 'torrentRecords':
           produced = catalog.collectTorrentRecords(step, ctx);
         case 'jsonSeries':
@@ -156,58 +185,23 @@ class PipelineInterpreter {
       }
       if (produced != null) matched = produced || matched == true;
     }
-    SourceOperation.check();
-    return matched;
   }
 
-  Future<bool?> _runFirst(
-    List<List<PipelineStep>> branches,
-    PipelineRun ctx,
-  ) async {
-    final input = ctx.value;
-    final page = ctx.loadedUrl;
-    final mediaOptions = ctx.media;
-    final variables = Map.of(ctx.vars);
-    for (final branch in branches) {
-      // Dart may resume awaiters synchronously. Yield in both directions for
-      // deeply nested rules, including when a step throws.
-      try {
-        final collected = await Future.microtask(() => _runSteps(branch, ctx));
-        if (collected ?? _isNonEmpty(ctx.value)) return collected;
-      } finally {
-        await null;
-      }
-      ctx.value = input;
-      ctx.loadedUrl = page;
-      ctx.media = mediaOptions;
-      ctx.vars
-        ..clear()
-        ..addAll(variables);
-    }
-    ctx.value = '';
-    return null;
-  }
+  bool _hasValue(Object? value) => switch (value) {
+    null => false,
+    String() => value.trim().isNotEmpty,
+    List() => value.isNotEmpty,
+    Map() => value.isNotEmpty,
+    _ => true,
+  };
+}
 
-  bool _isNonEmpty(Object? value) {
-    if (value == null) return false;
-    if (value is String) return value.trim().isNotEmpty;
-    if (value is List) return value.isNotEmpty;
-    if (value is Map) return value.isNotEmpty;
-    return true;
-  }
+class _First {
+  _First(this.resume, this.branches, this.parentMatch, this.restore);
 
-  /// 渲染字符串模板：把 `{name}` 替换为 [resolve] 的返回值（`null` 视为空串），
-  /// 并做 URL 编码（除非用 `{name:raw}`）。
-  static String renderTemplate(
-    String template,
-    String? Function(String) resolve,
-  ) => renderRuleTemplate(template, resolve);
-
-  static Object? jsonPath(Object? value, String path) =>
-      readJsonPath(value, path);
-
-  static String decodeMappedBase64(
-    String encoded,
-    Map<String, String> charMap,
-  ) => transforms.decodeMappedBase64(encoded, charMap);
+  final Iterator<PipelineStep> resume;
+  final Iterator<List<PipelineStep>> branches;
+  final bool? parentMatch;
+  final void Function() restore;
+  bool missedCollection = false;
 }

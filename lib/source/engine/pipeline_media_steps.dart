@@ -8,6 +8,7 @@ import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/video_url_extractor.dart';
 import 'package:crypto/crypto.dart';
 import 'package:encrypt/encrypt.dart' as enc;
+import 'package:http_parser/http_parser.dart' show CaseInsensitiveMap;
 
 import 'pipeline_catalog_steps.dart' as catalog;
 import 'pipeline_transform_steps.dart' as transforms;
@@ -50,7 +51,7 @@ Future<bool> macCmsSuggest(PipelineStep step, PipelineRun ctx) async {
   final base = ctx.baseUrl;
   final mid = step.str('mid') ?? '1';
   final limit = step.str('limit') ?? '20';
-  final keyword = ctx.vars['keyword'] ?? '';
+  final keyword = ctx.resolve('keyword') ?? '';
 
   final headers = <String, String>{
     'X-Requested-With': 'XMLHttpRequest',
@@ -227,20 +228,24 @@ Future<String?> _macCmsVerifyCheck(
 /// `jsonPath`：headers 对象在 JSON 中的点路径（如 `data.headers`）。
 /// `headers`：可选的静态头，会与动态头合并（动态头优先）。
 /// `remove`：要从媒体请求头里去掉的字段（如第三方 CDN 不接受站点 Referer）；
-/// 记为空白值，由适配器合并规则头后统一剔除。
+/// 空值标记会在适配器生成媒体请求头时剔除。
 void setMediaHeaders(PipelineStep step, PipelineRun ctx) {
   final staticHeaders = ctx.renderMap(step.params['headers']);
-  final path = step.str('jsonPath') ?? '';
-  final dynamicHeaders = path.isEmpty ? null : readJsonPath(ctx.json, path);
+  final headers = CaseInsensitiveMap<String>.from(
+    staticHeaders.isEmpty ? ctx.media.headers : staticHeaders,
+  );
+  final path = step.str('jsonPath');
+  final dynamicHeaders = path == null ? null : readJsonPath(ctx.json, path);
+  if (dynamicHeaders is Map) {
+    for (final entry in dynamicHeaders.entries) {
+      headers[entry.key.toString()] = entry.value?.toString() ?? '';
+    }
+  }
+  for (final name in step.strList('remove').map((name) => name.trim())) {
+    if (name.isNotEmpty) headers[name] = '';
+  }
   ctx.media = (
-    headers: {
-      ...staticHeaders.isEmpty ? ctx.media.headers : staticHeaders,
-      if (dynamicHeaders is Map)
-        for (final entry in dynamicHeaders.entries)
-          entry.key.toString(): entry.value?.toString() ?? '',
-      for (final name in step.strList('remove').map((name) => name.trim()))
-        if (name.isNotEmpty) name: '',
-    },
+    headers: headers,
     cookieNames: step.params.containsKey('cookieNames')
         ? step.strList('cookieNames')
         : ctx.media.cookieNames,
@@ -281,7 +286,7 @@ void playerDecrypt(PipelineStep step, PipelineRun ctx) {
 
   try {
     final idPrefix = step.str('idPrefix') ?? 'now_';
-    final document = ctx.htmlParser.documentFor(html);
+    final document = ctx.document;
     String stripPrefix(String id) =>
         id.startsWith(idPrefix) ? id.substring(idPrefix.length) : id;
     final viewportSelector = step.str('viewportSelector');

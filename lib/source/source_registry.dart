@@ -17,7 +17,9 @@ class AdapterDescriptor {
   final RegExp? _idPattern;
 
   int resolveNumericId(String seriesId) {
-    final id = _idPattern?.firstMatch(seriesId)?.group(1) ?? seriesId;
+    final id =
+        _idPattern?.firstMatch(Uri.tryParse(seriesId)?.path ?? '')?[1] ??
+        seriesId;
     return int.tryParse(id) ?? stableSourceId(id);
   }
 }

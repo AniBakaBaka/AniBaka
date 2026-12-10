@@ -15,6 +15,7 @@ import 'package:baka/playback/domain/playback_request.dart' show PlaybackMedia;
 import 'package:baka/playback/data/playback_settings.dart';
 import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_interpreter.dart';
+import 'package:baka/source/engine/pipeline_values.dart';
 import 'package:baka/source/hls/hls_ad_filter.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
 import 'package:baka/source/hls/hls_proxy.dart';
@@ -620,10 +621,8 @@ class SourceAdapter implements PipelineHost {
       'mediaUrl': mediaUrl,
       ...mediaUri.queryParameters,
     };
-    String render(Object? template) => PipelineInterpreter.renderTemplate(
-      template.toString(),
-      (name) => variables[name],
-    );
+    String render(Object? template) =>
+        renderRuleTemplate(template.toString(), (name) => variables[name]);
     if (step.params['variables'] case final Map declared) {
       for (final entry in declared.entries) {
         variables[entry.key.toString()] = render(entry.value);

@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:baka/playback/domain/playback_episode.dart';
 
 class Series {
@@ -62,55 +64,25 @@ class PlaybackCatalog {
   }
 
   factory PlaybackCatalog.fromSources(List<Source> sources) {
-    final prefix = <_EpisodeSlot>[];
-    Map<int, _EpisodeSlot>? sparse;
-    for (var line = 0; line < sources.length; line++) {
-      final episodes = sources[line].episodes;
-      for (var i = 0; i < episodes.length; i++) {
-        final episode = episodes[i];
+    final byNumber = SplayTreeMap<int, PlaybackEpisode>();
+    // Earlier lines own the title. Within a line the last duplicate wins.
+    for (var line = sources.length - 1; line >= 0; line--) {
+      for (final (position, episode) in sources[line].episodes.indexed) {
         if (episode.episodeId.isEmpty) continue;
-        final index = episode.episode >= 0 ? episode.episode : i;
-        final _EpisodeSlot slot;
-        if (index < prefix.length) {
-          slot = prefix[index];
-        } else if (index == prefix.length && sparse == null) {
-          slot = _EpisodeSlot(line, sources.length);
-          prefix.add(slot);
-        } else {
-          // Freeze the contiguous prefix at the first gap. Large episode
-          // numbers then cost one occupied slot each.
-          slot = (sparse ??= {}).putIfAbsent(
-            index,
-            () => _EpisodeSlot(line, sources.length),
-          );
-        }
-        slot.lines[line] = episode.episodeId;
-        // The line that introduced an episode owns its title.
-        if (slot.owner == line) slot.title = episode.name;
+        final number = episode.episode >= 0 ? episode.episode : position;
+        final lines =
+            byNumber[number]?.lines ?? List.filled(sources.length, '');
+        lines[line] = episode.episodeId;
+        byNumber[number] = PlaybackEpisode(title: episode.name, lines: lines);
       }
     }
-    if (prefix.isEmpty && sparse == null) return empty;
-    final indexes = sparse?.keys.toList()?..sort();
+    if (byNumber.isEmpty) return empty;
     return PlaybackCatalog(
-      episodes: [
-        for (final slot in prefix) slot.toEpisode(),
-        if (indexes != null)
-          for (final index in indexes) sparse![index]!.toEpisode(),
-      ],
+      episodes: byNumber.values.toList(),
       sourceNames: [
         for (var i = 0; i < sources.length; i++)
           sources[i].sourceName ?? '线路${i + 1}',
       ],
     );
   }
-}
-
-class _EpisodeSlot {
-  _EpisodeSlot(this.owner, int lineCount) : lines = List.filled(lineCount, '');
-
-  final int owner;
-  final List<String> lines;
-  String title = '';
-
-  PlaybackEpisode toEpisode() => PlaybackEpisode(title: title, lines: lines);
 }

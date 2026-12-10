@@ -27,13 +27,7 @@ class PipelineStep {
     },
     switch (json['branches']) {
       final List raw => List.unmodifiable(
-        raw.whereType<List>().map(
-          (branch) => List<PipelineStep>.unmodifiable(
-            branch.whereType<Map>().map(
-              (step) => PipelineStep.fromJson(step.cast<String, dynamic>()),
-            ),
-          ),
-        ),
+        raw.whereType<List>().map(_parseSteps),
       ),
       _ => const <List<PipelineStep>>[],
     },
@@ -73,6 +67,14 @@ class PipelineStep {
     _ => const [],
   };
 }
+
+List<PipelineStep> _parseSteps(Object? value) => value is List
+    ? List.unmodifiable(
+        value.whereType<Map>().map(
+          (step) => PipelineStep.fromJson(step.cast<String, dynamic>()),
+        ),
+      )
+    : const [];
 
 /// 一个完整的 v2 源规则。
 class SourceRule {
@@ -142,13 +144,6 @@ class SourceRule {
     Object? field(String key) => pipeline != null && pipeline.containsKey(key)
         ? pipeline[key]
         : json[key];
-    List<PipelineStep> steps(Object? value) => value is List
-        ? List.unmodifiable(
-            value.whereType<Map>().map(
-              (step) => PipelineStep.fromJson(step.cast<String, dynamic>()),
-            ),
-          )
-        : const [];
 
     return SourceRule(
       id: (json['id'] as String?)?.trim() ?? '',
@@ -167,9 +162,9 @@ class SourceRule {
         final List raw => List.unmodifiable(raw.map((e) => e.toString())),
         _ => const [],
       },
-      search: steps(field('search')),
-      detail: steps(field('detail')),
-      play: steps(field('play')),
+      search: _parseSteps(field('search')),
+      detail: _parseSteps(field('detail')),
+      play: _parseSteps(field('play')),
       useWebview: field('useWebview') == true,
       nativeWebviewUserAgent: field('nativeWebviewUserAgent') == true,
       stayOnSource: field('stayOnSource') == true,

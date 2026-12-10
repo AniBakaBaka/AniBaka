@@ -44,20 +44,3 @@ class FakeHost implements PipelineHost {
     String? stopWhenVisible,
   }) async => '';
 }
-
-class FakeWebviewHost extends FakeHost {
-  FakeWebviewHost(this.render);
-
-  final String Function(String url, bool Function(String)? isReady) render;
-
-  @override
-  bool get allowWebview => true;
-
-  @override
-  Future<String> renderWithWebview(
-    String url, {
-    bool Function(String)? isReady,
-    Duration timeout = const Duration(seconds: 30),
-    Duration settleDelay = Duration.zero,
-  }) async => render(url, isReady);
-}

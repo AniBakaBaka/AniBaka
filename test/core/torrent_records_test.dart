@@ -1,4 +1,5 @@
 import 'package:baka/source/engine/pipeline_interpreter.dart';
+import 'package:baka/source/engine/pipeline_values.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:test/test.dart';
 
@@ -91,7 +92,7 @@ void main() {
   test('普通模板和种子查询模板各自保留空格和加号的编码约定', () async {
     const title = 'A B+C';
     expect(
-      PipelineInterpreter.renderTemplate(
+      renderRuleTemplate(
         '{title}/{title:raw}/{missing}',
         (key) => key == 'title' ? title : null,
       ),

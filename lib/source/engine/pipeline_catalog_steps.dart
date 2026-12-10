@@ -1,9 +1,6 @@
-import 'package:baka/core/app_logger.dart';
-import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_run.dart';
 import 'package:baka/source/engine/pipeline_values.dart';
 import 'package:baka/source/engine/torrent_records.dart';
-import 'package:baka/source/html_parser.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/video_url_extractor.dart';
@@ -11,72 +8,11 @@ import 'package:baka/utils/title_matcher.dart';
 
 final RegExp _httpSchemePattern = RegExp(r'^https?://', caseSensitive: false);
 
-Iterable<Series> searchList(PipelineStep step, PipelineRun ctx) sync* {
-  if (ctx.currentString.isEmpty) return;
-  final document = ctx.htmlParser.documentFor(ctx.currentString);
-  final verificationSelector = step.str('verificationSelector');
-  if (verificationSelector != null &&
-      verificationSelector.isNotEmpty &&
-      document.querySelector(verificationSelector) != null) {
-    final page = Uri.tryParse(ctx.pageUrl);
-    final source = Uri.tryParse(ctx.baseUrl);
-    if (page != null &&
-        (page.scheme == 'https' || page.scheme == 'http') &&
-        page.host.isNotEmpty &&
-        page.scheme == source?.scheme &&
-        page.authority == source?.authority) {
-      throw SourceSearchVerificationRequired(page);
-    }
-  }
-  RegExp? namePattern;
-  final nameFilter = step.str('nameFilter') ?? '';
-  if (nameFilter.isNotEmpty) {
-    try {
-      namePattern = pipelineRegExp(nameFilter);
-    } on FormatException catch (e) {
-      Log.w('Pipeline', 'nameFilter 错误: $e');
-    }
-  }
-  yield* HtmlParser.parseSearchResults(
-    document,
-    baseUrl: ctx.resolutionBase,
-    selectors: step.strList('selectors'),
-    detailPattern: step.str('detailPattern'),
-    listXPath: step.str('listXPath'),
-    nameXPath: step.str('nameXPath') ?? '',
-    linkXPath: step.str('linkXPath') ?? '',
-    linkSelector: step.str('linkSelector'),
-    titleSelector: step.str('titleSelector'),
-    titleAttr: step.str('titleAttr') ?? 'text',
-    imageSelector: step.str('imageSelector'),
-    imageAttr: step.str('imageAttr') ?? 'src',
-    nameFilter: namePattern,
-    keyword: step.flag('keywordMatch') ? ctx.vars['keyword'] ?? '' : '',
-  );
-}
-
-Iterable<Source> htmlEpisodes(PipelineStep step, PipelineRun ctx) {
-  if (ctx.currentString.isEmpty) return const [];
-  final pattern = step.str('episodeNumberPattern');
-  final sources = HtmlParser.parseSources(
-    ctx.htmlParser.documentFor(ctx.currentString),
-    baseUrl: ctx.resolutionBase,
-    listSelectors: step.strList('listSelectors'),
-    tabSelectors: step.strList('tabSelectors'),
-    tabAttr: step.str('tabAttr') ?? 'text',
-    roadsXPath: step.str('roadsXPath'),
-    itemsXPath: step.str('itemsXPath') ?? '',
-    reverseEpisodes: step.flag('reverseEpisodes'),
-    episodeNumberPattern: pattern == null ? null : pipelineRegExp(pattern),
-  );
-  return step.flag('reverse') ? sources.reversed : sources;
-}
-
 bool collectTorrentRecords(PipelineStep step, PipelineRun ctx) {
   final html = ctx.currentString;
   if (html.trim().isEmpty) return false;
   final parser = TorrentRecordParser(
-    document: ctx.htmlParser.documentFor(html),
+    document: ctx.document,
     params: step.params,
     baseUrl: ctx.baseUrl,
     pageUrl: ctx.resolutionBase,
@@ -119,7 +55,7 @@ Iterable<Series> jsonSeries(
   final keywordMatch = step.flag('keywordMatch');
   final caseSensitive = keywordMatch && step.flag('caseSensitive');
   final rawKeyword = keywordMatch || suggest
-      ? (ctx.vars['keyword'] ?? '').trim()
+      ? (ctx.resolve('keyword') ?? '').trim()
       : '';
   final keyword = caseSensitive ? rawKeyword : rawKeyword.toLowerCase();
   late final fingerprint = TitleFingerprint(keyword);

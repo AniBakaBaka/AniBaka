@@ -1,221 +1,270 @@
-import 'dart:collection';
-import 'package:html/dom.dart' show Document, Element, Text;
-import 'package:html/parser.dart' as html_parser;
-import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
+import 'package:baka/core/app_logger.dart';
+import 'package:baka/source/engine/pipeline_host.dart';
+import 'package:baka/source/engine/pipeline_run.dart';
+import 'package:baka/source/engine/pipeline_values.dart';
 import 'package:baka/source/models/source.dart';
+import 'package:baka/source/models/source_rule.dart';
+import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/video_url_extractor.dart';
+import 'package:collection/collection.dart';
+import 'package:html/dom.dart' show Document, Element, Text;
+import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 
-/// Shared HTML parsing. Each pipeline execution owns one last-page cache.
-class HtmlParser {
-  String? _html;
-  Document? _document;
-
-  Document documentFor(String html) {
-    if (!identical(html, _html)) {
-      _document = html_parser.parse(html);
-      _html = html;
-    }
-    return _document!;
-  }
-
-  static Iterable<Series> parseSearchResults(
-    Document doc, {
-    required String baseUrl,
-    List<String> selectors = const [],
-    String? detailPattern,
-    String? listXPath,
-    String nameXPath = '',
-    String linkXPath = '',
-    String? linkSelector,
-    String? titleSelector,
-    String titleAttr = 'text',
-    String? imageSelector,
-    String imageAttr = 'src',
-    RegExp? nameFilter,
-    String keyword = '',
-  }) sync* {
-    final needle = keyword.toLowerCase();
-    String titleFor(String name) {
-      final match = nameFilter?.firstMatch(name);
-      if (match != null && match.groupCount > 0) {
-        final title = match[1]?.trim();
-        if (title != null && title.isNotEmpty) name = title;
-      }
-      return needle.isEmpty || name.toLowerCase().contains(needle) ? name : '';
-    }
-
-    if (listXPath != null && listXPath.isNotEmpty) {
-      final nodes = doc.documentElement!.queryXPath(listXPath).nodes;
-      for (final node in nodes) {
-        final link = linkXPath.isEmpty ? node : node.queryXPath(linkXPath).node;
-        final href = _href(link?.node.attributes['href'], detailPattern);
-        if (href.isEmpty) continue;
-        final seriesId = VideoUrlExtractor.toAbsolute(href, baseUrl);
-        if (seriesId.isEmpty) continue;
-        final name =
-            (nameXPath.isEmpty
-                    ? node.node.text
-                    : node.queryXPath(nameXPath).node?.text)
-                ?.trim() ??
-            '';
-        final title = titleFor(name);
-        if (title.isNotEmpty) yield Series(seriesId, title);
-      }
-      return;
-    }
-    for (final selector in selectors) {
-      if (selector.trim().isEmpty) continue;
-      var found = false;
-      for (final row in doc.querySelectorAll(selector)) {
-        final link = _select(
-          row,
-          linkSelector ?? (row.localName == 'a' ? '' : 'a[href]'),
-        );
-        final href = _href(link?.attributes['href'], detailPattern);
-        if (href.isEmpty) continue;
-        final title = titleSelector == null || titleSelector == linkSelector
-            ? link
-            : _select(row, titleSelector);
-        final name = _value(title, titleAttr);
-        if (name.isEmpty) continue;
-        final id = VideoUrlExtractor.toAbsolute(href, baseUrl);
-        if (id.isEmpty) continue;
-        final image = imageSelector == null
-            ? null
-            : imageSelector == titleSelector
-            ? title
-            : _select(row, imageSelector);
-        final src = _value(image, imageAttr);
-        found = true;
-        final selectedTitle = titleFor(name);
-        if (selectedTitle.isEmpty) continue;
-        yield Series(
-          id,
-          selectedTitle,
-          image: src.isEmpty
-              ? null
-              : VideoUrlExtractor.toAbsolute(src, baseUrl),
-        );
-      }
-      if (found) return;
+Iterable<Series> searchList(PipelineStep step, PipelineRun ctx) sync* {
+  if (ctx.currentString.isEmpty) return;
+  final doc = ctx.document;
+  final verificationSelector = step.str('verificationSelector');
+  if (verificationSelector != null &&
+      verificationSelector.isNotEmpty &&
+      doc.querySelector(verificationSelector) != null) {
+    final page = Uri.tryParse(ctx.pageUrl);
+    final source = Uri.tryParse(ctx.baseUrl);
+    if (page != null &&
+        (page.scheme == 'https' || page.scheme == 'http') &&
+        page.host.isNotEmpty &&
+        page.scheme == source?.scheme &&
+        page.authority == source?.authority) {
+      throw SourceSearchVerificationRequired(page);
     }
   }
-
-  static Element? _select(Element element, String selector) =>
-      selector.isEmpty ? element : element.querySelector(selector);
-
-  static String _value(Element? element, String attr) =>
-      (switch (attr) {
-        'text' => element?.text,
-        'ownText' =>
-          element?.nodes.whereType<Text>().map((node) => node.text).join(),
-        _ => element?.attributes[attr],
-      })?.trim() ??
-      '';
-
-  static String _href(String? value, [String? pattern]) {
-    final href = value?.trim() ?? '';
-    if (href.startsWith('#') ||
-        href.toLowerCase().startsWith('javascript:') ||
-        pattern != null && !href.contains(pattern)) {
-      return '';
+  RegExp? namePattern;
+  final nameFilter = step.str('nameFilter') ?? '';
+  if (nameFilter.isNotEmpty) {
+    try {
+      namePattern = pipelineRegExp(nameFilter);
+    } on FormatException catch (e) {
+      Log.w('Pipeline', 'nameFilter 错误: $e');
     }
-    return href;
+  }
+  final baseUrl = ctx.resolutionBase;
+  late final pageBase = Uri.tryParse(baseUrl);
+  String absolute(String link) =>
+      VideoUrlExtractor.toAbsolute(link, baseUrl, parsedBase: pageBase);
+  final detailPattern = step.str('detailPattern');
+  final listXPath = step.str('listXPath');
+  final needle = step.flag('keywordMatch')
+      ? (ctx.resolve('keyword') ?? '').toLowerCase()
+      : '';
+  String titleFor(String name) {
+    final match = namePattern?.firstMatch(name);
+    if (match != null && match.groupCount > 0) {
+      final title = match[1]?.trim();
+      if (title != null && title.isNotEmpty) name = title;
+    }
+    return needle.isEmpty || name.toLowerCase().contains(needle) ? name : '';
   }
 
-  static final _wsRegex = RegExp(r'\s+');
-
-  static List<Source> parseSources(
-    Document doc, {
-    required String baseUrl,
-    List<String> listSelectors = const [],
-    List<String> tabSelectors = const [],
-    String tabAttr = 'text',
-    String? roadsXPath,
-    String itemsXPath = '',
-    RegExp? episodeNumberPattern,
-    bool reverseEpisodes = false,
-  }) {
-    if (roadsXPath != null && roadsXPath.isNotEmpty) {
-      final sources = <Source>[];
-      for (final road in doc.documentElement!.queryXPath(roadsXPath).nodes) {
-        final links = road
-            .queryXPath(itemsXPath)
-            .nodes
-            .map((item) => item.node);
-        final episodes = _extractEpisodes(
-          links.whereType<Element>(),
-          baseUrl,
-          episodeNumberPattern,
-          reverse: reverseEpisodes,
-          xpath: true,
-        );
-        if (episodes.isNotEmpty) {
-          sources.add(Source(episodes, '播放列表${sources.length + 1}'));
-        }
+  if (listXPath != null && listXPath.isNotEmpty) {
+    final nameXPath = step.str('nameXPath') ?? '';
+    final linkXPath = step.str('linkXPath') ?? '';
+    final nodes = doc.documentElement!.queryXPath(listXPath).nodes;
+    for (final node in nodes) {
+      String? field(String xpath, [String? attribute]) {
+        final result = xpath.isEmpty ? null : node.queryXPath(xpath);
+        if (result != null && result.attrs.isNotEmpty) return result.attr;
+        final element = result == null ? node.node : result.node?.node;
+        return attribute == null
+            ? element?.text
+            : element?.attributes[attribute];
       }
-      return sources;
-    }
-    final labels = _findTabLabels(doc, tabSelectors, tabAttr);
 
-    for (final selector in listSelectors) {
+      final seriesId = absolute(_href(field(linkXPath, 'href'), detailPattern));
+      if (seriesId.isEmpty) continue;
+      final title = titleFor(field(nameXPath)?.trim() ?? '');
+      if (title.isNotEmpty) yield Series(seriesId, title);
+    }
+    return;
+  }
+  final linkSelector = step.str('linkSelector');
+  final titleSelector = step.str('titleSelector');
+  final titleAttr = step.str('titleAttr') ?? 'text';
+  final imageSelector = step.str('imageSelector');
+  final imageAttr = step.str('imageAttr') ?? 'src';
+  for (final selector in step.strList('selectors')) {
+    if (selector.trim().isEmpty) continue;
+    var found = false;
+    for (final row in doc.querySelectorAll(selector)) {
+      final link = _select(
+        row,
+        linkSelector ?? (row.localName == 'a' ? '' : 'a[href]'),
+      );
+      final href = _href(link?.attributes['href'], detailPattern);
+      if (href.isEmpty) continue;
+      final title = titleSelector == null || titleSelector == linkSelector
+          ? link
+          : _select(row, titleSelector);
+      final name = titleFor(_value(title, titleAttr));
+      if (name.isEmpty) continue;
+      final id = absolute(href);
+      if (id.isEmpty) continue;
+      final image = imageSelector == null
+          ? null
+          : imageSelector == titleSelector
+          ? title
+          : _select(row, imageSelector);
+      final src = _value(image, imageAttr);
+      found = true;
+      yield Series(id, name, image: src.isEmpty ? null : absolute(src));
+    }
+    if (found) return;
+  }
+}
+
+Iterable<Source> htmlEpisodes(PipelineStep step, PipelineRun ctx) {
+  if (ctx.currentString.isEmpty) return const [];
+  final doc = ctx.document;
+  final baseUrl = ctx.resolutionBase;
+  final pattern = step.str('episodeNumberPattern');
+  final episodeNumberPattern = pattern == null ? null : pipelineRegExp(pattern);
+  final reverseEpisodes = step.flag('reverseEpisodes');
+  final roadsXPath = step.str('roadsXPath');
+  final sources = <Source>[];
+  if (roadsXPath != null && roadsXPath.isNotEmpty) {
+    final itemsXPath = step.str('itemsXPath') ?? '';
+    for (final road in doc.documentElement!.queryXPath(roadsXPath).nodes) {
+      final links = road.queryXPath(itemsXPath).nodes.map((item) => item.node);
+      final episodes = _extractEpisodes(
+        links.whereType<Element>(),
+        baseUrl,
+        episodeNumberPattern,
+        reverse: reverseEpisodes,
+        xpath: true,
+      );
+      if (episodes.isNotEmpty) {
+        sources.add(Source(episodes, '播放列表${sources.length + 1}'));
+      }
+    }
+  } else {
+    final labels = _findTabLabels(
+      doc,
+      step.strList('tabSelectors'),
+      step.str('tabAttr') ?? 'text',
+    );
+
+    for (final selector in step.strList('listSelectors')) {
       if (selector.trim().isEmpty) continue;
       final containers = doc.querySelectorAll(selector);
-      if (containers.isEmpty) continue;
-
-      final sources = <Source>[];
-      final seen = HashSet<List<Episode>>(
-        equals: _sameEpisodeIds,
-        hashCode: (episodes) =>
-            Object.hashAll(episodes.map((e) => e.episodeId)),
-      );
+      final seen = EqualitySet<List<Episode>>(_episodeIds);
       for (final (index, container) in containers.indexed) {
         final episodes = _extractEpisodes(
-          container.querySelectorAll('a'),
+          container.querySelectorAll('a[href]'),
           baseUrl,
           episodeNumberPattern,
           reverse: reverseEpisodes,
         );
         if (episodes.isEmpty || !seen.add(episodes)) continue;
-        final label = index < labels.length ? labels[index] : '';
+        final label = labels.elementAtOrNull(index) ?? '';
         sources.add(
           Source(episodes, label.isEmpty ? '播放源 ${index + 1}' : label),
         );
       }
-      if (sources.isNotEmpty) return sources;
+      if (sources.isNotEmpty) break;
     }
-    return [];
   }
+  return step.flag('reverse') ? sources.reversed : sources;
+}
 
-  static bool _sameEpisodeIds(List<Episode> a, List<Episode> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i].episodeId != b[i].episodeId) return false;
+/// `select`：CSS 选择器取值；all=true 时可跟随 nextSelector 分页收集。
+Future<void> selectFromDocument(PipelineStep step, PipelineRun ctx) async {
+  final selector = step.str('css') ?? '';
+  final attr = step.str('attr') ?? 'text';
+  if (selector.isEmpty) {
+    ctx.value = '';
+    return;
+  }
+  String read(Element element) => switch (attr) {
+    'text' => element.text.trim(),
+    'html' => element.innerHtml,
+    _ => element.attributes[attr] ?? '',
+  };
+  if (!step.flag('all')) {
+    final element = ctx.document.querySelector(selector);
+    ctx.value = element == null ? '' : read(element);
+    return;
+  }
+  final values = <String>[];
+  final nextSelector = step.str('nextSelector')?.trim() ?? '';
+  final maxPages = (step.intValue('maxPages') ?? 32).clamp(1, 256);
+  final unique = step.flag('unique') ? <String>{} : null;
+  final void Function(String) add = unique?.add ?? values.add;
+  final visited = nextSelector.isEmpty || maxPages == 1
+      ? null
+      : <String>{Uri.parse(ctx.resolutionBase).removeFragment().toString()};
+  late final headers = ctx.renderMap(step.params['headers']);
+  for (var page = 0; page < maxPages; page++) {
+    if (ctx.currentString.trim().isEmpty) break;
+    SourceOperation.check();
+    final pageUrl = ctx.resolutionBase;
+    final document = ctx.document;
+    for (final element in document.querySelectorAll(selector)) {
+      final value = read(element);
+      if (value.isNotEmpty) add(value);
     }
-    return true;
+    if (visited == null || page + 1 >= maxPages) break;
+    final href = document
+        .querySelector(nextSelector)
+        ?.attributes['href']
+        ?.trim();
+    if (href == null || href.isEmpty) break;
+    final link = Uri.tryParse(href);
+    final next = link == null
+        ? null
+        : Uri.tryParse(pageUrl)?.resolveUri(link).removeFragment();
+    if (next == null ||
+        (next.scheme != 'http' && next.scheme != 'https') ||
+        !visited.add(next.toString())) {
+      break;
+    }
+    ctx.value = await ctx.host.fetch(
+      next.toString(),
+      headers: headers.isEmpty ? null : headers,
+      referer: pageUrl,
+      priority: ctx.priority,
+    );
+    SourceOperation.check();
+    ctx.loadedUrl = next.toString();
   }
+  ctx.value = unique?.toList(growable: false) ?? values;
+}
 
-  static List<Episode> _extractEpisodes(
-    Iterable<Element> links,
-    String baseUrl,
-    RegExp? pattern, {
-    required bool reverse,
-    bool xpath = false,
-  }) {
-    final episodes = <Episode>[];
-    final pending = reverse ? <(String, int?, String)>[] : null;
+Element? _select(Element element, String selector) =>
+    selector.isEmpty ? element : element.querySelector(selector);
+
+String _value(Element? element, String attr) =>
+    (switch (attr) {
+      'text' => element?.text,
+      'ownText' =>
+        element?.nodes.whereType<Text>().map((node) => node.text).join(),
+      _ => element?.attributes[attr],
+    })?.trim() ??
+    '';
+
+String _href(String? value, [String? pattern]) {
+  final href = value?.trim() ?? '';
+  if (href.startsWith('#') ||
+      href.toLowerCase().startsWith('javascript:') ||
+      pattern != null && !href.contains(pattern)) {
+    return '';
+  }
+  return href;
+}
+
+final _wsRegex = RegExp(r'\s+');
+
+final _episodeIds = ListEquality<Episode>(
+  EqualityBy<Episode, String>((episode) => episode.episodeId),
+);
+
+List<Episode> _extractEpisodes(
+  Iterable<Element> links,
+  String baseUrl,
+  RegExp? pattern, {
+  required bool reverse,
+  bool xpath = false,
+}) {
+  late final pageBase = Uri.tryParse(baseUrl);
+  Iterable<(String, int?, String)> readLinks() sync* {
     final seen = <String>{};
-
-    void append(String id, int? number, String title) {
-      final index = number ?? episodes.length;
-      final name = title.isNotEmpty
-          ? title
-          : xpath
-          ? '第${index + 1}集'
-          : 'Episode ${index + 1}';
-      episodes.add(Episode(id, index, name));
-    }
-
     for (final link in links) {
       final href = _href(link.attributes['href']);
       if (href.isEmpty) continue;
@@ -230,33 +279,39 @@ class HtmlParser {
         if (number == null || number <= 0) continue;
         index = number - 1;
       }
-      final id = VideoUrlExtractor.toAbsolute(href, baseUrl);
+      final id = VideoUrlExtractor.toAbsolute(
+        href,
+        baseUrl,
+        parsedBase: pageBase,
+      );
       if (id.isEmpty || !seen.add(id)) continue;
       final title = link.text.trim().replaceAll(_wsRegex, ' ');
-      if (pending == null) {
-        append(id, index, title);
-      } else {
-        pending.add((id, index, title));
-      }
+      yield (id, index, title);
     }
-    if (pending != null) {
-      for (final (id, index, title) in pending.reversed) {
-        append(id, index, title);
-      }
-    }
-    return episodes;
   }
 
-  static List<String> _findTabLabels(
-    Document doc,
-    List<String> selectors,
-    String attr,
-  ) {
-    for (final selector in selectors) {
-      final elements = doc.querySelectorAll(selector);
-      final labels = [for (final element in elements) _value(element, attr)];
-      if (labels.any((label) => label.isNotEmpty)) return labels;
-    }
-    return [];
+  // Keep the first link in document order, then number in display order.
+  final linksInOrder = readLinks();
+  final episodes = <Episode>[];
+  for (final (id, number, title)
+      in reverse ? linksInOrder.toList().reversed : linksInOrder) {
+    final index = number ?? episodes.length;
+    final name = title.isNotEmpty
+        ? title
+        : xpath
+        ? '第${index + 1}集'
+        : 'Episode ${index + 1}';
+    episodes.add(Episode(id, index, name));
   }
+  return episodes;
+}
+
+List<String> _findTabLabels(Document doc, List<String> selectors, String attr) {
+  for (final selector in selectors) {
+    if (selector.trim().isEmpty) continue;
+    final elements = doc.querySelectorAll(selector);
+    final labels = [for (final element in elements) _value(element, attr)];
+    if (labels.any((label) => label.isNotEmpty)) return labels;
+  }
+  return [];
 }

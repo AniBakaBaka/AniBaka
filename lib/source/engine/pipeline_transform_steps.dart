@@ -31,7 +31,7 @@ void readQuery(PipelineStep step, PipelineRun ctx) {
 
   final varName = step.str('var');
   if (varName != null && varName.isNotEmpty) {
-    ctx.vars[varName] = value;
+    ctx.setVar(varName, value);
   }
   ctx.value = value;
 }
@@ -42,26 +42,23 @@ Object? transform(PipelineStep step, PipelineRun ctx) {
     if (step.op == 'crypto') return _crypto(step, ctx);
     final pattern = ctx.render(step.str('pattern') ?? '');
     if (pattern.isEmpty) return '';
-    if (step.op == 'regex') {
-      final regex = pipelineRegExp(
-        pattern,
-        ignoreCase: step.flag('ignoreCase'),
-      );
-      final group = step.intValue('group') ?? 1;
-      String capture(Match match) =>
-          group <= match.groupCount ? match[group] ?? '' : '';
-      final matches = regex.allMatches(ctx.currentString).map(capture);
-      return step.flag('all')
-          ? matches.where((value) => value.isNotEmpty).toList()
-          : matches.firstOrNull ?? '';
-    }
-    final Pattern matcher = step.flag('regex')
+    final extract = step.op == 'regex';
+    final Pattern matcher = extract || step.flag('regex')
         ? pipelineRegExp(
             pattern,
             ignoreCase: step.flag('ignoreCase'),
             dotAll: step.flag('dotAll'),
           )
         : pattern;
+    if (extract) {
+      final group = step.intValue('group') ?? 1;
+      String capture(Match match) =>
+          group >= 0 && group <= match.groupCount ? match[group] ?? '' : '';
+      final matches = matcher.allMatches(ctx.currentString).map(capture);
+      return step.flag('all')
+          ? matches.where((value) => value.isNotEmpty).toList()
+          : matches.firstOrNull ?? '';
+    }
     final replacement = ctx.render(step.str('replacement') ?? '');
     final input = ctx.render(step.str('input'));
     return step.flag('first')
@@ -175,7 +172,7 @@ String _aes(
   }
   final ivVar = step.str('ivVar');
   if (ivVar != null && ivVar.isNotEmpty) {
-    ctx.vars[ivVar] = ivObj.base64;
+    ctx.setVar(ivVar, ivObj.base64);
   }
 
   // GCM 不使用块填充；CBC 用 PKCS7。

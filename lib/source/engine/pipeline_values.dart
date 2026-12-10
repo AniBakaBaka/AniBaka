@@ -1,12 +1,10 @@
 import 'dart:convert';
 
 import 'package:baka/source/engine/rule_language_spec.dart';
-
-typedef PipelineLookup = String? Function(String);
+import 'package:quiver/collection.dart' show LruMap;
 
 /// Bound dynamically rendered patterns without flushing unrelated entries.
-const _regexCacheLimit = 64;
-final Map<(String, bool, bool), RegExp> _regexCache = {};
+final _regexCache = LruMap<(String, bool, bool), RegExp>(maximumSize: 64);
 
 RegExp pipelineRegExp(
   String pattern, {
@@ -14,13 +12,10 @@ RegExp pipelineRegExp(
   bool dotAll = false,
 }) {
   final key = (pattern, ignoreCase, dotAll);
-  final hit = _regexCache[key];
-  if (hit != null) return hit;
-  final regex = RegExp(pattern, caseSensitive: !ignoreCase, dotAll: dotAll);
-  if (_regexCache.length >= _regexCacheLimit) {
-    _regexCache.remove(_regexCache.keys.first);
-  }
-  return _regexCache[key] = regex;
+  return _regexCache.putIfAbsent(
+    key,
+    () => RegExp(pattern, caseSensitive: !ignoreCase, dotAll: dotAll),
+  );
 }
 
 String? decodeUrlComponent(String text, {bool form = false}) {
@@ -48,7 +43,7 @@ String encodeLittleEndianBaseN(int value, String alphabet) {
 
 String renderRuleTemplate(
   String template,
-  PipelineLookup lookup, {
+  String? Function(String) lookup, {
   String Function(String) encode = Uri.encodeComponent,
 }) {
   if (!template.contains('{')) return template;
@@ -60,7 +55,7 @@ String renderRuleTemplate(
   });
 }
 
-final RegExp _indexedSegment = RegExp(r'^(.*?)\[(\d+)\]$');
+final _decimalIndex = RegExp(r'^\d+$');
 
 /// Walks a dot path (with optional `[n]` list indexes) through decoded JSON.
 /// `|` separates alternative paths, tried in order.
@@ -84,16 +79,21 @@ Object? Function(Object?) compileJsonPath(String path) {
   if (!path.contains('.') && !path.endsWith(']')) {
     return (value) => value is Map ? value[path] : null;
   }
-  final keys = <Object>[];
-  for (final segment in path.split('.')) {
-    if (segment.isEmpty) continue;
-    final indexed = segment.endsWith(']')
-        ? _indexedSegment.firstMatch(segment)
-        : null;
-    final key = indexed == null ? segment : indexed.group(1)!;
-    if (key.isNotEmpty) keys.add(key);
-    if (indexed != null) keys.add(int.tryParse(indexed.group(2)!) ?? -1);
+  // Read trailing [n] indices from the right, preserving literal field names.
+  final reversedKeys = <Object>[];
+  for (final segment in path.split('.').reversed) {
+    var end = segment.length;
+    while (end > 0 && segment[end - 1] == ']') {
+      final open = segment.lastIndexOf('[', end - 1);
+      if (open < 0) break;
+      final digits = segment.substring(open + 1, end - 1);
+      if (!_decimalIndex.hasMatch(digits)) break;
+      reversedKeys.add(int.tryParse(digits) ?? -1);
+      end = open;
+    }
+    if (end > 0) reversedKeys.add(segment.substring(0, end));
   }
+  final keys = reversedKeys.reversed;
   return (value) {
     for (final key in keys) {
       value = switch (key) {

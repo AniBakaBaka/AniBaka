@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:baka/services/source/source_codec.dart';
-import 'package:baka/source/engine/pipeline_interpreter.dart';
+import 'package:baka/source/engine/pipeline_transform_steps.dart';
+import 'package:baka/source/engine/pipeline_values.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -22,21 +23,32 @@ void main() {
       ),
       ({'data': 'direct.mp4'}, 'data.url|data', 'direct.mp4'),
       ({'data': {}}, 'data.url|data.missing', null),
+      (
+        {
+          'rows': [
+            ['zero', 'one'],
+          ],
+        },
+        'rows[0][1]',
+        'one',
+      ),
+      (
+        [
+          [
+            {'url': 'nested.mp4'},
+          ],
+        ],
+        '[1][0].url|[0][0].url',
+        'nested.mp4',
+      ),
     ]) {
-      expect(
-        PipelineInterpreter.jsonPath(input, path),
-        expected,
-        reason: '$input / $path',
-      );
+      expect(readJsonPath(input, path), expected, reason: '$input / $path');
     }
   });
 
   group('mapped base64', () {
     String decode(String text, Map<String, String> map) =>
-        PipelineInterpreter.decodeMappedBase64(
-          base64.encode(utf8.encode(text)),
-          map,
-        );
+        decodeMappedBase64(base64.encode(utf8.encode(text)), map);
     test(
       'longest token wins; unmatched Unicode and empty replacements survive',
       () {

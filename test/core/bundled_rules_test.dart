@@ -27,6 +27,17 @@ void main() {
       )
       .toList(growable: false);
 
+  test('numeric series IDs come from the detail path', () {
+    final source = AdapterRegistry.descriptorFor('xifanacg')!;
+    const nested = 'https://example.com/search?next=/anime/42';
+    expect(source.resolveNumericId(nested), stableSourceId(nested));
+    expect(
+      source.resolveNumericId('https://example.com/anime/7?q=/anime/42'),
+      7,
+    );
+    expect(source.resolveNumericId('42'), 42);
+  });
+
   test('all built-in assets contain valid v2 pipeline rules', () {
     for (final file in assetFiles) {
       final name = file.uri.pathSegments.last;
