@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app_state.dart';
-import 'package:baka/core/account_session.dart';
+import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
@@ -117,7 +117,7 @@ class _WindowsSidebarState extends State<WindowsSidebar> {
           ),
           Obx(() {
             // Bangumi 登录也通过同一个账号通知刷新，无需另存一份展示状态。
-            Get.find<AccountSession>().user.value;
+            apiTransport.session.user.value;
             return _AccountCard(showLabels: showLabels);
           }),
           const SizedBox(height: 12),
@@ -472,7 +472,7 @@ class _AccountCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final session = Get.find<AccountSession>();
+    final session = apiTransport.session;
     final appState = Get.find<AppState>();
     final status = session.isLoggedIn
         ? '已登录'

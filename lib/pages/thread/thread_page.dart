@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/api/post.dart';
 import 'package:baka/playback/domain/playback_request.dart';
-import 'package:baka/app/watch_party_links.dart';
+import 'package:baka/app/app_runtime.dart';
 import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:baka/app_state.dart';
 import 'package:baka/instance.dart';
@@ -460,7 +460,7 @@ class _ThreadPageState extends State<ThreadPage>
     if (_joiningRoomCode.value.isNotEmpty) return;
     _joiningRoomCode.value = room.inviteCode;
     try {
-      await Get.find<WatchPartyLinks>().joinInviteLink(room.inviteCode);
+      await Get.find<AppRuntime>().links.joinInviteLink(room.inviteCode);
     } finally {
       if (mounted) _joiningRoomCode.value = '';
     }

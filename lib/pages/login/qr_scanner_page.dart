@@ -1,6 +1,5 @@
-import 'package:baka/app/watch_party_links.dart';
+import 'package:baka/app/app_runtime.dart';
 import 'package:baka/playback/domain/watch_party.dart';
-import 'package:baka/core/account_session.dart';
 import 'dart:io';
 
 import 'package:baka/core/api_transport.dart';
@@ -51,7 +50,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
       await HapticFeedback.mediumImpact();
       if (!mounted) return;
       Navigator.of(context).pop();
-      await Get.find<WatchPartyLinks>().joinInviteLink(inviteCode);
+      await Get.find<AppRuntime>().links.joinInviteLink(inviteCode);
       return;
     }
 
@@ -63,7 +62,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
 
     setState(() => _isSending = true);
 
-    final session = Get.find<AccountSession>();
+    final session = apiTransport.session;
     if (session.token.isEmpty || !session.isLoggedIn) {
       if (mounted) {
         showSnackBar('请先在手机端登录');

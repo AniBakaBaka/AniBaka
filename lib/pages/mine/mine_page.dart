@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app_state.dart';
-import 'package:baka/core/account_session.dart';
+import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/library/library_page.dart';
 import 'package:baka/pages/login/qr_scanner_page.dart';
@@ -106,7 +106,7 @@ class MinePage extends StatelessWidget {
   }
 
   Widget _buildHeader(BuildContext context, bool isDark) {
-    final session = Get.find<AccountSession>();
+    final session = apiTransport.session;
     final user = session.user.value;
     final isLogin = user.isLoggedIn;
     final avatarUrl = session.avatarUrl;

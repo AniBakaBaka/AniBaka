@@ -8,7 +8,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import 'package:baka/app_state.dart';
-import 'package:baka/core/account_session.dart';
+import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/content_filter.dart';
@@ -38,7 +38,7 @@ class AppSettingsPage extends StatefulWidget {
 
 class _AppSettingsPageState extends State<AppSettingsPage> {
   final _appState = Get.find<AppState>();
-  final _session = Get.find<AccountSession>();
+  final _session = apiTransport.session;
   String? _cacheSize;
   String? _busy;
 

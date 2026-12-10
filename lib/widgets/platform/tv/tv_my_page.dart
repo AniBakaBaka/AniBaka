@@ -2,6 +2,7 @@ import 'package:baka/api/api_config.dart';
 import 'package:baka/widgets/settings/settings_widgets.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/core/account_session.dart';
+import 'package:baka/core/api_transport.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -27,7 +28,7 @@ class TvMyPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final account = Get.find<AccountSession>();
+    final account = apiTransport.session;
 
     return Padding(
       padding: const EdgeInsets.all(24),

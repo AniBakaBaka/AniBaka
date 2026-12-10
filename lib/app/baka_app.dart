@@ -131,15 +131,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     });
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      Get.find<AppRuntime>().checkSourceUpdates();
-    } else if (state == AppLifecycleState.detached) {
-      Get.find<AppRuntime>().close();
-    }
-  }
-
   void _onPopInvoked(bool didPop, Object? result) {
     if (didPop) return;
     final now = DateTime.now().millisecondsSinceEpoch;

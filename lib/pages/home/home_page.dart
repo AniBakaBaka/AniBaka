@@ -2,7 +2,7 @@ import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/anime_filter.dart';
-import 'package:baka/core/account_session.dart';
+import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/home/miniapp_page.dart';
 import 'package:baka/pages/home/home_controller.dart';
@@ -254,7 +254,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildUserAvatar() {
     return Obx(() {
-      final session = Get.find<AccountSession>();
+      final session = apiTransport.session;
       final avatar = session.user.value.qq;
       final isLoggedIn = session.isLoggedIn;
       final theme = Theme.of(context);
@@ -310,7 +310,7 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
     );
-    if (confirmed == true && mounted) Get.find<AccountSession>().logout();
+    if (confirmed == true && mounted) apiTransport.session.logout();
   }
 
   Widget _buildBanner() {

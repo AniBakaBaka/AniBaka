@@ -48,7 +48,7 @@ class PlayerPage extends StatefulWidget {
 }
 
 class _PlayerPageState extends State<PlayerPage>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with SingleTickerProviderStateMixin {
   static const _immersiveStatusBar = SystemUiOverlayStyle(
     statusBarColor: Colors.black,
     statusBarIconBrightness: Brightness.light,
@@ -82,10 +82,6 @@ class _PlayerPageState extends State<PlayerPage>
   void initState() {
     super.initState();
     _tabs = TabController(length: 2, vsync: this);
-    WidgetsBinding.instance.addObserver(this);
-    if (WidgetsBinding.instance.lifecycleState case final state?) {
-      _session.handleLifecycleState(state);
-    }
     _session.addListener(_refresh);
     unawaited(_loadFollowState());
     _session.start(autoMatch: widget.autoMatch);
@@ -98,12 +94,7 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) =>
-      _session.handleLifecycleState(state);
-
-  @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_refresh);
     unawaited(_runtime.closePlayback(_session));
     _tabs.dispose();

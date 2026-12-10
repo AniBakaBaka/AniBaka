@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:get/get.dart' hide ContextExtensionss;
@@ -22,7 +23,6 @@ import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/network_service.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/models/rule_hub.dart';
 import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/playback/application/playback_session.dart';
 import 'package:baka/playback/data/danmaku_repository.dart';
@@ -48,11 +48,12 @@ class AppRuntime {
   AppRuntime._();
   final _cleanup = <FutureOr<void> Function()>[];
   bool _ready = false;
-  List<RuleHubItem> _notifiedSourceUpdates = const [];
+  Map<String, int> _notifiedSourceUpdates = const {};
   Future<void>? _closing;
   final _playbacks = <PlaybackSession>{};
   late final mediaSession = PlaybackAudioHandler.forPlatform();
   WatchPartyLinks? _links;
+  WatchPartyLinks get links => _links!;
 
   static Future<AppRuntime> start() async {
     final runtime = AppRuntime._();
@@ -133,7 +134,7 @@ class AppRuntime {
     _cleanup.addAll([bangumiSession.api.close, bangumiSession.cancelLogin]);
     final party = WatchPartyService(session: account);
     _cleanup.add(party.dispose);
-    final links = _links = WatchPartyLinks(party);
+    _links = WatchPartyLinks(party);
 
     Directory? directory;
     if (Instances.isDesktopPlatform) {
@@ -160,7 +161,7 @@ class AppRuntime {
     _cleanup.add(ruleRepository.dispose);
     if (mediaSession case final handler?) _cleanup.add(handler.detach);
     downloads = DownloadService();
-    _cleanup.addAll([downloads.dispose, danmakuRepository.clearCache]);
+    _cleanup.addAll([danmakuRepository.clearCache, downloads.dispose]);
     await configurePlatform();
     _cleanup.add(AnimeJaNaiService.instance.close);
     await AnimeJaNaiService.instance.initialize();
@@ -169,11 +170,12 @@ class AppRuntime {
     } catch (error, stack) {
       Log.w('Fonts', '无法加载自定义字体', error, stack);
     }
-    Get.put(this, permanent: true);
-    Get.put(account, permanent: true);
     Get.put(AppState(), permanent: true);
-    Get.put(party, permanent: true);
-    Get.put(links, permanent: true);
+    _cleanup.add(() => Get.delete<AppState>(force: true));
+    Get.put(this, permanent: true);
+    _cleanup.add(() => Get.delete<AppRuntime>(force: true));
+    final lifecycle = AppLifecycleListener(onStateChange: _onLifecycleChanged);
+    _cleanup.add(lifecycle.dispose);
     downloads.onCompleted = (task) => showSnackBar(
       '已缓存 ${task.title}',
       action: SnackBarAction(
@@ -191,6 +193,7 @@ class AppRuntime {
     int? posIndex,
     VideoSourceSearchController? searchController,
   }) {
+    if (_closing != null) throw StateError('AppRuntime is closing');
     final content = PlaybackContent(
       request: request,
       posIndex: posIndex,
@@ -207,13 +210,25 @@ class AppRuntime {
     final session = PlaybackSession(
       content: content,
       controller: controller,
-      party: Get.find<WatchPartyService>(),
+      party: links.party,
       mediaSession: mediaSession,
       searchController: searchController,
       onNotice: showSnackBar,
     );
     _playbacks.add(session);
+    if (WidgetsBinding.instance.lifecycleState case final state?) {
+      session.handleLifecycleState(state);
+    }
     return session;
+  }
+
+  void _onLifecycleChanged(AppLifecycleState state) {
+    if (_closing != null) return;
+    for (final session in _playbacks.toList()) {
+      session.handleLifecycleState(state);
+    }
+    if (state == AppLifecycleState.resumed) unawaited(_checkSourceUpdates());
+    if (state == AppLifecycleState.detached) unawaited(close());
   }
 
   Future<void> closePlayback(PlaybackSession session) async {
@@ -227,27 +242,23 @@ class AppRuntime {
   void markReady() {
     if (_ready || _closing != null) return;
     _ready = true;
-    _links!.markReady();
+    links.markReady();
     unawaited(VersionService.checkAndShowUpdate());
     unawaited(trackDailyUsage());
-    unawaited(checkSourceUpdates());
+    unawaited(_checkSourceUpdates());
   }
 
-  Future<void> checkSourceUpdates() async {
+  Future<void> _checkSourceUpdates() async {
     if (!_ready) return;
     await ruleRepository.checkForUpdates();
     if (!_ready) return;
-    final updates = ruleRepository.hubCatalog.updates;
-    final previous = _notifiedSourceUpdates;
-    if (identical(updates, previous)) return;
+    final updates = {
+      for (final rule in ruleRepository.hubCatalog.updates)
+        rule.id: rule.version,
+    };
+    if (mapEquals(updates, _notifiedSourceUpdates)) return;
     _notifiedSourceUpdates = updates;
     if (updates.isEmpty) return;
-    if (updates.length == previous.length) {
-      final versions = {for (final rule in previous) rule.id: rule.version};
-      if (updates.every((rule) => versions[rule.id] == rule.version)) {
-        return;
-      }
-    }
     showSnackBar(
       '${updates.length} 个源有更新，可修复搜索或播放问题',
       action: SnackBarAction(
