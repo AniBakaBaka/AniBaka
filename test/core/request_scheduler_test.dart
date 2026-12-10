@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:baka/source/runtime/request_scheduler.dart';
+import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/runtime/scheduler_interceptor.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,7 +12,7 @@ extension on RequestScheduler {
     Future<T> Function() task, {
     required String host,
     RequestPriority priority = RequestPriority.search,
-    RequestCancelToken? cancelToken,
+    SourceOperation? cancelToken,
   }) async {
     await acquire(host, priority: priority, cancelToken: cancelToken);
     try {
@@ -43,19 +44,6 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('scheduling', () {
-    test('available host bypasses requests blocked by another host', () async {
-      final scheduler = RequestScheduler(maxConcurrent: 2, maxPerHost: 1);
-      await scheduler.acquire('a');
-      var started = false;
-      final blocked = scheduler.run(() async => started = true, host: 'a');
-      await scheduler.acquire('b');
-      expect(started, isFalse);
-      scheduler.release('b');
-      scheduler.release('a');
-      await blocked;
-      expect(started, isTrue);
-    });
-
     test(
       'eligible hosts preserve priority and FIFO across saturated hosts',
       () async {
@@ -88,73 +76,7 @@ void main() {
         expect(starts.last, 'a-search');
       },
     );
-
-    test(
-      'queued cancellation releases listeners and allows host reuse',
-      () async {
-        final scheduler = RequestScheduler(maxConcurrent: 2, maxPerHost: 1);
-        await scheduler.acquire('a');
-        final token = RequestCancelToken();
-        var cancelled = 0;
-        final jobs = [
-          for (var i = 0; i < 3; i++)
-            scheduler
-                .acquire('a', cancelToken: token)
-                .then<void>(
-                  (_) => fail('cancelled request started'),
-                  onError: (Object e) {
-                    expect(e, isA<RequestCancelledException>());
-                    cancelled++;
-                  },
-                ),
-        ];
-        token.cancel();
-        await Future.wait(jobs);
-        expect(cancelled, 3);
-        scheduler.release('a');
-        await scheduler.run(() async {}, host: 'a');
-      },
-    );
-
-    test('exceptions and cancellation after acquire return the slot', () async {
-      final scheduler = RequestScheduler(maxConcurrent: 1);
-      final token = RequestCancelToken();
-      final cancelled = scheduler.run(
-        () async => fail('cancelled task ran'),
-        host: 'a',
-        cancelToken: token,
-      );
-      token.cancel();
-      await expectLater(cancelled, throwsA(isA<RequestCancelledException>()));
-      await expectLater(
-        scheduler.run(() async => throw StateError('test'), host: 'a'),
-        throwsStateError,
-      );
-      expect(await scheduler.run(() async => 42, host: 'b'), 42);
-    });
   });
-
-  test(
-    'cancellation allows listeners to detach or register during dispatch',
-    () {
-      final token = RequestCancelToken();
-      final called = <String>[];
-      late void Function() detachSecond;
-      token.onCancel(() {
-        called.add('first');
-        detachSecond();
-        token.onCancel(() => called.add('late'));
-        token.cancel();
-      });
-      detachSecond = token.onCancel(() => called.add('second'));
-      final detachUnused = token.onCancel(() => called.add('detached'));
-      detachUnused();
-      token.cancel();
-      detachSecond();
-      token.cancel();
-      expect(called, ['first', 'late', 'second']);
-    },
-  );
 
   group('Dio cancellation', () {
     test(

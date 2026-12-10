@@ -1,49 +1,9 @@
 import 'dart:async';
 
+import 'package:baka/source/runtime/source_operation.dart';
+
 /// 请求优先级：用户直接触发的播放解析优先于搜索。
 enum RequestPriority { search, play }
-
-/// 取消令牌。切页 / 换关键词时取消整棵请求树，避免慢源继续占用配额。
-class RequestCancelToken {
-  Set<void Function()>? _listeners;
-  Completer<void>? _signal;
-  bool _cancelled = false;
-
-  bool get isCancelled => _cancelled;
-  Future<void> get whenCancelled =>
-      _cancelled ? Future.value() : (_signal ??= Completer<void>()).future;
-
-  void cancel() {
-    if (_cancelled) return;
-    _cancelled = true;
-    _signal?.complete();
-    final listeners = _listeners;
-    _listeners = null;
-    if (listeners == null) return;
-    for (final listener in listeners) {
-      listener();
-    }
-  }
-
-  void Function() onCancel(void Function() listener) {
-    if (_cancelled) {
-      listener();
-      return () {};
-    }
-    (_listeners ??= {}).add(listener);
-    return () => _listeners?.remove(listener);
-  }
-
-  void throwIfCancelled() {
-    if (_cancelled) throw const RequestCancelledException();
-  }
-}
-
-class RequestCancelledException implements Exception {
-  const RequestCancelledException();
-  @override
-  String toString() => 'RequestCancelledException';
-}
 
 /// 全局请求调度器。
 ///
@@ -51,7 +11,7 @@ class RequestCancelledException implements Exception {
 /// - **优先级**：play > search，高优先级任务先出队。
 /// - **per-host 限流**：同一域名并发上限，避免请求风暴触发反爬。
 /// - **全局并发上限**：控制多源聚合搜索时的整体压力。
-/// - **取消**：通过 [RequestCancelToken] 取消尚未开始的排队任务。
+/// - **取消**：取消 [SourceOperation] 会移除尚未开始的排队任务。
 ///
 /// 单例，进程内共享一份配额。
 class RequestScheduler {
@@ -74,7 +34,7 @@ class RequestScheduler {
   Future<void> acquire(
     String host, {
     RequestPriority priority = RequestPriority.search,
-    RequestCancelToken? cancelToken,
+    SourceOperation? cancelToken,
   }) {
     if (cancelToken?.isCancelled ?? false) {
       return Future.error(const RequestCancelledException());

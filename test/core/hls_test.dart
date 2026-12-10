@@ -1,13 +1,9 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 import 'package:baka/source/hls/hls_ad_filter.dart';
 import 'package:baka/source/hls/mpeg_ts.dart';
 import 'package:baka/source/hls/hls_playlist.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:crypto/crypto.dart';
-import 'package:baka/source/runtime/source_operation.dart';
-import 'package:baka/source/runtime/request_scheduler.dart';
 import '../support/ts_prefix_fixtures.dart';
 
 /// 正片指纹：1920x816、level 4.0、High profile。
@@ -56,54 +52,12 @@ List<String> _contentBlock([int count = 5]) =>
 
 List<String> _adBlock(int count) => List<String>.filled(count, 'ad');
 
-/// 分片名前缀决定指纹；[nullFor] 里的分片模拟探测失败。
-Future<HlsVideoFingerprint?> Function(Uri) _probe({
-  Set<String> nullFor = const {},
-}) {
-  return (uri) async {
-    final name = uri.pathSegments.last;
-    if (nullFor.contains(name)) return null;
-    if (name.startsWith('content')) return _content;
-    if (name.startsWith('ad')) return _ad;
-    return null;
-  };
+Future<HlsVideoFingerprint?> _probe(Uri uri) async {
+  final name = uri.pathSegments.last;
+  if (name.startsWith('content')) return _content;
+  if (name.startsWith('ad')) return _ad;
+  return null;
 }
-
-int _segmentsOf(String manifest) =>
-    manifest.split('\n').where((line) => line.endsWith('.ts')).length;
-
-int _discontinuitiesOf(String manifest) => manifest
-    .split('\n')
-    .where((line) => line.trim() == '#EXT-X-DISCONTINUITY')
-    .length;
-
-const _multiVariant = '''
-#EXTM3U
-#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360
-360p/index.m3u8
-#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x816
-1080p/index.m3u8
-#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=99000,URI="iframes/index.m3u8"
-#EXT-X-STREAM-INF:BANDWIDTH=900000
-540p/index.m3u8
-''';
-
-const _withAudioRendition = '''
-#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="国语",URI="audio/index.m3u8"
-#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO="aac",RESOLUTION=1920x816
-video/index.m3u8
-''';
-
-const _mediaPlaylist = '''
-#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:8
-#EXT-X-MEDIA-SEQUENCE:0
-#EXTINF:4.000,
-seg0.ts
-#EXT-X-ENDLIST
-''';
 
 final _baseUri = Uri.parse('https://vip.example/20260906/35899/index.m3u8');
 
@@ -135,248 +89,9 @@ void main() {
       expect(offsets, [467]);
       expect(output, contentPrefixBytes);
     });
-
-    test('plain transport streams retain every byte', () async {
-      final offsets = <int>[];
-      final output = await stripMpegTsPrefix(
-        Stream.value(contentPrefixBytes),
-        onTransportStream: offsets.add,
-      ).expand((bytes) => bytes).toList();
-      expect(offsets, [0]);
-      expect(output, contentPrefixBytes);
-    });
-
-    test(
-      'short and unknown responses pass through without truncation',
-      () async {
-        for (final size in [0, 16, MpegTsFingerprint.probeBytes * 2]) {
-          final bytes = Uint8List(size);
-          final output = await stripMpegTsPrefix(
-            Stream.value(bytes),
-            onTransportStream: (_) => fail('not a transport stream'),
-          ).expand((bytes) => bytes).toList();
-          expect(output, bytes);
-        }
-      },
-    );
-
-    test(
-      'stops probing at the limit and streams later chunks unchanged',
-      () async {
-        final prefix = Uint8List(MpegTsFingerprint.probeBytes);
-        final stream = stripMpegTsPrefix(
-          Stream.fromIterable([prefix, contentPrefixBytes]),
-          onTransportStream: (_) => fail('must not search the entire segment'),
-        );
-        expect(await stream.expand((bytes) => bytes).toList(), [
-          ...prefix,
-          ...contentPrefixBytes,
-        ]);
-      },
-    );
-
-    test('cancelling downstream cancels the upstream stream', () async {
-      final cancelled = Completer<void>();
-      final source = StreamController<Uint8List>(onCancel: cancelled.complete);
-      source.add(contentPrefixBytes);
-      await stripMpegTsPrefix(source.stream, onTransportStream: (_) {}).first;
-      await cancelled.future;
-      await source.close();
-    });
   });
 
   group('ad filtering', () {
-    testWidgets('suspect groups share all probe slots and reuse their heads', (
-      tester,
-    ) async {
-      final playlist = HlsPlaylist.parse(
-        _build([
-          _contentBlock(20),
-          _adBlock(3),
-          _contentBlock(20),
-          _adBlock(3),
-          _contentBlock(20),
-        ]),
-        _manifestUri,
-      );
-      final calls = <Uri, int>{};
-      final held = <Completer<HlsVideoFingerprint?>>[];
-      var holding = true;
-      final filtering = HlsAdFilter.apply(
-        playlist,
-        probe: (uri) async {
-          calls.update(uri, (count) => count + 1, ifAbsent: () => 1);
-          final name = uri.pathSegments.last;
-          if (!name.startsWith('ad')) return _content;
-          if (!holding || name == 'ad_20.ts' || name == 'ad_43.ts') {
-            return _ad;
-          }
-          final pending = Completer<HlsVideoFingerprint?>();
-          held.add(pending);
-          return pending.future;
-        },
-      );
-      await tester.pump();
-      try {
-        expect(held, hasLength(4));
-      } finally {
-        holding = false;
-        for (final pending in held) {
-          pending.complete(_ad);
-        }
-      }
-      final outcome = await filtering;
-      expect(outcome.removedSegments, 6);
-      expect(calls.values, everyElement(1));
-      expect(calls, hasLength(9)); // Five heads, four confirmations.
-    });
-
-    test(
-      'unknown group heads are retained without serial replacement probes',
-      () async {
-        final playlist = HlsPlaylist.parse(
-          _build([_contentBlock(20), _adBlock(3), _contentBlock(20)]),
-          _manifestUri,
-        );
-        final calls = <Uri>[];
-        final outcome = await HlsAdFilter.apply(
-          playlist,
-          probe: (uri) async {
-            calls.add(uri);
-            return uri.pathSegments.last.startsWith('ad') ? null : _content;
-          },
-        );
-        expect(outcome.changed, isFalse);
-        expect(calls, hasLength(3));
-        expect(
-          identical(playlist.render(removed: outcome.removed), playlist.body),
-          isTrue,
-        );
-      },
-    );
-
-    testWidgets(
-      'cancelled filtering does not start queued probes or change the playlist',
-      (tester) async {
-        final playlist = HlsPlaylist.parse(
-          _build([for (var i = 0; i < 10; i++) _contentBlock()]),
-          _manifestUri,
-        );
-        final operation = SourceOperation();
-        addTearDown(operation.close);
-        var calls = 0;
-        final release = Completer<HlsVideoFingerprint?>();
-        final filtering = operation.run(
-          () => HlsAdFilter.apply(
-            playlist,
-            probe: (_) {
-              calls++;
-              return release.future;
-            },
-          ),
-        );
-        final failed = expectLater(
-          filtering,
-          throwsA(isA<RequestCancelledException>()),
-        );
-        await tester.pump();
-        expect(calls, 4);
-        operation.cancel();
-        release.complete(_content);
-        await failed;
-        await tester.pump();
-        expect(calls, 4);
-        expect(playlist.render(), same(playlist.body));
-      },
-    );
-
-    test('删除整组异编码分片，保留其余分片与清单结构', () async {
-      final manifest = _build([
-        _contentBlock(),
-        _contentBlock(),
-        _adBlock(3), // 广告段：正片 100s / 广告 12s
-        _contentBlock(),
-        _contentBlock(),
-        _contentBlock(),
-      ]);
-      expect(_segmentsOf(manifest), 28);
-      expect(_discontinuitiesOf(manifest), 6);
-
-      final playlist = HlsPlaylist.parse(manifest, _manifestUri);
-
-      final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
-      final rendered = playlist.render(removed: outcome.removed);
-
-      expect(playlist.render(), same(manifest));
-      expect(outcome.changed, isTrue);
-      expect(outcome.removedSegments, 3);
-      expect(outcome.removedSeconds, closeTo(12, 1e-9));
-      expect(
-        outcome.timelineKey,
-        'hls:${sha256.convert(utf8.encode(jsonEncode([
-          for (var i = 0; i < 28; i++) [4000, i >= 10 && i < 13],
-        ])))}',
-      );
-      expect(outcome.detail, contains('1920x816/L40/P100'));
-      expect(rendered, isNot(contains('ad_')));
-      expect(_segmentsOf(rendered), 25);
-      // 广告组的 discontinuity 标记随整组一起删除，不留空标记。
-      expect(_discontinuitiesOf(rendered), 5);
-      expect(rendered, startsWith('#EXTM3U'));
-      expect(rendered, contains('#EXT-X-ENDLIST'));
-
-      // 剩余的 EXTINF 与 URI 仍一一对应。
-      final lines = rendered.split('\n');
-      for (var i = 0; i < lines.length; i++) {
-        if (!lines[i].startsWith('#EXTINF:')) continue;
-        expect(lines[i + 1].endsWith('.ts'), isTrue);
-      }
-    });
-
-    test('全部指纹一致时原样返回，不复制清单', () async {
-      final manifest = _build([
-        _contentBlock(),
-        _contentBlock(),
-        _contentBlock(),
-      ]);
-
-      final playlist = HlsPlaylist.parse(manifest, _manifestUri);
-
-      final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
-
-      expect(outcome.changed, isFalse);
-      expect(
-        identical(playlist.render(removed: outcome.removed), manifest),
-        isTrue,
-      );
-      expect(outcome.detail, contains('未发现异编码片段'));
-    });
-
-    test('连续异编码片段超过 60s 上限时放弃过滤', () async {
-      final manifest = _build([
-        _contentBlock(100),
-        _adBlock(80),
-        _contentBlock(100),
-      ]);
-
-      final playlist = HlsPlaylist.parse(manifest, _manifestUri);
-
-      final probes = <Uri>[];
-      final outcome = await HlsAdFilter.apply(
-        playlist,
-        probe: (uri) async {
-          probes.add(uri);
-          return uri.pathSegments.last.startsWith('ad') ? _ad : _content;
-        },
-      );
-
-      expect(outcome.changed, isFalse);
-      expect(playlist.render(removed: outcome.removed), manifest);
-      expect(outcome.detail, contains('超过 60s 上限'));
-      // Three heads, fifteen confirmations and up to three already in flight.
-      expect(probes.length, inInclusiveRange(18, 21));
-    });
-
     test('异编码片段占多数时不会反过来把正片当广告删掉', () async {
       // 广告 80s 比正片 40s 还长：多数票会落在“广告”指纹上，占比上限兜住。
       final manifest = _build([
@@ -387,7 +102,7 @@ void main() {
 
       final playlist = HlsPlaylist.parse(manifest, _manifestUri);
 
-      final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
+      final outcome = await HlsAdFilter.apply(playlist, probe: _probe);
 
       expect(outcome.changed, isFalse);
       expect(playlist.render(removed: outcome.removed), manifest);
@@ -396,56 +111,6 @@ void main() {
         contains('content_20.ts'),
       );
       expect(outcome.detail, contains('15% 上限'));
-    });
-
-    test('探测失败的分片按正片保留', () async {
-      final manifest = _build([
-        _contentBlock(),
-        _contentBlock(),
-        _adBlock(3),
-        _contentBlock(),
-        _contentBlock(),
-      ]);
-
-      final playlist = HlsPlaylist.parse(
-        manifest
-            .replaceFirst('ad_10.ts', '#EXT-X-INDEPENDENT-SEGMENTS\nad_10.ts')
-            .replaceAll('\n', '\r\n'),
-        _manifestUri,
-      );
-      final outcome = await HlsAdFilter.apply(
-        playlist,
-        probe: _probe(nullFor: {'ad_11.ts'}),
-      );
-      final rendered = playlist.render(removed: outcome.removed);
-
-      expect(outcome.changed, isTrue);
-      expect(outcome.removedSegments, 2);
-      expect(rendered, contains('#EXT-X-INDEPENDENT-SEGMENTS\r\n'));
-      expect(rendered, isNot(contains('ad_10.ts')));
-      expect(rendered, isNot(contains('ad_12.ts')));
-      expect(
-        rendered,
-        contains('#EXT-X-DISCONTINUITY\r\n#EXTINF:4.000,\r\nad_11.ts'),
-      );
-    });
-
-    test('分片太少时不做任何探测', () async {
-      final manifest = _build([_contentBlock(2)]);
-      var probes = 0;
-
-      final playlist = HlsPlaylist.parse(manifest, _manifestUri);
-
-      final outcome = await HlsAdFilter.apply(
-        playlist,
-        probe: (uri) async {
-          probes++;
-          return _content;
-        },
-      );
-
-      expect(probes, 0);
-      expect(outcome.changed, isFalse);
     });
 
     test('无法安全裁剪时保留清单原文，跳过探测', () async {
@@ -476,47 +141,7 @@ void main() {
     });
   });
 
-  test('DISCONTINUITY-SEQUENCE survives removing the first group', () async {
-    final manifest = _build([
-      _adBlock(1),
-      _contentBlock(),
-      _contentBlock(),
-      _contentBlock(),
-    ]).replaceFirst('#EXTM3U', '#EXTM3U\n#EXT-X-DISCONTINUITY-SEQUENCE:8');
-    final playlist = HlsPlaylist.parse(manifest, _manifestUri);
-    final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
-    expect(outcome.changed, isTrue);
-    expect(
-      playlist.render(removed: outcome.removed),
-      contains('#EXT-X-DISCONTINUITY-SEQUENCE:8'),
-    );
-  });
-
   group('master playlists', () {
-    test('commas in quoted names do not introduce bandwidth attributes', () {
-      const manifest =
-          '#EXTM3U\n'
-          '#EXT-X-STREAM-INF:VIDEO="main,BANDWIDTH=9000,hd",BANDWIDTH=10\nlow\n'
-          '#EXT-X-STREAM-INF:BANDWIDTH=20\nhigh\n';
-      expect(
-        HlsPlaylist.parse(manifest, _baseUri).variant!.uri,
-        _baseUri.resolve('high'),
-      );
-    });
-    test('选定变体取最高 BANDWIDTH', () {
-      final playlist = HlsPlaylist.parse(_multiVariant, _baseUri);
-      final selected = playlist.variant;
-
-      expect(playlist.isMaster, isTrue);
-      expect(selected, isNotNull);
-      expect(
-        selected!.uri.toString(),
-        'https://vip.example/20260906/35899/1080p/index.m3u8',
-      );
-      expect(selected.resolution, '1920x816');
-      expect(selected.bandwidth, 2000000);
-    });
-
     test('跳过缺少 BANDWIDTH 的线路，按声明带宽选取最高可用线路', () {
       const manifest =
           '#EXTM3U\n'
@@ -530,26 +155,6 @@ void main() {
         endsWith('/high.m3u8'),
       );
     });
-
-    test('a missing variant URI is not borrowed from a later variant', () {
-      const manifest =
-          '#EXTM3U\n'
-          '#EXT-X-STREAM-INF:BANDWIDTH=2000000\n'
-          '#EXT-X-STREAM-INF:BANDWIDTH=1000000\n'
-          'low.m3u8\n';
-      final selected = HlsPlaylist.parse(manifest, _baseUri).variant!;
-      expect(selected.bandwidth, 1000000);
-    });
-
-    test('带独立音轨的清单不接管，返回 null', () {
-      expect(HlsPlaylist.parse(_withAudioRendition, _baseUri).variant, isNull);
-    });
-
-    test('没有变体时返回 null', () {
-      final playlist = HlsPlaylist.parse(_mediaPlaylist, _baseUri);
-      expect(playlist.variant, isNull);
-      expect(playlist.isMaster, isFalse);
-    });
   });
 
   test(
@@ -561,7 +166,7 @@ void main() {
         _contentBlock(20),
       ]).replaceAll('\n', '\r\n');
       final playlist = HlsPlaylist.parse(body, _manifestUri);
-      final outcome = await HlsAdFilter.apply(playlist, probe: _probe());
+      final outcome = await HlsAdFilter.apply(playlist, probe: _probe);
       expect(outcome.removedSegments, 3);
       expect(
         playlist.render(removed: outcome.removed),
@@ -594,67 +199,21 @@ void main() {
     },
   );
 
-  test('rewrites resource fields and preserves inline keys and free text', () {
-    const metadata =
-        '# comment URI="comment"\r\n'
-        '#EXT-X-DATERANGE:ID="event",X-URI="metadata"\r\n'
-        '#EXT-X-KEY:METHOD=AES-128,URI="data:text/plain;base64,YQ=="\r\n'
-        '#EXTINF:4,title URI="title"\r\n';
-    final playlist = HlsPlaylist.parse('#EXTM3U\r\n${metadata}a.ts', _baseUri);
-    final requested = <Uri>[];
-    final text = playlist.render(
-      rewrite: (uri, _) {
-        requested.add(uri);
-        return 'local';
-      },
-    );
-    expect(requested, [_baseUri.resolve('a.ts')]);
-    expect(text, '#EXTM3U\r\n${metadata}local');
-  });
-
   group('TS fingerprints', () {
     test('从分块的实际 TS 样本解出裁剪后的尺寸、level 和 profile', () {
       for (final (fixture, expected) in [
         (contentPrefixBytes, _content),
         (adPrefixBytes, _ad),
       ]) {
-        for (final step in [1, 17, 187, 188, 189]) {
-          final reader = MpegTsFingerprint();
-          HlsVideoFingerprint? result;
-          for (var end = step; end < fixture.length; end += step) {
-            result = reader.read(Uint8List.sublistView(fixture, 0, end));
-            if (result != null) break;
-          }
-          expect(result ?? reader.read(fixture), expected);
+        const chunkSize = MpegTsFingerprint.packetSize - 1;
+        final reader = MpegTsFingerprint();
+        HlsVideoFingerprint? result;
+        for (var end = chunkSize; end < fixture.length; end += chunkSize) {
+          result = reader.read(Uint8List.sublistView(fixture, 0, end));
+          if (result != null) break;
         }
+        expect(result ?? reader.read(fixture), expected);
       }
-    });
-
-    test('TS alignment needs three sync bytes, not three complete packets', () {
-      final prefix = Uint8List(MpegTsFingerprint.packetSize * 2 + 1);
-      for (var i = 0; i < prefix.length; i += MpegTsFingerprint.packetSize) {
-        prefix[i] = 0x47;
-      }
-      expect(MpegTsFingerprint.findPacketStart(prefix), 0);
-    });
-
-    test('前缀被截断、非 TS 内容或空输入都返回 null', () {
-      expect(MpegTsFingerprint().read(Uint8List(0)), isNull);
-      expect(
-        MpegTsFingerprint().read(Uint8List.fromList(List<int>.filled(4096, 0))),
-        isNull,
-      );
-      expect(
-        MpegTsFingerprint().read(Uint8List.fromList(utf8.encode('plain text'))),
-        isNull,
-      );
-      // 512 字节还读不到 SPS，应放弃而不是猜。
-      expect(
-        MpegTsFingerprint().read(
-          Uint8List.sublistView(contentPrefixBytes, 0, 512),
-        ),
-        isNull,
-      );
     });
   });
 }

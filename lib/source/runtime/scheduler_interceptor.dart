@@ -31,11 +31,11 @@ class SchedulerInterceptor extends Interceptor {
     final cancel = options.cancelToken ??= CancelToken();
     // Tokens created here bypass Options.compose, which normally binds this.
     cancel.requestOptions ??= options;
-    final detach = operation?.token.onCancel(
+    final detach = operation?.onCancel(
       () => cancel.cancel('source operation cancelled'),
     );
     options.extra['anx.detach'] = detach;
-    final queuedCancel = RequestCancelToken();
+    final queuedCancel = SourceOperation();
     if (cancel.isCancelled) queuedCancel.cancel();
     cancel.whenCancel.then((_) {
       queuedCancel.cancel();

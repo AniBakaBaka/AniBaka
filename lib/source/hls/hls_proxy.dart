@@ -169,11 +169,7 @@ class HlsProxy {
 
   Future<void> _close() async {
     _operation.cancel();
-    try {
-      await _server.close(force: true);
-    } finally {
-      _operation.close();
-    }
+    await _server.close(force: true);
   }
 
   Future<void> _serve(HttpRequest request) async {

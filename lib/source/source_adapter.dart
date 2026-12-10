@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
+import 'package:async/async.dart' show AsyncCache;
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http_parser/http_parser.dart' show CaseInsensitiveMap;
+import 'package:synchronized/synchronized.dart';
 
 import 'package:baka/api/bgm.dart';
 import 'package:baka/core/app_logger.dart';
@@ -32,9 +36,6 @@ export 'package:baka/playback/domain/playback_request.dart' show PlaybackMedia;
 
 const PlaybackMedia _noMedia = (url: '', httpHeaders: <String, String>{});
 
-/// 直链可达性探测的结论。
-enum _Reach { reachable, rejected, unknown }
-
 /// Runs one anx-rule/2 source: its HTTP session, the pipeline I/O boundary,
 /// media validation and player-side preparation (HLS proxy, keep-alive).
 class SourceAdapter implements PipelineHost {
@@ -49,29 +50,71 @@ class SourceAdapter implements PipelineHost {
     SchedulerInterceptor.priorityKey: RequestPriority.play,
   };
   static const _playNoRetry = {
-    SchedulerInterceptor.priorityKey: RequestPriority.play,
+    ..._playExtra,
     RetryInterceptor.skipRetryKey: true,
   };
   static const _reachTtl = Duration(minutes: 3);
   static const _rejectTtl = Duration(minutes: 8);
-  static const _redirectTimeout = Duration(seconds: 20);
 
   final SourceRule rule;
   String get name => rule.name;
   String get baseUrl => rule.baseUrl;
-  late final _PlayFeatures _features = _PlayFeatures(rule.play);
+  late final _play = _readPlayOptions();
+  late final _cacheable =
+      !_play.flags.contains('cookieSession') &&
+      !_play.operations.contains('setMediaHeaders') &&
+      !_play.operations.contains('hlsManifest');
+  late final _materializesHls =
+      _play.decoder != null ||
+      const {
+        'materializeHls',
+        'proxyMedia',
+        'stripHlsTsPrefix',
+      }.any(_play.flags.contains);
+
+  // Inspect all branches in declaration order, including ones not selected at runtime.
+  ({
+    Set<String> flags,
+    Set<String> operations,
+    PipelineStep? keepAlive,
+    Map<String, dynamic>? decoder,
+  })
+  _readPlayOptions() {
+    final flags = <String>{};
+    final operations = <String>{};
+    PipelineStep? keepAlive;
+    Map<String, dynamic>? decoder;
+    final pending = rule.play.reversed.toList();
+    while (pending.isNotEmpty) {
+      final step = pending.removeLast();
+      operations.add(step.op);
+      flags.addAll(step.params.keys.where(step.flag));
+      if (step.flag('playbackKeepAlive')) keepAlive ??= step;
+      if (step.params['hlsManifestDecode'] case final Map config) {
+        decoder ??= config.cast<String, dynamic>();
+      }
+      for (final branch in step.branches.reversed) {
+        pending.addAll(branch.reversed);
+      }
+    }
+    return (
+      flags: flags,
+      operations: operations,
+      keepAlive: keepAlive,
+      decoder: decoder,
+    );
+  }
 
   /// Rule headers without blank values; a blank value only suppresses a default.
   late final Map<String, String> _ruleMediaHeaders = _nonBlank(rule.headers);
 
   final SourceOperation _lifetime = SourceOperation();
   final CookieJar _cookieJar = CookieJar();
-  bool _disposed = false;
+  late final _cookieManager = CookieManager(_cookieJar);
   int _activeOperations = 0;
   bool get hasActiveOperations => _activeOperations > 0;
   VoidCallback? onIdle;
-  Dio? _dio;
-  Dio? _dioDirect;
+  final _clients = <bool, Dio>{};
 
   final _urls = RequestCache<String, String>(
     limit: 128,
@@ -90,12 +133,12 @@ class SourceAdapter implements PipelineHost {
       >{};
   int _mediaRevision = 0;
 
-  Future<void>? _playBarrier;
+  late final _playLock = Lock();
   SourceOperation? _keepAlive;
   SourceOperation? _hlsPreparation;
   HlsProxy? _hlsProxy;
   HlsProxy? _responsePlaylists;
-  Future<HlsProxy>? _bindingPlaylists;
+  late final _bindingPlaylists = AsyncCache<HlsProxy>.ephemeral();
 
   /// Signed media sources opt out when their token and playback requests must
   /// use the same direct network exit.
@@ -106,52 +149,35 @@ class SourceAdapter implements PipelineHost {
 
   late final String? _userAgent = rule.nativeWebviewUserAgent
       ? null
-      : _ruleHeader('user-agent') ?? WebViewAdapter.desktopUserAgent;
+      : _ruleMediaHeaders['User-Agent']?.trim() ??
+            WebViewAdapter.desktopUserAgent;
 
-  String? _ruleHeader(String lowerName) {
-    for (final entry in rule.headers.entries) {
-      if (entry.key.toLowerCase() != lowerName) continue;
-      final value = entry.value.trim();
-      if (value.isNotEmpty) return value;
-    }
-    return null;
-  }
+  Dio get dio => _sessionClient(useSystemProxy);
 
-  Dio get dio => _dio ??= _buildDio(useSystemProxy);
-  Dio get _directDio => _dioDirect ??= _buildDio(false);
+  Dio _sessionClient(bool viaProxy) => _clients.putIfAbsent(viaProxy, () {
+    _lifetime.throwIfCancelled();
+    final client = _scheduledClient(viaProxy);
+    client.options
+      ..headers.addAll({
+        'User-Agent': WebViewAdapter.desktopUserAgent,
+        'Accept':
+            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'Connection': 'keep-alive',
+        ...rule.headers,
+      })
+      ..receiveTimeout = const Duration(seconds: 30)
+      ..validateStatus = (status) => status != null && status < 600;
+    client.interceptors.addAll([RetryInterceptor(client), _cookieManager]);
+    return client;
+  });
 
-  Dio _buildDio(bool viaProxy) {
-    if (_disposed) throw const RequestCancelledException();
-    final dio = Dio(
-      BaseOptions(
-        headers: {
-          'User-Agent': WebViewAdapter.desktopUserAgent,
-          'Accept':
-              'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          'Connection': 'keep-alive',
-          ...rule.headers,
-        },
-        maxRedirects: 5,
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 30),
-        validateStatus: (status) => status != null && status < 600,
-      ),
-    )..httpClientAdapter = NetworkService.createDioAdapter(useSystemProxy: viaProxy);
-    dio.interceptors.addAll([
-      SchedulerInterceptor(),
-      RetryInterceptor(dio),
-      CookieManager(_cookieJar),
-    ]);
-    return dio;
-  }
+  // Probes and redirects share cookie-less clients with the player's headers.
+  static final _bareDio = _scheduledClient(true);
+  static final _bareDirectDio = _scheduledClient(false);
+  Dio get _probeClient => useSystemProxy ? _bareDio : _bareDirectDio;
 
-  /// Cookie-less clients for probes and redirect resolution: the server sees
-  /// only the headers the player will send. Shared by all adapters.
-  static final Dio _bareDio = _bareClient(true);
-  static final Dio _bareDirectDio = _bareClient(false);
-
-  static Dio _bareClient(bool viaProxy) =>
+  static Dio _scheduledClient(bool viaProxy) =>
       Dio(
           BaseOptions(
             connectTimeout: const Duration(seconds: 15),
@@ -163,20 +189,32 @@ class SourceAdapter implements PipelineHost {
         )
         ..interceptors.add(SchedulerInterceptor());
 
-  /// Whether [uri] leaves through a configured proxy for this rule.
-  bool _proxied(Uri uri) =>
-      useSystemProxy && NetworkService.findProxy(uri) != 'DIRECT';
-
   /// A configured proxy's exit may be refused by the CDN (e.g. region-blocked)
   /// while the media is reachable directly, so proxied media requests get one
   /// direct retry. [bare] requests use the shared cookie-less client.
   Future<Response<T>> _mediaRequest<T>(
     Uri uri,
-    Future<Response<T>> Function(Dio client) send, {
+    String method,
+    Map<String, String> headers, {
+    ResponseType responseType = ResponseType.stream,
+    CancelToken? cancelToken,
     bool bare = false,
+    ValidateStatus? validateStatus,
+    Map<String, dynamic> extra = _playExtra,
   }) async {
-    final client = bare ? (useSystemProxy ? _bareDio : _bareDirectDio) : dio;
-    if (!_proxied(uri)) return send(client);
+    final options = Options(
+      method: method,
+      headers: headers,
+      responseType: responseType,
+      validateStatus: validateStatus ?? (_) => true,
+      extra: extra,
+    );
+    Future<Response<T>> send(Dio client) =>
+        client.requestUri<T>(uri, options: options, cancelToken: cancelToken);
+    final client = bare ? _probeClient : dio;
+    if (!useSystemProxy || NetworkService.findProxy(uri) == 'DIRECT') {
+      return send(client);
+    }
     try {
       final response = await send(client);
       if ((response.statusCode ?? 0) < 400) return response;
@@ -187,7 +225,7 @@ class SourceAdapter implements PipelineHost {
     } on DioException catch (error) {
       if (error.type == DioExceptionType.cancel) rethrow;
     }
-    return send(bare ? _bareDirectDio : _directDio);
+    return send(bare ? _bareDirectDio : _sessionClient(false));
   }
 
   /// Bounds a request; cancelling its token also aborts the response stream.
@@ -206,23 +244,18 @@ class SourceAdapter implements PipelineHost {
   /// Scopes work to this adapter: disposing it cancels the work, and the
   /// repository keeps an adapter alive while work is active.
   Future<T> runOperation<T>(Future<T> Function() action) async {
-    if (_disposed) throw const RequestCancelledException();
-    final scope = SourceOperation(parent: SourceOperation.current);
-    final detach = _lifetime.token.onCancel(scope.cancel);
+    _lifetime.throwIfCancelled();
     _activeOperations++;
     try {
-      return await scope.run(action);
+      return await _lifetime.runChild(action);
     } finally {
-      detach();
-      scope.close();
       if (--_activeOperations == 0) onIdle?.call();
     }
   }
 
   void dispose() {
-    if (_disposed) return;
+    if (_lifetime.isCancelled) return;
     stopPlaybackKeepAlive();
-    _disposed = true;
     unawaited(_responsePlaylists?.close());
     onIdle = null;
     _lifetime.cancel();
@@ -230,10 +263,10 @@ class SourceAdapter implements PipelineHost {
     _reach.clear();
     _pendingUrls.clear();
     _pendingLines.clear();
-    _dio?.close(force: true);
-    _dio = null;
-    _dioDirect?.close(force: true);
-    _dioDirect = null;
+    for (final client in _clients.values) {
+      client.close(force: true);
+    }
+    _clients.clear();
   }
 
   Future<List<Series>> search(String query, {bool enhanceWithBgm = true}) =>
@@ -269,12 +302,11 @@ class SourceAdapter implements PipelineHost {
     bool forceRefresh = false,
     bool skipValidation = false,
   }) => runOperation(() async {
-    final cacheable = _features.cacheable;
     final pending = SourceOperation.current!;
     if (forceRefresh) invalidatePlaybackMedia(episodeId);
     final revision = _mediaRevision;
-    final cached = cacheable ? _urls.peek(episodeId) : null;
-    if (cacheable && cached == null) _pendingUrls[episodeId] = pending;
+    final cached = _cacheable ? _urls.peek(episodeId) : null;
+    if (_cacheable && cached == null) _pendingUrls[episodeId] = pending;
     try {
       final media = cached == null
           ? await _playEpisode(episodeId)
@@ -290,12 +322,12 @@ class SourceAdapter implements PipelineHost {
         Log.w('Source', '$name: 媒体被服务器拒绝，丢弃: ${media.url}');
         return _noMedia;
       }
-      if (cacheable && identical(_pendingUrls[episodeId], pending)) {
+      if (identical(_pendingUrls[episodeId], pending)) {
         _urls.put(episodeId, media.url);
       }
       return media;
     } finally {
-      if (cacheable && identical(_pendingUrls[episodeId], pending)) {
+      if (identical(_pendingUrls[episodeId], pending)) {
         _pendingUrls.remove(episodeId);
       }
     }
@@ -313,7 +345,7 @@ class SourceAdapter implements PipelineHost {
   /// last caller leaving an in-flight request cancels its transport.
   Future<PlaybackMedia> resolveLineMedia(String token) async {
     final caller = SourceOperation.current;
-    caller?.token.throwIfCancelled();
+    caller?.throwIfCancelled();
     final kind = MediaTokenKind.classify(token);
     if (kind == MediaTokenKind.empty) return _noMedia;
     if (kind == MediaTokenKind.torrent) {
@@ -323,7 +355,7 @@ class SourceAdapter implements PipelineHost {
     final line = _pendingLines.putIfAbsent(token, () {
       final scope = SourceOperation(parent: _lifetime);
       final media = scope.run(
-        () => kind == MediaTokenKind.directMedia && _features.cacheable
+        () => kind == MediaTokenKind.directMedia && _cacheable
             ? resolveDirectMedia(token)
             : resolvePlaybackMedia(token),
       );
@@ -336,12 +368,10 @@ class SourceAdapter implements PipelineHost {
       if (identical(_pendingLines[token]?.scope, line.scope)) {
         _pendingLines.remove(token);
       }
-      line.scope
-        ..cancel()
-        ..close();
+      line.scope.cancel();
     }
 
-    final detach = caller?.token.onCancel(release);
+    final detach = caller?.onCancel(release);
     try {
       return await (caller?.wait(line.media) ?? line.media);
     } finally {
@@ -361,12 +391,13 @@ class SourceAdapter implements PipelineHost {
       });
 
   static Map<String, String> _nonBlank(Map<String, String> declared) {
-    if (declared.isEmpty) return _defaultMediaHeaders;
-    final headers = {
-      for (final entry in declared.entries)
-        if (entry.value.isNotEmpty) entry.key: entry.value,
-    };
-    return headers.isEmpty ? _defaultMediaHeaders : headers;
+    final headers = CaseInsensitiveMap<String>.from(declared);
+    if (headers.values.every((value) => value.trim().isEmpty)) {
+      for (final entry in _defaultMediaHeaders.entries) {
+        headers.putIfAbsent(entry.key, () => entry.value);
+      }
+    }
+    return headers..removeWhere((_, value) => value.trim().isEmpty);
   }
 
   /// The player's headers for [url]: the play result's (else the rule's)
@@ -376,12 +407,11 @@ class SourceAdapter implements PipelineHost {
     Map<String, String> declared = const {},
   ]) {
     final headers = declared.isEmpty ? _ruleMediaHeaders : _nonBlank(declared);
-    return VideoUrlExtractor.isSignedCdnUrl(url)
-        ? {
-            for (final entry in headers.entries)
-              if (entry.key.toLowerCase() != 'referer') entry.key: entry.value,
-          }
-        : headers;
+    if (headers.containsKey('Referer') &&
+        VideoUrlExtractor.isSignedCdnUrl(url)) {
+      return CaseInsensitiveMap<String>.from(headers)..remove('Referer');
+    }
+    return headers;
   }
 
   /// Resolve the URL and its headers against the same rule session.
@@ -400,12 +430,12 @@ class SourceAdapter implements PipelineHost {
         // Segment requests use the adapter's cookie jar for each target host.
         final proxy =
             _responsePlaylists ??
-            await (_bindingPlaylists ??= _bindResponsePlaylists());
+            await _bindingPlaylists.fetch(_bindResponsePlaylists);
         SourceOperation.check();
         final url = proxy.addPlaylist(
           playlist,
           headers: headers,
-          stripTsPrefix: _features.stripsHlsTsPrefix,
+          stripTsPrefix: _play.flags.contains('stripHlsTsPrefix'),
         );
         return (url: url, httpHeaders: const <String, String>{});
       }
@@ -413,7 +443,7 @@ class SourceAdapter implements PipelineHost {
       if (media.cookieNames.isEmpty && media.cookiePrefixes.isEmpty) {
         return resolved;
       }
-      final selected = [
+      final selected = CookieManager.getCookies([
         for (final cookie in await _cookieJar.loadForRequest(Uri.parse(origin)))
           if (cookie.value.isNotEmpty &&
               (media.cookieNames.contains(cookie.name) ||
@@ -421,21 +451,16 @@ class SourceAdapter implements PipelineHost {
                     (prefix) =>
                         prefix.isNotEmpty && cookie.name.startsWith(prefix),
                   )))
-            '${cookie.name}=${cookie.value}',
-      ].join('; ');
+            cookie,
+      ]);
       if (selected.isEmpty) return resolved;
-      final key = headers.keys.firstWhere(
-        (key) => key.toLowerCase() == 'cookie',
-        orElse: () => 'Cookie',
-      );
-      final existing = headers[key]?.trim() ?? '';
-      return (
-        url: media.url,
-        httpHeaders: {
-          ...headers,
-          key: existing.isEmpty ? selected : '$existing; $selected',
-        },
-      );
+      final withCookies = CaseInsensitiveMap<String>.from(headers)
+        ..update(
+          'Cookie',
+          (value) => '${value.trim()}; $selected',
+          ifAbsent: () => selected,
+        );
+      return (url: media.url, httpHeaders: withCookies);
     } catch (error) {
       SourceOperation.check();
       Log.w('Source', '$name: 播放管线失败', error);
@@ -444,62 +469,54 @@ class SourceAdapter implements PipelineHost {
   }
 
   Future<HlsProxy> _bindResponsePlaylists() async {
-    try {
-      final proxy = await HlsProxy.bind(_fetchTarget);
-      if (_disposed) {
-        await proxy.close();
-        throw const RequestCancelledException();
-      }
-      return _responsePlaylists = proxy;
-    } finally {
-      _bindingPlaylists = null;
+    final proxy = await HlsProxy.bind(_mediaRequest<ResponseBody>);
+    if (_lifetime.isCancelled) {
+      await proxy.close();
+      throw const RequestCancelledException();
     }
+    return _responsePlaylists = proxy;
   }
 
   /// Play pages that issue a single-use credential must resolve one at a time.
   Future<PlaybackMedia> _playEpisode(String episodeId) {
-    if (!_features.usesCookies) return _resolveEpisode(episodeId);
-    final next =
-        _playBarrier?.then((_) {
-          SourceOperation.check();
-          return _resolveEpisode(episodeId);
-        }) ??
-        _resolveEpisode(episodeId);
-    // Keep the barrier ordered even if a queued caller stops waiting early.
-    _playBarrier = next.then<void>((_) {}, onError: (Object _) {});
-    return SourceOperation.current!.wait(next);
+    if (!_play.flags.contains('cookieSession')) {
+      return _resolveEpisode(episodeId);
+    }
+    final queued = _playLock.synchronized(() {
+      SourceOperation.check();
+      return _resolveEpisode(episodeId);
+    });
+    return SourceOperation.current!.wait(queued);
   }
 
   /// Whether the media may play; only a definite server rejection says no.
   Future<bool> _reachable(String url, Map<String, String> headers) async {
     if (isTorrentLink(url)) return true;
-    if (_features.validatesWithCookies) {
-      final uri = Uri.tryParse(url);
-      return uri != null &&
-          uri.host.isNotEmpty &&
-          (uri.isScheme('http') || uri.isScheme('https'));
+    final withCookies = _play.flags.contains('validateWithCookies');
+    if (!withCookies) {
+      if (VideoUrlExtractor.classify(url) == VideoUrlKind.nonMedia) {
+        return false;
+      }
+      if (VideoUrlExtractor.isSignedCdnUrl(url)) return true;
     }
-    if (VideoUrlExtractor.classify(url) == VideoUrlKind.nonMedia) return false;
-    if (VideoUrlExtractor.isSignedCdnUrl(url)) return true;
-    final cacheable = _features.cacheable;
+    final cacheVerdict = _cacheable && !withCookies;
     final revision = _mediaRevision;
-    if (cacheable) {
+    if (cacheVerdict) {
       final cached = _reach.peek(url);
       if (cached != null) return cached;
     }
     final temporary = VideoUrlExtractor.isOnDemandMediaPath(url);
-    final verdict = await _probe(url, headers, temporary: temporary);
+    final reachable = await _probe(url, headers, temporary: temporary);
     SourceOperation.check();
     // Only definite verdicts are cached. Temporary media may appear shortly
     // after a rejection, so its rejection is never remembered.
-    if (cacheable &&
+    if (cacheVerdict &&
         revision == _mediaRevision &&
-        (verdict == _Reach.reachable ||
-            verdict == _Reach.rejected && !temporary)) {
-      final ok = verdict == _Reach.reachable;
-      _reach.put(url, ok, ttl: ok ? _reachTtl : _rejectTtl);
+        reachable != null &&
+        (reachable || !temporary)) {
+      _reach.put(url, reachable, ttl: reachable ? _reachTtl : _rejectTtl);
     }
-    return verdict != _Reach.rejected;
+    return reachable ?? true;
   }
 
   static final RegExp _nonMediaContentType = RegExp(
@@ -511,12 +528,9 @@ class SourceAdapter implements PipelineHost {
   static bool _isOk(int? status) =>
       status == HttpStatus.ok || status == HttpStatus.partialContent;
 
-  static bool _isNonMedia(String? contentType) =>
-      contentType != null && _nonMediaContentType.hasMatch(contentType);
-
-  /// One ranged GET with the player's headers: the status and the first bytes
-  /// tell playable media from an error page.
-  Future<_Reach> _probe(
+  /// A ranged GET with the player's headers. Null means the status and prefix
+  /// could not establish whether the URL is playable.
+  Future<bool?> _probe(
     String url,
     Map<String, String> headers, {
     required bool temporary,
@@ -528,78 +542,74 @@ class SourceAdapter implements PipelineHost {
           : 2000,
     );
     try {
-      final uri = Uri.parse(url);
+      final uri = Uri.tryParse(url);
+      if (uri == null ||
+          uri.host.isEmpty ||
+          !(uri.isScheme('http') || uri.isScheme('https'))) {
+        return false;
+      }
       return await _bounded(timeout, (cancel) async {
-        final response = await _mediaRequest(
+        final probeHeaders = CaseInsensitiveMap<String>.from(headers)
+          ..[HttpHeaders.rangeHeader] = 'bytes=0-${prefixBytes - 1}';
+        if (_play.flags.contains('validateWithCookies')) {
+          final cookies = await _cookieManager.loadCookies(
+            RequestOptions(path: url, headers: headers),
+          );
+          if (cookies.isNotEmpty) {
+            probeHeaders[HttpHeaders.cookieHeader] = cookies;
+          }
+        }
+        final response = await _mediaRequest<ResponseBody>(
           uri,
-          (client) => client.getUri<ResponseBody>(
-            uri,
-            cancelToken: cancel,
-            options: Options(
-              headers: {
-                ...headers,
-                HttpHeaders.rangeHeader: 'bytes=0-${prefixBytes - 1}',
-              },
-              responseType: ResponseType.stream,
-              extra: _playExtra,
-            ),
-          ),
+          'GET',
+          probeHeaders,
+          cancelToken: cancel,
           bare: true,
         );
         final status = response.statusCode;
-        final contentType = response.headers.value(
-          HttpHeaders.contentTypeHeader,
+        final nonMedia = _nonMediaContentType.hasMatch(
+          response.headers.value(HttpHeaders.contentTypeHeader) ?? '',
         );
         if (!_isOk(status)) {
           return switch (status) {
-            HttpStatus.unavailableForLegalReasons => _Reach.rejected,
-            HttpStatus.unauthorized || HttpStatus.forbidden
-                when !temporary || _isNonMedia(contentType) =>
-              _Reach.rejected,
-            HttpStatus.notFound ||
-            HttpStatus.gone when !temporary => _Reach.rejected,
-            _ => _Reach.unknown,
+            HttpStatus.unavailableForLegalReasons => false,
+            HttpStatus.unauthorized ||
+            HttpStatus.forbidden when !temporary || nonMedia => false,
+            HttpStatus.notFound || HttpStatus.gone when !temporary => false,
+            _ => null,
           };
         }
-        final head = Uint8List(prefixBytes);
-        final length = await _readPrefix(response.data!.stream, head);
-        if (length == 0) return _Reach.rejected;
-        final text = utf8
-            .decode(
-              Uint8List.sublistView(head, 0, length),
-              allowMalformed: true,
-            )
-            .trimLeft();
+        final head = await _readPrefix(response.data!.stream, prefixBytes);
+        if (head.isEmpty) return false;
+        final text = utf8.decode(head, allowMalformed: true).trimLeft();
         // RFC 8216: #EXTM3U is the first line of every playlist.
-        if (text.startsWith('#EXTM3U')) return _Reach.reachable;
+        if (text.startsWith('#EXTM3U')) return true;
         if (text.startsWith('<') ||
             text.startsWith('{') ||
             text.startsWith('[')) {
-          return _Reach.rejected;
+          return false;
         }
         // Encrypted playlists are opaque; other media is judged by its type.
-        if (VideoUrlExtractor.isHlsUrl(url)) return _Reach.unknown;
-        return _isNonMedia(contentType) ? _Reach.rejected : _Reach.reachable;
+        return VideoUrlExtractor.isHlsUrl(url) ? null : !nonMedia;
       });
     } catch (_) {
       SourceOperation.check();
       // A timeout or transport failure does not establish a dead URL.
-      return _Reach.unknown;
+      return null;
     }
   }
 
-  /// Copies the stream's first bytes into [buffer] until it is full or
+  /// Reads up to [limit] bytes, stopping earlier when
   /// [enough] accepts the prefix; leaving the loop cancels the response.
-  static Future<int> _readPrefix(
+  static Future<Uint8List> _readPrefix(
     Stream<Uint8List> stream,
-    Uint8List buffer, [
+    int limit, [
     bool Function(Uint8List prefix)? enough,
   ]) async {
+    final buffer = Uint8List(limit);
     var length = 0;
     await for (final chunk in stream) {
-      final count = chunk.length < buffer.length - length
-          ? chunk.length
-          : buffer.length - length;
+      final count = math.min(chunk.length, limit - length);
       buffer.setRange(length, length + count, chunk);
       length += count;
       if ((enough?.call(Uint8List.sublistView(buffer, 0, length)) ?? false) ||
@@ -607,13 +617,13 @@ class SourceAdapter implements PipelineHost {
         break;
       }
     }
-    return length;
+    return Uint8List.sublistView(buffer, 0, length);
   }
 
   /// Starts the rule's authorization refresh while the media is playing.
   Future<void> startPlaybackKeepAlive(String mediaUrl) async {
     stopPlaybackKeepAlive();
-    final step = _features.keepAliveStep;
+    final step = _play.keepAlive;
     final mediaUri = Uri.tryParse(mediaUrl);
     if (step == null || mediaUri == null || !mediaUri.hasScheme) return;
 
@@ -642,10 +652,8 @@ class SourceAdapter implements PipelineHost {
 
     // Cancelling the scope stops the timer and any request in flight.
     final scope = _keepAlive = SourceOperation();
-    var sending = false;
-    Future<void> send() async {
-      if (sending) return;
-      sending = true;
+    final refresh = AsyncCache<void>.ephemeral();
+    Future<void> send() => refresh.fetch(() async {
       try {
         final response = await scope.run(
           () => dio.getUri<String>(
@@ -671,10 +679,8 @@ class SourceAdapter implements PipelineHost {
         if (!scope.isCancelled) {
           Log.w('Source', '${rule.id}: playback keep-alive failed', error);
         }
-      } finally {
-        sending = false;
       }
-    }
+    });
 
     await send();
     if (scope.isCancelled) return;
@@ -682,7 +688,7 @@ class SourceAdapter implements PipelineHost {
       Duration(seconds: (step.intValue('intervalSeconds') ?? 10).clamp(1, 300)),
       (_) => unawaited(send()),
     );
-    scope.token.onCancel(timer.cancel);
+    scope.onCancel(timer.cancel);
   }
 
   /// Stops the keep-alive and releases the HLS proxy of the previous media.
@@ -708,7 +714,7 @@ class SourceAdapter implements PipelineHost {
     _hlsPreparation?.cancel();
     final preparation = _hlsPreparation = SourceOperation.current!;
     try {
-      final prepared = _features.resolvesMediaRedirects
+      final prepared = _play.flags.contains('resolveMediaRedirects')
           ? await _followRedirects(media)
           : media;
       final uri = Uri.tryParse(prepared.url);
@@ -717,12 +723,12 @@ class SourceAdapter implements PipelineHost {
       }
       final headers = prepared.httpHeaders;
       if (!VideoUrlExtractor.isHlsUrl(prepared.url)) {
-        return _features.proxiesMedia
+        return _play.flags.contains('proxyMedia')
             ? _installProxy(
                 await HlsProxy.startMedia(
                   uri,
                   headers: headers,
-                  fetch: _fetchTarget,
+                  fetch: _mediaRequest<ResponseBody>,
                 ),
               )
             : prepared;
@@ -731,10 +737,9 @@ class SourceAdapter implements PipelineHost {
       final filtersAds =
           filterHlsAds ??
           PlaybackSettingsService.getFilterHlsAdsOverride() ??
-          _features.filtersHlsAds;
+          _play.flags.contains('filterHlsAds');
       final fromResponse = _responsePlaylists?.retainPlaylist(uri) ?? false;
-      if (fromResponse && !filtersAds) return prepared;
-      if (!_features.materializesHls && !filtersAds) return prepared;
+      if (!filtersAds && (fromResponse || !_materializesHls)) return prepared;
 
       PlaybackMedia skip(String log, [String? status]) {
         Log.i('Source', '${rule.id}: $log');
@@ -746,7 +751,7 @@ class SourceAdapter implements PipelineHost {
         var playlist = await _fetchPlaylist(uri, headers);
         // Encrypted masters also need a decoded, materialized media variant.
         if (playlist.isMaster) {
-          if (!filtersAds && _features.hlsManifestDecode == null) {
+          if (!filtersAds && _play.decoder == null) {
             return skip('HLS 主清单不做物化（未开启 filterHlsAds）');
           }
           final variant = playlist.variant;
@@ -778,7 +783,7 @@ class SourceAdapter implements PipelineHost {
             );
           } on RequestCancelledException {
             if (!budget.timedOut) rethrow;
-            preparation.token.throwIfCancelled();
+            preparation.throwIfCancelled();
             outcome = const HlsAdFilterOutcome(detail: '分片探测超时，保留完整清单');
           } finally {
             budget.close();
@@ -788,9 +793,10 @@ class SourceAdapter implements PipelineHost {
           await HlsProxy.start(
             playlist,
             headers: headers,
-            stripTsPrefix: !fromResponse && _features.stripsHlsTsPrefix,
+            stripTsPrefix:
+                !fromResponse && _play.flags.contains('stripHlsTsPrefix'),
             removed: outcome?.removed,
-            fetch: _fetchTarget,
+            fetch: _mediaRequest<ResponseBody>,
           ),
         );
         if (outcome != null) {
@@ -805,7 +811,7 @@ class SourceAdapter implements PipelineHost {
         onTimelinePrepared?.call(outcome?.timelineKey ?? 'original');
         return proxied;
       } on Exception catch (error) {
-        preparation.token.throwIfCancelled();
+        preparation.throwIfCancelled();
         return skip(
           'HLS manifest materialization failed: $error',
           'HLS 去广告未生效：网络或分片处理失败，已保留原视频',
@@ -848,7 +854,6 @@ class SourceAdapter implements PipelineHost {
         if (!_originHeaders.contains(entry.key.toLowerCase()))
           entry.key: entry.value,
     };
-    final client = useSystemProxy ? _bareDio : _bareDirectDio;
     var current = origin;
     try {
       for (var hop = 0; hop <= 5; hop++) {
@@ -857,8 +862,8 @@ class SourceAdapter implements PipelineHost {
             ? media.httpHeaders
             : foreign;
         final response = await _bounded(
-          _redirectTimeout,
-          (cancel) => client.headUri<void>(
+          const Duration(seconds: 20),
+          (cancel) => _probeClient.headUri<void>(
             target,
             cancelToken: cancel,
             options: Options(headers: headers, followRedirects: false),
@@ -885,43 +890,19 @@ class SourceAdapter implements PipelineHost {
     return media;
   }
 
-  Future<Response<ResponseBody>> _fetchTarget(
-    Uri uri,
-    String method,
-    Map<String, String> headers,
-  ) => _mediaRequest(
-    uri,
-    (client) => client.requestUri<ResponseBody>(
-      uri,
-      options: Options(
-        method: method,
-        headers: headers,
-        responseType: ResponseType.stream,
-        validateStatus: (_) => true,
-        extra: _playExtra,
-      ),
-    ),
-  );
-
   /// The manifest may redirect; segments resolve against the final URI.
   Future<HlsPlaylist> _fetchPlaylist(
     Uri uri,
     Map<String, String> headers,
   ) async {
-    final decoder = _features.hlsManifestDecode;
-    final response = await _mediaRequest(
+    final decoder = _play.decoder;
+    final response = await _mediaRequest<Object>(
       uri,
-      (client) => client.getUri<Object>(
-        uri,
-        options: Options(
-          headers: headers,
-          responseType: decoder == null
-              ? ResponseType.plain
-              : ResponseType.bytes,
-          validateStatus: _isOk,
-          extra: _playNoRetry,
-        ),
-      ),
+      'GET',
+      headers,
+      responseType: decoder == null ? ResponseType.plain : ResponseType.bytes,
+      validateStatus: _isOk,
+      extra: _playNoRetry,
     );
     final data = response.data!;
     return HlsPlaylist.parse(
@@ -939,28 +920,23 @@ class SourceAdapter implements PipelineHost {
   ) async {
     final cancel = CancelToken();
     try {
-      final response = await _mediaRequest(
+      final response = await _mediaRequest<ResponseBody>(
         segment,
-        (client) => client.requestUri<ResponseBody>(
-          segment,
-          cancelToken: cancel,
-          options: Options(
-            headers: {
-              ...headers,
-              HttpHeaders.rangeHeader:
-                  'bytes=0-${MpegTsFingerprint.probeBytes - 1}',
-            },
-            responseType: ResponseType.stream,
-            validateStatus: _isOk,
-            extra: _playNoRetry,
-          ),
-        ),
+        'GET',
+        {
+          ...headers,
+          HttpHeaders.rangeHeader:
+              'bytes=0-${MpegTsFingerprint.probeBytes - 1}',
+        },
+        cancelToken: cancel,
+        validateStatus: _isOk,
+        extra: _playNoRetry,
       );
       final reader = MpegTsFingerprint();
       HlsVideoFingerprint? fingerprint;
       await _readPrefix(
         response.data!.stream,
-        Uint8List(MpegTsFingerprint.probeBytes),
+        MpegTsFingerprint.probeBytes,
         (prefix) => (fingerprint = reader.read(prefix)) != null,
       );
       return fingerprint;
@@ -1001,7 +977,7 @@ class SourceAdapter implements PipelineHost {
             // A play pipeline with a browser fallback owns recovery itself.
             if (priority == RequestPriority.play &&
                 allowWebview &&
-                _features.usesWebview)
+                _play.operations.contains('sniff'))
               RetryInterceptor.skipRetryKey: true,
           },
         ),
@@ -1035,14 +1011,7 @@ class SourceAdapter implements PipelineHost {
         settleDelay: settleDelay,
       );
       SourceOperation.check();
-      // Continue the browser session over Dio. document.cookie may hold
-      // values that dart:io's Cookie rejects; those are skipped.
-      final jar = <Cookie>[];
-      for (final (name, value) in WebViewAdapter.cookiePairs(cookies)) {
-        try {
-          jar.add(Cookie(name, value));
-        } on FormatException catch (_) {}
-      }
+      final jar = WebViewAdapter.parseCookies(cookies).toList();
       if (jar.isNotEmpty) {
         await _cookieJar.saveFromResponse(Uri.parse(url), jar);
       }
@@ -1066,8 +1035,8 @@ class SourceAdapter implements PipelineHost {
         url,
         userAgent: _userAgent,
         timeout: timeout,
-        cookieHeader: _ruleHeader('cookie'),
-        followEmbeddedPlayer: _features.followsEmbeddedPlayer,
+        cookieHeader: _ruleMediaHeaders['Cookie'],
+        followEmbeddedPlayer: _play.flags.contains('followEmbeddedPlayer'),
         stopWhenVisible: stopWhenVisible,
       );
     } catch (e) {
@@ -1079,57 +1048,6 @@ class SourceAdapter implements PipelineHost {
 
   @override
   String toString() => name;
-}
-
-/// Play-stage flags, read once from the rule (branches included).
-class _PlayFeatures {
-  _PlayFeatures(List<PipelineStep> steps) {
-    _inspect(steps);
-  }
-
-  bool usesDynamicMetadata = false;
-  bool usesCookies = false;
-  bool get cacheable => !usesDynamicMetadata && !usesCookies;
-  bool validatesWithCookies = false;
-  bool materializesHls = false;
-  bool proxiesMedia = false;
-  bool stripsHlsTsPrefix = false;
-  bool filtersHlsAds = false;
-  bool resolvesMediaRedirects = false;
-  bool followsEmbeddedPlayer = false;
-  bool usesWebview = false;
-  Map<String, dynamic>? hlsManifestDecode;
-  PipelineStep? keepAliveStep;
-
-  void _inspect(List<PipelineStep> steps) {
-    for (final step in steps) {
-      usesDynamicMetadata |=
-          step.op == 'setMediaHeaders' || step.op == 'hlsManifest';
-      // A play page issuing a single-use credential (cookie/session) must run
-      // exclusively, or concurrent episodes invalidate each other's token.
-      usesCookies |= step.flag('cookieSession');
-      validatesWithCookies |= step.flag('validateWithCookies');
-      stripsHlsTsPrefix |= step.flag('stripHlsTsPrefix');
-      proxiesMedia |= step.flag('proxyMedia');
-      materializesHls |=
-          proxiesMedia || stripsHlsTsPrefix || step.flag('materializeHls');
-      if (step.params['hlsManifestDecode'] case final Map decoder
-          when hlsManifestDecode == null) {
-        hlsManifestDecode = decoder.cast<String, dynamic>();
-        materializesHls = true;
-      }
-      filtersHlsAds |= step.flag('filterHlsAds');
-      resolvesMediaRedirects |= step.flag('resolveMediaRedirects');
-      followsEmbeddedPlayer |= step.flag('followEmbeddedPlayer');
-      usesWebview |= step.op == 'sniff';
-      if (keepAliveStep == null && step.flag('playbackKeepAlive')) {
-        keepAliveStep = step;
-      }
-      for (final branch in step.branches) {
-        _inspect(branch);
-      }
-    }
-  }
 }
 
 /// Retries GETs after transient transport failures. Rule requests accept

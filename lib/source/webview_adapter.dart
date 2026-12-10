@@ -3,14 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:synchronized/synchronized.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_windows/webview_windows.dart' as win;
 
 import 'package:baka/instance.dart';
-import 'package:baka/source/runtime/request_scheduler.dart';
 import 'package:baka/source/runtime/source_operation.dart';
+import 'package:baka/source/video_url_extractor.dart';
 
-/// Evaluates [script] in the task's page and returns its result as a string.
 typedef _Js = Future<String> Function(String script);
 
 /// Serialized background browser for rule rendering and media discovery.
@@ -28,27 +28,35 @@ window.__bakaNotify = window.__bakaNotify || (() => {
 });
 ''';
 
-  static const String _snifferScript =
-      _notifyScript +
-      r'''
+  static final String _snifferScript =
+      '''
+$_notifyScript
 (() => {
   if (window.__bakaSniffer) return;
   const state = window.__bakaSniffer = {best: '', rank: Infinity, frame: ''};
-  const bad = /advertis|\/ads?\/|ad\.m(?:p4|3u8)|poster|thumbnail|loading\.|(?:pre|mid|post)roll|commercial|promo\.|mime=image|image\/|\.(?:jpe?g|png|webp|gif|bmp|svg)(?:[?#]|$)/i;
+  const bad = new RegExp(${jsonEncode(VideoUrlExtractor.nonMediaPath.pattern)}, 'i');
+  const video = new RegExp(${jsonEncode(VideoUrlExtractor.videoFilePath.pattern)}, 'i');
+  const playlist = new RegExp(${jsonEncode(VideoUrlExtractor.playlistQuery.pattern)}, 'i');
+  const mime = new RegExp(${jsonEncode(VideoUrlExtractor.mimeQuery.pattern)}, 'i');
+'''
+      r'''
   function consider(raw, base, media = false) {
     if (!raw || typeof raw !== 'string' || state.rank === 0) return;
     let u;
     try { u = new URL(raw, base); } catch (_) { return; }
     if (!/^https?:$/.test(u.protocol)) return;
-    const path = u.pathname;
+    const path = u.pathname.toLowerCase();
+    const query = u.search.slice(1);
+    const mediaType = mime.exec(query)?.[1].toLowerCase();
     let rank;
+    if (mediaType === 'image' || /\/image\//i.test(path)) return;
     if (/\/index\/listres\//i.test(path)) rank = 0;
-    else if (bad.test(u.href)) return;
-    else if (/\.m3u8$|\/hls\/[^.]*$/i.test(path) ||
-        /[?&](?:type=m3u8|mode=playlist)(?:&|$)/i.test(u.search)) rank = 0;
-    else if (/\/video\/tos\/|mime_?type=video|mime=video|sign\.byte(?:tos|img)|bytefcdn/i.test(u.href)) rank = 1;
-    else if (media || /\.(?:mp4|flv|mkv|avi|mknvideo)$/i.test(path)) rank = 2;
-    else if (/\.ts$/i.test(path)) rank = 3;
+    else if (bad.test(path)) return;
+    else if (path.endsWith('.m3u8') || playlist.test(query) ||
+        (path.includes('/hls/') && path.indexOf('.', path.lastIndexOf('/') + 1) < 0)) rank = 0;
+    else if (/\/video\/tos\//i.test(path) || mediaType === 'video' ||
+        /sign\.byte(?:tos|img)|bytefcdn/i.test(u.hostname)) rank = 1;
+    else if (media || video.test(path)) rank = !media && /\.ts$/i.test(path) ? 3 : 2;
     else if (/\.aliyuncs\.com|\.myqcloud\.com|cloudflarestorage|objstorage|bilivideo\.com/i.test(u.host)) rank = 4;
     else return;
     if (rank >= state.rank) return;
@@ -152,7 +160,7 @@ window.__bakaNotify = window.__bakaNotify || (() => {
 })();
 ''';
 
-  static const String _sniffScripts = '$_muteScript\n$_snifferScript';
+  static final String _sniffScripts = '$_muteScript\n$_snifferScript';
 
   /// 导航尚未提交时旧文档仍可执行 JS；复位与 Cookie 播种页都会打上此标记，
   /// 读取结果时跳过这些文档。
@@ -163,46 +171,18 @@ window.__bakaNotify = window.__bakaNotify || (() => {
   static const _watchHtml =
       '''
 $_notifyScript
-if (!window.__bakaHtmlObserver) {
-  window.__bakaHtmlObserver = new MutationObserver(() => {
-    if (window.__bakaHtmlArmed) {
-      window.__bakaHtmlArmed = false;
-      window.__bakaNotify();
-    }
-  });
-  window.__bakaHtmlObserver.observe(document, {
-    childList: true, subtree: true, attributes: true, characterData: true
-  });
-}
-window.__bakaHtmlArmed = true;
+const observer = window.__bakaHtmlObserver ??= new MutationObserver((_, observer) => {
+  observer.disconnect();
+  window.__bakaNotify();
+});
+observer.observe(document, {
+  childList: true, subtree: true, attributes: true, characterData: true
+});
 ''';
-
-  /// MacCMS 智能验证页：点击验证按钮后页面会自行 POST 并 reload。
-  static const String _clickVerifyScript =
-      '(function(){var b=document.getElementById("smart-verify-btn");'
-      'if(b&&!b.disabled&&!b.__bakaClicked){b.__bakaClicked=true;b.click();}'
-      'return "";})()';
-
-  static const String _blankPage =
-      '<!DOCTYPE html><html><head><meta charset="utf-8" />'
-      '<script>window.__bakaWebviewStale=true</script></head>'
-      '<body style="margin:0;background:#000;"></body></html>';
-
-  /// JS/CDN challenge 页面只是中间态，会自动 POST / reload。
-  static final RegExp _challengePattern = RegExp(
-    r'X-GE-UA-Step|DokiDoki CDN|dooki\.cloud|'
-    r'<title>\s*(?:安全检查中|Just a moment|身份验证|安全验证)|'
-    r'please enable javascript and (?:cookies|refresh)|'
-    r'checking your browser before accessing|window\._cf_chl_opt|'
-    r'__cf_chl_|cf-browser-verification|ddos-guard|'
-    r'smart-verify-btn|smart_verify|altcha-widget|aegis_altcha',
-    caseSensitive: false,
-  );
 
   static win.WebviewController? _desktopController;
   static bool _desktopUsesNativeUserAgent = true;
   static WebViewController? _mobileController;
-  static bool _mobileSniffing = false;
   static Completer<void>? _changed;
 
   static void _pageChanged() {
@@ -243,17 +223,21 @@ window.__bakaHtmlArmed = true;
         url,
         userAgent: userAgent,
         timeout: timeout,
-        read: (js) => _readPage(js, isReady, settleDelay),
+        read: (js) =>
+            _readPage(js, Uri.parse(url).origin, isReady, settleDelay),
       ) ??
       ('', '');
 
-  /// `name=value` pairs of a Cookie header or `document.cookie`.
-  static Iterable<(String, String)> cookiePairs(String header) sync* {
-    for (final part in header.split(';')) {
-      final eq = part.indexOf('=');
-      if (eq <= 0) continue;
-      final name = part.substring(0, eq).trim();
-      if (name.isNotEmpty) yield (name, part.substring(eq + 1).trim());
+  /// Each request-cookie pair uses the SDK's cookie syntax and validation.
+  static Iterable<Cookie> parseCookies(String header) sync* {
+    for (final pair in header.split(';')) {
+      try {
+        // The delimiter preserves an empty value such as "session=".
+        yield Cookie.fromSetCookieValue('$pair;');
+      } on Exception {
+        // A malformed pair does not invalidate the rest of the header.
+        continue;
+      }
     }
   }
 
@@ -290,7 +274,7 @@ window.__bakaHtmlArmed = true;
               await controller.removeScriptToExecuteOnDocumentCreated(id);
             }
             await controller.stop();
-            await controller.loadStringContent(_blankPage);
+            await controller.loadUrl('about:blank');
           };
           js = _evaluator(controller.executeScript);
           if (userAgent != null) await controller.setUserAgent(userAgent);
@@ -317,7 +301,6 @@ window.__bakaHtmlArmed = true;
             }
           };
           reset = () async {
-            _mobileSniffing = false;
             await controller.runJavaScript(_staleScript);
             await controller.loadRequest(Uri.parse('about:blank'));
           };
@@ -328,15 +311,18 @@ window.__bakaHtmlArmed = true;
           if (cookieHeader != null && cookieHeader.isNotEmpty) {
             final manager = WebViewCookieManager();
             final host = Uri.parse(url).host;
-            for (final (name, value) in cookiePairs(cookieHeader)) {
+            for (final cookie in parseCookies(cookieHeader)) {
               SourceOperation.check();
               await manager.setCookie(
-                WebViewCookie(name: name, value: value, domain: host),
+                WebViewCookie(
+                  name: cookie.name,
+                  value: cookie.value,
+                  domain: host,
+                ),
               );
             }
           }
           SourceOperation.check();
-          _mobileSniffing = sniff;
           await controller.loadRequest(Uri.parse(url));
         }
         SourceOperation.check();
@@ -376,8 +362,6 @@ window.__bakaHtmlArmed = true;
     return _desktopController = controller;
   }
 
-  /// webview_flutter can only inject after navigation starts, so the sniffer
-  /// is re-injected on each page of a sniff task.
   static Future<WebViewController> _createMobile() async {
     final controller = WebViewController();
     await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
@@ -390,14 +374,15 @@ window.__bakaHtmlArmed = true;
         }
       },
     );
-    void inject(String _) {
-      _pageChanged();
-      if (!_mobileSniffing || !identical(_mobileController, controller)) return;
-      unawaited(controller.runJavaScript(_sniffScripts).catchError((_) {}));
+    void navigationChanged(String _) {
+      if (identical(_mobileController, controller)) _pageChanged();
     }
 
     await controller.setNavigationDelegate(
-      NavigationDelegate(onPageStarted: inject, onPageFinished: inject),
+      NavigationDelegate(
+        onPageStarted: navigationChanged,
+        onPageFinished: navigationChanged,
+      ),
     );
     SourceOperation.check();
     return controller;
@@ -412,10 +397,10 @@ window.__bakaHtmlArmed = true;
         try {
           final value = await evaluate(script);
           return Platform.isAndroid && value is String
-              ? '${jsonDecode(value) ?? ''}'
-              : '${value ?? ''}';
+              ? jsonDecode(value) as String? ?? ''
+              : value as String? ?? '';
         } catch (_) {
-          return ''; // Scripts fail while the document is being replaced.
+          return ''; // A navigation can replace the document during a read.
         }
       };
 
@@ -428,13 +413,13 @@ window.__bakaHtmlArmed = true;
     String cookieHeader,
   ) async {
     final cookies = [
-      for (final (name, value) in cookiePairs(cookieHeader))
-        '$name=$value; path=/',
+      for (final cookie in parseCookies(cookieHeader))
+        (cookie..path = '/').toString(),
     ];
     if (cookies.isEmpty) return;
     final seed =
         '(function(){if($_notTarget)return "";'
-        'if(location.hostname===${jsonEncode(target.host)})'
+        'if(location.origin===${jsonEncode(target.origin)})'
         '${jsonEncode(cookies)}.forEach(function(c){document.cookie=c});'
         '$_staleScript;return "1";})()';
     final events = StreamIterator(controller.loadingState);
@@ -499,35 +484,31 @@ window.__bakaHtmlArmed = true;
 
   static Future<(String, String)> _readPage(
     _Js js,
+    String origin,
     bool Function(String html)? isReady,
     Duration settleDelay,
   ) async {
     final ready = isReady == null
         ? "document.readyState==='complete'"
         : 'document.documentElement';
+    final cookies =
+        'location.origin === ${jsonEncode(origin)} ? document.cookie : ""';
     while (true) {
       final changed = (_changed ??= Completer<void>()).future;
-      final result = settleDelay > Duration.zero
-          ? "'ready'"
-          : 'document.documentElement.outerHTML';
       final html = await js('''
 (() => {
   if ($_notTarget) return '';
-  $_watchHtml
-  return ($ready) ? $result : '';
+  ${isReady == null ? '' : _watchHtml}
+  return ($ready) ? ${settleDelay > Duration.zero ? "'ready'" : 'document.documentElement.outerHTML'} : '';
 })()
 ''');
-      if (html.isNotEmpty) {
-        if (settleDelay > Duration.zero) {
-          await SourceOperation.delay(settleDelay);
-          settleDelay = Duration.zero;
-          continue;
-        }
-        if (_challengePattern.hasMatch(html)) {
-          if (html.contains('smart-verify-btn')) await js(_clickVerifyScript);
-        } else if (isReady?.call(html) ?? true) {
-          return (html, await js('document.cookie'));
-        }
+      if (html == 'ready') {
+        await SourceOperation.delay(settleDelay);
+        settleDelay = Duration.zero;
+        continue;
+      }
+      if (html.isNotEmpty && (isReady?.call(html) ?? true)) {
+        return (html, await js(cookies));
       }
       await SourceOperation.current!.wait(changed);
     }
@@ -540,7 +521,7 @@ window.__bakaHtmlArmed = true;
 /// Returns null when the deadline or the caller cancels the task.
 @visibleForTesting
 class WebViewTaskQueue {
-  Future<void> _tail = Future.value();
+  final _lock = Lock();
 
   Future<T?> run<T>({
     required Duration timeout,
@@ -553,7 +534,7 @@ class WebViewTaskQueue {
       parent: SourceOperation.current,
       timeout: timeout,
     );
-    final result = _tail.then<T?>((_) async {
+    final result = _lock.synchronized<T?>(() async {
       if (deadline.isCancelled) return null;
       final execution = SourceOperation(parent: deadline);
       var failed = false;
@@ -565,9 +546,7 @@ class WebViewTaskQueue {
         failed = true;
         rethrow;
       } finally {
-        execution
-          ..cancel() // Late platform completions cannot start more work.
-          ..close();
+        execution.cancel(); // Late platform completions cannot start more work.
         if (failed) {
           discard();
         } else {
@@ -577,14 +556,11 @@ class WebViewTaskQueue {
           } catch (_) {
             discard();
           } finally {
-            reset
-              ..cancel()
-              ..close();
+            reset.cancel();
           }
         }
       }
     });
-    _tail = result.then((_) {}, onError: (Object _) {});
     try {
       return await deadline.wait(result);
     } on RequestCancelledException {

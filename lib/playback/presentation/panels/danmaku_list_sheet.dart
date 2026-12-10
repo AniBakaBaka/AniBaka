@@ -5,7 +5,7 @@ import 'package:baka/models/bgm.dart';
 import 'package:baka/playback/data/danmaku_repository.dart';
 import 'package:baka/playback/engine/danmaku_controller.dart';
 import 'package:baka/playback/presentation/panels/settings_panel.dart';
-import 'package:baka/source/runtime/request_scheduler.dart';
+import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/utils/toast_utils.dart';
 
 /// 弹幕来源与检索面板，可在播放器设置内进入并返回。
@@ -53,7 +53,7 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
   List<BgmInfo> _searchResults = const [];
   BgmInfo? _selectedSubject;
   Future<List<int>>? _episodes;
-  ({int subject, int episode, RequestCancelToken token})? _loading;
+  ({int subject, int episode, SourceOperation token})? _loading;
   BgmInfo? _matchedSubject;
   int? _matchedEpisode;
   int _searchRequest = 0;
@@ -117,7 +117,7 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
   }
 
   Future<void> _loadDanmaku(BgmInfo subject, int episode) async {
-    final token = RequestCancelToken();
+    final token = SourceOperation();
     setState(
       () => _loading = (
         subject: subject.subjectId!,

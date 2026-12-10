@@ -5,7 +5,6 @@ import 'package:baka/source/engine/pipeline_interpreter.dart';
 import 'package:baka/source/engine/rule_validator.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
-import 'package:baka/source/runtime/request_scheduler.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:test/test.dart';
 

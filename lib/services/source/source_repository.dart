@@ -100,7 +100,7 @@ class SourceAdapterService {
     if (sourceKey == 'internal') {
       final posts = await getSearch(
         query,
-        abortTrigger: SourceOperation.current?.token.whenCancelled,
+        abortTrigger: SourceOperation.current?.whenCancelled,
       );
       return [
         for (final post in posts)
@@ -195,7 +195,7 @@ class SourceAdapterService {
     }
     return getPlayUrl(
       token,
-      abortTrigger: SourceOperation.current?.token.whenCancelled,
+      abortTrigger: SourceOperation.current?.whenCancelled,
     );
   }
 

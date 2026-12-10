@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/playback/domain/danmaku_item.dart';
-import 'package:baka/source/runtime/request_scheduler.dart';
+import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/substring_matcher.dart';
@@ -112,7 +112,7 @@ class DanmakuController extends ChangeNotifier {
 
   List<DanmakuItem> _items = const [];
   bool _disposed = false;
-  RequestCancelToken? _load;
+  SourceOperation? _load;
 
   bool get loading => _load != null;
   String get loadStatus => loading ? '正在加载弹幕…' : '${items.length} 条弹幕';
@@ -120,17 +120,17 @@ class DanmakuController extends ChangeNotifier {
   /// Discard results after a media replacement, manual association or disposal.
   /// Background failures stay quiet and do not interrupt playback.
   Future<bool> load(
-    Future<List<DanmakuItem>> Function(RequestCancelToken token) fetch, {
-    RequestCancelToken? cancelToken,
+    Future<List<DanmakuItem>> Function(SourceOperation token) fetch, {
+    SourceOperation? cancelToken,
   }) async {
     if (_disposed) return false;
     final wasLoading = loading;
     _load?.cancel();
-    final token = _load = cancelToken ?? RequestCancelToken();
+    final token = _load = SourceOperation(parent: cancelToken);
+    final detach = SourceOperation.current?.onCancel(token.cancel);
     if (!wasLoading) notifyListeners();
     try {
-      if (token.isCancelled) return false;
-      final items = await fetch(token);
+      final items = await token.run(() => fetch(token));
       if (token.isCancelled) return false;
       _items = items;
       _notifyTime(position, reposition: true);
@@ -141,6 +141,8 @@ class DanmakuController extends ChangeNotifier {
       }
       return false;
     } finally {
+      detach?.call();
+      token.close();
       if (identical(_load, token)) {
         _load = null;
         notifyListeners();

@@ -18,7 +18,6 @@ import 'package:baka/playback/domain/skip_segment.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/services/torrent/torrent_service.dart';
-import 'package:baka/source/runtime/request_scheduler.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
@@ -390,7 +389,7 @@ class PlaybackContent {
       final postId = validPostId;
       if (postId != null) {
         await _withSource(() async {
-          final token = SourceOperation.current!.token;
+          final token = SourceOperation.current!;
           final response = await getPostDetail(
             postId,
             abortTrigger: token.whenCancelled,
@@ -410,7 +409,7 @@ class PlaybackContent {
 
   Future<T> _withSource<T>(Future<T> Function() action) async {
     final operation = SourceOperation(parent: _lifetime);
-    final detach = SourceOperation.current?.token.onCancel(operation.cancel);
+    final detach = SourceOperation.current?.onCancel(operation.cancel);
     try {
       return await operation.run(action);
     } finally {
@@ -453,7 +452,7 @@ class PlaybackContent {
           return media;
         }
 
-        final detach = SourceOperation.current?.token.onCancel(() {
+        final detach = SourceOperation.current?.onCancel(() {
           unawaited(torrent.stopStream());
         });
         final String streamUrl;
@@ -469,7 +468,7 @@ class PlaybackContent {
     SourceAdapter adapter,
     String mediaUrl,
   ) async {
-    _lifetime.token.throwIfCancelled();
+    _lifetime.throwIfCancelled();
     SourceOperation.check();
     sources.retainPlayback(this, adapter);
     final generation = ++_playbackKeepAliveGeneration;
@@ -494,7 +493,7 @@ class PlaybackContent {
   }
 
   void adoptPlaybackRequest(PlaybackRequest next) {
-    _lifetime.token.throwIfCancelled();
+    _lifetime.throwIfCancelled();
     _lifetime.cancel();
     _lifetime.close();
     _lifetime = SourceOperation();
@@ -561,7 +560,7 @@ class PlaybackContent {
   }
 
   Future<List<DanmakuItem>> fetchDanmakuData([
-    RequestCancelToken? cancelToken,
+    SourceOperation? cancelToken,
   ]) async {
     if (isLocalSource) {
       return danmakuRepository.loadLocal(
@@ -571,9 +570,9 @@ class PlaybackContent {
     }
     final episodeNumber = currentEpisodeNumber;
     if (episodeNumber == null) return const [];
-    final token = cancelToken ?? RequestCancelToken();
-    final detach = _lifetime.token.onCancel(token.cancel);
-    final detachOuter = SourceOperation.current?.token.onCancel(token.cancel);
+    final token = cancelToken ?? SourceOperation();
+    final detach = _lifetime.onCancel(token.cancel);
+    final detachOuter = SourceOperation.current?.onCancel(token.cancel);
     try {
       final bgmId = (await ensureBgmInfo()).subjectId;
       token.throwIfCancelled();

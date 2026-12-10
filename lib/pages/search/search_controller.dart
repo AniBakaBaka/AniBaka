@@ -129,17 +129,16 @@ class AnimeSearchController {
       final catalog = sources.value;
       final key = catalog.items[catalog.selected].key;
       if (id != null) {
-        final abort = Completer<void>();
-        final detach = operation.token.onCancel(abort.complete);
         try {
-          final post = await getPostDetail(id, abortTrigger: abort.future);
+          final post = await getPostDetail(
+            id,
+            abortTrigger: operation.whenCancelled,
+          );
           if (!operation.isCancelled) {
             results.addPage([SourceSearchResult.post(post)]);
           }
         } on ApiException catch (error) {
           if (error.statusCode != 404) rethrow;
-        } finally {
-          detach();
         }
       } else if (key == 'bgm') {
         final subjects = await operation.wait(searchBgmSubjects(query));
