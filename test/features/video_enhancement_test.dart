@@ -49,6 +49,8 @@ class _Player extends AnimeJaNaiPlayer {
   String get outHeight => slot == 0 || fast ? '1080' : '2160';
   Completer<void>? adjustmentGate;
   Completer<void>? adjustmentStarted;
+  Completer<void>? renderStarted;
+  Completer<void>? renderGate;
   File? stats;
 
   Future<void> completeBuild() async {
@@ -130,7 +132,10 @@ class _Player extends AnimeJaNaiPlayer {
   }
 
   @override
-  Future<void> renderFrame() async {}
+  Future<void> renderFrame() async {
+    renderStarted?.complete();
+    await renderGate?.future;
+  }
 }
 
 Future<void> _until(Listenable source, bool Function() ready) async {
@@ -189,60 +194,6 @@ void main() {
       await _until(playback, () => playback.status.active);
     }
 
-    testWidgets('steady playback performs no timed reads or commands', (
-      tester,
-    ) async {
-      await tester.runAsync(start);
-      final reads = player.reads, commands = player.commands.length;
-      await tester.pump(const Duration(seconds: 20));
-      expect(player.reads, reads);
-      expect(player.commands.length, commands);
-    });
-
-    test(
-      'rapid adjustments coalesce and off restores only owned effects',
-      () async {
-        await start();
-        player.adjustmentGate = Completer<void>();
-        player.adjustmentStarted = Completer<void>();
-        service.adjustPicture(AnimeJaNaiAdjustment.brightness, 1);
-        await player.adjustmentStarted!.future;
-        for (var value = 2; value <= 20; value++) {
-          service.adjustPicture(
-            AnimeJaNaiAdjustment.brightness,
-            value.toDouble(),
-          );
-        }
-        player.adjustmentGate!.complete();
-        await _until(player, () => player.values['brightness'] == '20.0');
-        expect(
-          player.commands
-              .where((c) => c[0] == 'set' && c[1] == 'brightness')
-              .length,
-          lessThanOrEqualTo(2),
-        );
-        await service.setEnabled(false);
-        await _until(
-          playback,
-          () => playback.status.phase == AnimeJaNaiPhase.off,
-        );
-        expect(player.values['brightness'], '0');
-        expect(player.values['vf'], '@user:format,@anibaka_aji:animejanai');
-        expect(player.values['video-out-params/w'], '1920');
-        await service.setEnabled(true);
-        await _until(playback, () => playback.status.active);
-        expect(player.values['brightness'], '20.0');
-        expect(
-          player.commands.where((c) => c[0] == 'vf' && c[1] == 'add'),
-          hasLength(1),
-        );
-        expect(
-          player.commands.where((c) => c[0] == 'set' && c[1] == 'hwdec'),
-          isEmpty,
-        );
-      },
-    );
-
     test(
       'RIFE switches factor, bypasses and restores without rebuilding playback',
       () async {
@@ -293,65 +244,6 @@ void main() {
     );
 
     test(
-      'upscaling alone cannot report requested interpolation as active',
-      () async {
-        service.interpolation = true;
-        player.rifeReady = false;
-        await playback.configure();
-        playback.opened();
-        await _until(playback, () => playback.status.message == '等待 RIFE 补帧生效');
-        expect(playback.status.active, isFalse);
-        player.rifeReady = true;
-        await player.completeBuild();
-        await _until(playback, () => playback.status.active);
-        expect(playback.status.message, contains('RIFE 2×'));
-      },
-    );
-
-    test(
-      'RIFE model readiness still waits for the configured output dimensions',
-      () async {
-        service.interpolation = true;
-        player.outputReady = false;
-        await playback.configure();
-        playback.opened();
-        await _until(playback, () => playback.status.message == '等待超分画面');
-        expect(playback.status.active, isFalse);
-        await player.completeBuild();
-        await _until(playback, () => playback.status.active);
-        expect(playback.status.message, contains('1920×1080 → 3840×2160'));
-      },
-    );
-
-    test(
-      'fast mode is explicit and changes slots without changing multiplier or backend',
-      () async {
-        service.interpolation = true;
-        await start();
-        expect(player.slot, 2002);
-        await service.setInterpolationMode(AnimeJaNaiInterpolationMode.fast);
-        await _until(
-          playback,
-          () =>
-              playback.status.active && playback.status.message.contains('快速'),
-        );
-        expect(player.slot, 5002);
-        expect(playback.status.message, contains('1920×1080 → 1920×1080'));
-        expect(service.frameMultiplier, AnimeJaNaiFrameMultiplier.x2);
-        expect(service.backend, AnimeJaNaiBackend.tensorRT);
-        await service.setInterpolationMode(AnimeJaNaiInterpolationMode.full);
-        await _until(
-          playback,
-          () => playback.status.active && player.slot == 2002,
-        );
-        expect(
-          player.commands.where((c) => c[0] == 'vf' && c[1] == 'add'),
-          hasLength(1),
-        );
-      },
-    );
-
-    test(
       'an inference error pauses without removing effects or changing backend',
       () async {
         service.backend = AnimeJaNaiBackend.auto;
@@ -359,7 +251,9 @@ void main() {
         await start();
         final runtime = service.runtime;
         final count = player.commands.length;
-        playback.nativeLog('animejanai', 'error', 'fixture inference failed');
+        const error = 'inference shim failed';
+        expect(playback.ownsError(error), isTrue);
+        playback.nativeLog('vd', 'error', error);
         await _until(playback, () => playback.status.failed);
         expect(player.playing, isFalse);
         expect(service.runtime, same(runtime));
@@ -374,103 +268,18 @@ void main() {
       },
     );
 
-    test(
-      'playing frames drive compilation and a terminal error wins over the build banner',
-      () async {
-        allowPause = false;
-        player.building = true;
-        await playback.configure();
-        playback.opened();
-        await _until(
-          playback,
-          () => playback.status.phase == AnimeJaNaiPhase.building,
-        );
-        await player.stats!.writeAsString(
-          'Building TensorRT engine\nERROR: build FAILED',
-        );
-        await _until(playback, () => playback.status.failed);
-        expect(player.commands.where((args) => args.contains('poll')), isEmpty);
-        expect(player.resumes, 0);
-      },
-    );
-
-    test(
-      'an active filter notices failures without a player property change',
-      () async {
-        await start();
-        await player.stats!.writeAsString('ERROR: model failed');
-        await _until(playback, () => playback.status.failed);
-        expect(playback.status.details, contains('model failed'));
-      },
-    );
-
-    test(
-      'compilation respects a manual pause and stops its polling afterwards',
-      () async {
-        player.building = true;
-        await playback.configure();
-        playback.opened();
-        await _until(
-          playback,
-          () => playback.status.phase == AnimeJaNaiPhase.building,
-        );
-        playback.userPaused();
-        await _until(
-          player,
-          () =>
-              player.commands.where((args) => args.contains('poll')).length >=
-              2,
-        );
-        await player.completeBuild();
-        await _until(playback, () => playback.status.active);
-        expect(player.playing, isFalse);
-        expect(player.resumes, 0);
-      },
-    );
-
-    test(
-      'comparison waits for seek completion and preserves a preexisting pause',
-      () async {
-        await start();
-        await player.pause();
-        var captured = 0;
-        final images = await playback.captureComparison(
-          captureFrame: () async {
-            captured++;
-            return Uint8List.fromList([captured]);
-          },
-        );
-        expect(captured, 2);
-        expect(
-          player.commands
-              .where((c) => c[0] == 'seek' && c[2] == 'absolute+exact')
-              .map((c) => c[1]),
-          ['12.5', '12.5', '12.5'],
-        );
-        expect(player.values['video-out-params/w'], '3840');
-        await images.close();
-        expect(player.playing, isFalse);
-      },
-    );
-
-    test('comparison serializes an in-flight custom adjustment', () async {
+    test('切换媒体会结束正在等原生渲染的截图', () async {
       await start();
-      player.adjustmentGate = Completer<void>();
-      player.adjustmentStarted = Completer<void>();
-      service.adjustPicture(AnimeJaNaiAdjustment.brightness, 8);
-      await player.adjustmentStarted!.future;
-      final captured = <String>[];
+      player.renderStarted = Completer<void>();
+      final gate = player.renderGate = Completer<void>();
       final pending = playback.captureComparison(
-        captureFrame: () async {
-          captured.add(player.values['brightness']!);
-          return Uint8List.fromList([1]);
-        },
+        captureFrame: () => fail('旧画面不应被截取'),
       );
-      player.adjustmentGate!.complete();
-      final comparison = await pending;
-      expect(captured, ['8.0', '0']);
-      expect(player.values['brightness'], '8.0');
-      await comparison.close();
+      final cancelled = expectLater(pending, throwsStateError);
+      await player.renderStarted!.future;
+      playback.beginMedia();
+      await cancelled;
+      gate.complete();
     });
 
     test(

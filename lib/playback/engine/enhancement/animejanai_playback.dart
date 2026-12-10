@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -80,7 +81,6 @@ class NativeAnimeJaNaiPlayer extends AnimeJaNaiPlayer {
   @override
   void dispose() {
     _closed = true;
-    notifyListeners();
     _state?.removeListener(notifyListeners);
     if (_handle case final handle?) _bridge.detach(handle);
     super.dispose();
@@ -108,7 +108,7 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
   File? _stats;
   Timer? _timer;
   int _generation = 0, _revision = 0;
-  bool _disposed = false, _polling = false, _configured = false;
+  bool _disposed = false, _configured = false;
   bool _filterAttached = false, _configuring = false;
   bool _wePaused = false, _manualResume = false;
   Future<void>? _pauseOperation;
@@ -128,9 +128,13 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
   int? _appliedSlot;
   final _picture = <String, (String, double)>{};
   final _ownedFilters = <String>{};
-  final _recentErrors = <String>[];
+  final _recentErrors = Queue<String>();
+  static final _filterError = RegExp(
+    r'animejanai|anibaka_aji|tensorrt|directml|aji_|inference shim',
+    caseSensitive: false,
+  );
   String _inputDescription = '';
-  bool _comparing = false;
+  Completer<void>? _comparison;
   bool _wasBuilding = false;
   String? get hwdec => _configured
       ? (_applied?.backend == AnimeJaNaiBackend.tensorRT ? 'nvdec' : 'd3d11va')
@@ -158,7 +162,7 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
     _decoderBackend = null;
     _configurationError = null;
     _recentErrors.clear();
-    _comparing = false;
+    _endComparison();
     _wasBuilding = false;
     _set(AnimeJaNaiPhase.waiting, '等待视频');
   }
@@ -172,16 +176,17 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
     _player = player;
     _manualResume = false;
     _picture.clear();
-    _comparing = false;
     _wasBuilding = false;
   }
 
   Future<void> detach() async {
-    service.removeListener(_changed);
-    _player?.removeListener(_requestUpdate);
-    _player?.dispose();
+    final player = _player;
     _generation++;
     _player = null;
+    service.removeListener(_changed);
+    player?.removeListener(_requestUpdate);
+    _endComparison();
+    player?.dispose();
     _configured = false;
     _filterAttached = false;
     _ownedFilters.clear();
@@ -254,8 +259,6 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
         _configurationError = '$e';
         _set(AnimeJaNaiPhase.failed, 'AnimeJaNai 配置失败', details: '$e');
       }
-    } finally {
-      _configuring = false;
     }
   }
 
@@ -312,37 +315,29 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
   }
 
   void nativeLog(String prefix, String level, String text) {
-    if ((_configured || _configuring) &&
-        (level == 'error' || level == 'fatal' || level == 'warn')) {
-      _recentErrors.add('[$prefix] ${text.trim()}');
-      if (_recentErrors.length > 24) _recentErrors.removeAt(0);
-    }
+    if (!_configured && !_configuring) return;
+    final failure = level == 'error' || level == 'fatal';
+    if (!failure && level != 'warn') return;
+    final entry = '[$prefix] ${text.trim()}';
+    _recentErrors.addLast(entry);
+    if (_recentErrors.length > 24) _recentErrors.removeFirst();
     final player = _player;
-    if ((!_configured && !_configuring) ||
+    if (!failure ||
         player == null ||
         _recovering ||
-        (level != 'error' && level != 'fatal')) {
+        !_filterError.hasMatch(entry)) {
       return;
     }
-    final component = '$prefix $text'.toLowerCase();
-    if (component.contains('animejanai') ||
-        component.contains('anibaka_aji') ||
-        component.contains('tensorrt') ||
-        component.contains('directml')) {
-      if (_configuring) {
-        _configurationError = text;
-        return;
-      }
+    if (_configuring) {
+      _configurationError = text;
+    } else {
       unawaited(_recover(text, _generation, player));
     }
   }
 
   bool ownsError(String text) =>
       (_configured || _configuring || _filterAttached) &&
-      RegExp(
-        r'animejanai|anibaka_aji|tensorrt|directml|aji_|inference shim',
-        caseSensitive: false,
-      ).hasMatch(text);
+      _filterError.hasMatch(text);
 
   Future<void> _pause(AnimeJaNaiPlayer player) async {
     _wePaused = true;
@@ -358,16 +353,18 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
     if (!_current(generation, player)) return;
     final resume = _wePaused && !player.playing;
     _wePaused = false;
-    if (resume && _current(generation, player)) await player.play();
+    if (resume) await player.play();
   }
 
   void _changed() async {
     if (_disposed || _updating || _revision == service.revision) return;
     _revision = service.revision;
     final generation = ++_generation;
-    final wasComparing = _comparing;
-    _comparing = false;
-    if (wasComparing) _appliedSlot = null;
+    final wasComparing = _comparison != null;
+    if (wasComparing) {
+      _endComparison();
+      _appliedSlot = null;
+    }
     _updating = true;
     try {
       await _updateLock.synchronized(() async {
@@ -456,31 +453,31 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
 
   void _requestUpdate() {
     _dirty = true;
-    if (_scheduled || _polling || _updating || _disposed) return;
+    if (_scheduled || _updating || _comparison != null || _disposed) return;
     _scheduled = true;
-    scheduleMicrotask(() {
-      _scheduled = false;
-      unawaited(_updateStatus());
+    scheduleMicrotask(() async {
+      try {
+        while (_dirty && !_updating && _comparison == null && !_disposed) {
+          _dirty = false;
+          await _updateStatus();
+        }
+      } finally {
+        _scheduled = false;
+      }
     });
   }
 
   Future<void> _updateStatus() async {
     final player = _player;
     final stats = _stats;
-    if (_disposed ||
-        player == null ||
+    if (player == null ||
         stats == null ||
         _statsChanges == null ||
         !_configured ||
-        _polling ||
         _recovering ||
-        _updating ||
-        _comparing ||
         !service.enabled) {
       return;
     }
-    _polling = true;
-    _dirty = false;
     final generation = _generation;
     try {
       if (!_filterAttached) {
@@ -655,9 +652,6 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
       if (_current(generation, player)) {
         await _recover('$e', generation, player);
       }
-    } finally {
-      _polling = false;
-      if (_dirty) _requestUpdate();
     }
   }
 
@@ -711,26 +705,39 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
     }
   }
 
+  void _endComparison() {
+    _comparison?.complete();
+    _comparison = null;
+  }
+
   Future<AnimeJaNaiComparison> captureComparison({
     required Future<Uint8List?> Function() captureFrame,
   }) {
     final player = _player;
     if (player == null ||
         !status.active ||
-        _comparing ||
+        _comparison != null ||
         !(canPause?.call() ?? true)) {
       return Future.error(StateError('请先等待超分生效，再生成同帧对比'));
     }
     final requested = _generation;
-    _comparing = true;
+    final comparison = _comparison = Completer<void>();
     final savedStatus = status;
     return _updateLock.synchronized(() async {
-      if (!_current(requested, player) || !_comparing) {
+      if (!_current(requested, player) || comparison.isCompleted) {
         throw StateError('播放会话已改变');
       }
       final generation = ++_generation;
       void checkSession() {
         if (!_current(generation, player)) throw StateError('播放会话已改变');
+      }
+
+      Future<void> waitForFrame(Future<void> event) async {
+        await Future.any([
+          event,
+          comparison.future,
+        ]).timeout(const Duration(seconds: 8));
+        checkSession();
       }
 
       void restoreStatus() => _set(
@@ -762,12 +769,11 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
           checkSession();
           final restart = player.values['playback-restart'];
           await player.command(['seek', '$position', 'absolute+exact']);
+          checkSession();
           final ready = Completer<void>();
           void check() {
-            if (ready.isCompleted) return;
-            if (!_current(generation, player)) {
-              ready.completeError(StateError('播放会话已改变'));
-            } else if (player.values['playback-restart'] != restart &&
+            if (!ready.isCompleted &&
+                player.values['playback-restart'] != restart &&
                 player.values['seeking'] == 'no' &&
                 int.tryParse(player.values['video-out-params/w'] ?? '') ==
                     width) {
@@ -775,15 +781,14 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
             }
           }
 
-          final changes = Listenable.merge([player, this])..addListener(check);
+          player.addListener(check);
           try {
             check();
-            await ready.future.timeout(const Duration(seconds: 8));
+            await waitForFrame(ready.future);
           } finally {
-            changes.removeListener(check);
+            player.removeListener(check);
           }
-          await player.renderFrame().timeout(const Duration(seconds: 8));
-          checkSession();
+          await waitForFrame(player.renderFrame());
           final image = await captureFrame();
           if (image == null || image.isEmpty) throw StateError('当前画面无法截图');
           return image;
@@ -806,13 +811,11 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
         await player.command(['seek', '$position', 'absolute+exact']);
         checkSession();
         restoreStatus();
-        var closed = false;
         return AnimeJaNaiComparison(original, enhanced, () async {
-          if (closed) return;
-          closed = true;
-          if (_current(generation, player)) {
-            _comparing = false;
+          if (_current(generation, player) && !comparison.isCompleted) {
+            _endComparison();
             await _releasePause(player, generation);
+            if (_dirty) _requestUpdate();
           }
         });
       } catch (_) {
@@ -824,9 +827,10 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
               await player.refreshPausedFrame();
             }
           } finally {
-            _comparing = false;
+            _endComparison();
             await _releasePause(player, generation);
             if (_current(generation, player) && _configured) restoreStatus();
+            if (_dirty) _requestUpdate();
           }
         }
         rethrow;
