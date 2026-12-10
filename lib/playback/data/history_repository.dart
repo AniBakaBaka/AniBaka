@@ -18,6 +18,13 @@ import 'package:baka/utils/json_values.dart';
 /// 播放历史同步服务
 late HistoryRepository historyRepository;
 
+typedef ResumeSelection = ({
+  int episodeIndex,
+  int? episodeNumber,
+  int lineIndex,
+  int watchTime,
+});
+
 class HistoryRepository {
   HistoryRepository(this.session, this.bangumi);
 
@@ -37,21 +44,13 @@ class HistoryRepository {
   final _remoteWrites = Lock();
   Future<void>? _lastDeletion;
 
-  Future<void> _trackDeletion(Future<void> operation) {
-    _lastDeletion = operation.then<void>(
-      (_) {},
-      onError: (Object error) => Log.w('History', '删除历史失败', error),
-    );
-    return operation;
-  }
-
   /// 每次落盘后自增，供首页「继续观看」刷新。
   final ValueNotifier<int> revision = ValueNotifier(0);
 
   void _logUploadFailure(Object error) =>
       Log.w('History', '上传播放历史失败（本地已保存）', error);
 
-  Object _localKey(Map record) {
+  Object _cloudKey(Map record) {
     final bgm = toInt(record['bgmId']);
     final number = toInt(record['episodeNumber']);
     if (bgm != null && bgm > 0 && number != null) return (bgm, number);
@@ -85,6 +84,19 @@ class HistoryRepository {
         : _sameRoute(record, request);
   }
 
+  bool _sameEpisode(
+    PlaybackRequest request,
+    Map record,
+    int? bgmId,
+    int? number,
+  ) {
+    if (!_sameAnime(request, record, bgmId)) return false;
+    final savedNumber = toInt(record['episodeNumber']);
+    if (savedNumber != null) return savedNumber == number;
+    return _sameRoute(record, request) &&
+        toInt(record['index']) == request.selection.episodeIndex;
+  }
+
   Map<String, dynamic> _fromRemote(Map<String, dynamic> row) {
     final bgmId = row['bgm_id'] as int?;
     final ep = row['episode_id'] as int?;
@@ -105,8 +117,7 @@ class HistoryRepository {
       'duration': duration * 1000,
       'isFinished': _finished(progress, duration),
       'watchTime':
-          (updatedAt == null ? DateTime.now() : DateTime.parse(updatedAt))
-              .millisecondsSinceEpoch,
+          DateTime.tryParse(updatedAt ?? '')?.millisecondsSinceEpoch ?? 0,
       'url': 1,
       if (bgmId != null && bgmId > 0) 'bgmId': bgmId,
     };
@@ -141,14 +152,27 @@ class HistoryRepository {
     };
   }
 
-  Future<void> _writeHistory(
-    List<HistoryRecord> list, {
-    bool watchedChanged = true,
-    int? bgmId,
-  }) async {
-    await AppStorage.playHistoryBox.put(_historyKey, list);
-    if (watchedChanged) _invalidateWatchedCount(bgmId);
-    revision.value++;
+  Future<void> _writeList(String key, List<HistoryRecord> rows) async {
+    final previous = _readList(key);
+    await AppStorage.playHistoryBox.put(key, rows);
+    // The index uses subject ownership and completed episodes from these
+    // two bounded lists. Changes to position or recency do not affect it.
+    Set<Object> watchedInputs(List<HistoryRecord> records) => {
+      for (final row in records)
+        if (toInt(row['bgmId']) case final int id when id > 0)
+          (
+            id,
+            row['id']?.toString(),
+            key == _historyKey && row['isFinished'] == true
+                ? (toInt(row['index']), toInt(row['episodeNumber']))
+                : null,
+          ),
+    };
+    final countsChanged =
+        _watchedIndex.isNotEmpty &&
+        !setEquals(watchedInputs(previous), watchedInputs(rows));
+    if (countsChanged) _watchedIndex.clear();
+    if (key == _historyKey || countsChanged) revision.value++;
   }
 
   List<HistoryRecord> getHistoryList() => _readList(_historyKey);
@@ -164,46 +188,30 @@ class HistoryRepository {
                 (toInt(record['position']) ?? 0) >= _minPositionToSaveMs),
       );
 
-  ({int episodeIndex, int? episodeNumber, int lineIndex, int watchTime})?
-  _findResumeSelection(
-    PlaybackRequest request,
-    Iterable<Map> records,
-    int? bgmId,
-  ) {
-    for (final record in records) {
-      if (!_sameAnime(request, record, bgmId)) continue;
-      final episodeIndex = toInt(record['index']);
-      if (episodeIndex == null || episodeIndex < 0) continue;
-      final sameSource = _sameRoute(record, request);
-      final number = toInt(record['episodeNumber']);
-      if (!sameSource && number == null) continue;
-      final lineIndex = sameSource ? (toInt(record['url']) ?? 1) : 1;
-      return (
-        episodeIndex: episodeIndex,
-        episodeNumber: number,
-        lineIndex: lineIndex > 0 ? lineIndex : 1,
-        watchTime: toInt(record['watchTime']) ?? 0,
-      );
+  ResumeSelection? getResumeSelection(PlaybackRequest request, {int? bgmId}) {
+    ResumeSelection? latest;
+    // Both lists are newest first. An explicit selection wins a timestamp tie.
+    for (final key in const [_resumeKey, _historyKey]) {
+      for (final record in _readList(key)) {
+        if (!_sameAnime(request, record, bgmId)) continue;
+        final index = toInt(record['index']);
+        if (index == null || index < 0) continue;
+        final sameRoute = _sameRoute(record, request);
+        final number = toInt(record['episodeNumber']);
+        if (!sameRoute && number == null) continue;
+        final time = toInt(record['watchTime']) ?? 0;
+        if (latest != null && time <= latest.watchTime) break;
+        final line = sameRoute ? (toInt(record['url']) ?? 1) : 1;
+        latest = (
+          episodeIndex: index,
+          episodeNumber: number,
+          lineIndex: line > 0 ? line : 1,
+          watchTime: time,
+        );
+        break;
+      }
     }
-    return null;
-  }
-
-  ({int episodeIndex, int? episodeNumber, int lineIndex, int watchTime})?
-  getResumeSelection(PlaybackRequest request, {int? bgmId}) {
-    final remembered = _findResumeSelection(
-      request,
-      _readList(_resumeKey),
-      bgmId,
-    );
-    final watched = _findResumeSelection(
-      request,
-      _readList(_historyKey),
-      bgmId,
-    );
-    return remembered == null ||
-            (watched != null && watched.watchTime > remembered.watchTime)
-        ? watched
-        : remembered;
+    return latest;
   }
 
   Future<void> rememberEpisode({
@@ -230,7 +238,7 @@ class HistoryRepository {
     final previous = _readList(
       _resumeKey,
     ).where((item) => !_sameAnime(request, item, bgmId));
-    await AppStorage.playHistoryBox.put(_resumeKey, [
+    await _writeList(_resumeKey, [
       record,
       ...previous.take(_maxHistoryCount - 1),
     ]);
@@ -252,24 +260,33 @@ class HistoryRepository {
         return;
       }
 
-      final map = <Object, Map<String, dynamic>>{};
-      for (final item in getHistoryList()) {
-        map.putIfAbsent(_localKey(item), () => item);
+      final history = getHistoryList();
+      final ordered = <HistoryRecord>[];
+      final slots = <Object, int?>{};
+      final seen = <(Object, int?)>{};
+      for (final item in history) {
+        final key = _cloudKey(item);
+        if (!seen.add((key, toInt(item['episodeNumber'])))) continue;
+        // Several numbered episodes can have occupied the same playlist index.
+        // An index-only cloud record cannot identify which one to update.
+        slots.update(key, (_) => null, ifAbsent: () => ordered.length);
+        ordered.add(item);
       }
 
       for (final remote in response) {
         final incoming = _fromRemote(remote);
-        final key = _localKey(incoming);
-        final local = map[key];
-        if (local == null) {
-          map[key] = incoming;
+        final slot = slots.putIfAbsent(
+          _cloudKey(incoming),
+          () => ordered.length,
+        );
+        if (slot == null) continue;
+        if (slot == ordered.length) {
+          ordered.add(incoming);
           continue;
         }
-        final remoteTime = remote['updated_at'] == null
-            ? 0
-            : incoming['watchTime'] as int;
-        if (remoteTime >= (local['watchTime'] as int? ?? 0)) {
-          map[key] = {
+        final local = ordered[slot];
+        if ((incoming['watchTime'] as int) > (toInt(local['watchTime']) ?? 0)) {
+          ordered[slot] = {
             ...local,
             ...incoming,
             'id': local['id'],
@@ -280,14 +297,13 @@ class HistoryRepository {
         }
       }
 
-      final ordered = map.values.toList()
-        ..sort(
-          (a, b) => ((b['watchTime'] as int?) ?? 0).compareTo(
-            (a['watchTime'] as int?) ?? 0,
-          ),
-        );
+      mergeSort(
+        ordered,
+        compare: (a, b) =>
+            (toInt(b['watchTime']) ?? 0).compareTo(toInt(a['watchTime']) ?? 0),
+      );
       if (ordered.length > _maxHistoryCount) ordered.length = _maxHistoryCount;
-      await _writeHistory(ordered);
+      if (!listEquals(ordered, history)) await _writeList(_historyKey, ordered);
     } catch (e) {
       Log.w('History', '同步远程历史失败: $e');
     }
@@ -329,34 +345,19 @@ class HistoryRepository {
       'isFinished': finished,
     };
 
-    final key = _localKey(record);
-    final list = _readList(_historyKey);
-    bool matches(Map item) =>
-        _localKey(item) == key ||
-        (item['episodeNumber'] == null &&
-            _sameRoute(item, request) &&
-            _sameAnime(request, item, bgmId) &&
-            toInt(item['index']) == episodeIndex);
-    var existing = false;
-    final next = <Map<String, dynamic>>[record];
-    var wasFinished = false;
-    for (final item in list) {
-      if (matches(item)) {
-        existing = true;
-        if (item['isFinished'] == true) wasFinished = true;
-      } else if (next.length < _maxHistoryCount) {
-        next.add(item);
-      } else if (item['isFinished'] == true) {
-        _invalidateWatchedCount(toInt(item['bgmId']));
-      }
+    final history = getHistoryList();
+    bool otherEpisode(HistoryRecord row) =>
+        !_sameEpisode(request, row, bgmId, bgmEpisodeSort);
+    if (!finished &&
+        positionMs < _minPositionToSaveMs &&
+        history.every(otherEpisode)) {
+      return;
     }
-    if (!existing && !finished && positionMs <= _minPositionToSaveMs) return;
     final subjectId = toInt(record['bgmId']);
-    final saved = _writeHistory(
-      next,
-      watchedChanged: finished != wasFinished,
-      bgmId: subjectId,
-    );
+    final saved = _writeList(_historyKey, [
+      record,
+      ...history.where(otherEpisode).take(_maxHistoryCount - 1),
+    ]);
 
     final remote = session.token.isEmpty ? null : _toRemote(record);
     if (remote != null) {
@@ -472,23 +473,17 @@ class HistoryRepository {
     if (missing.isEmpty) return;
     // Old progress keys omit the source. Infer their owner only for an unambiguous ID.
     final owners = <String, int>{};
-    if (Hive.isBoxOpen(AppStorage.playHistoryBoxName)) {
-      for (final key in [_historyKey, _resumeKey]) {
-        final list = AppStorage.playHistoryBox.get(key);
-        if (list == null) continue;
-        for (final item in list.whereType<Map>()) {
-          final id = toInt(item['bgmId']);
-          if (id == null || id <= 0) continue;
-          final videoId = item['id']?.toString();
-          if (videoId == null) continue;
-          final owner = owners[videoId];
-          owners[videoId] = owner == null || owner == id ? id : 0;
-          final index = toInt(item['index']);
-          if (key == _historyKey &&
-              index != null &&
-              item['isFinished'] == true) {
-            missing[id]?.complete(videoId, index, toInt(item['episodeNumber']));
-          }
+    for (final key in const [_historyKey, _resumeKey]) {
+      for (final item in _readList(key)) {
+        final id = toInt(item['bgmId']);
+        if (id == null || id <= 0) continue;
+        final videoId = item['id']?.toString();
+        if (videoId == null) continue;
+        final owner = owners[videoId];
+        owners[videoId] = owner == null || owner == id ? id : 0;
+        final index = toInt(item['index']);
+        if (key == _historyKey && index != null && item['isFinished'] == true) {
+          missing[id]?.complete(videoId, index, toInt(item['episodeNumber']));
         }
       }
     }
@@ -566,15 +561,7 @@ class HistoryRepository {
     final updated = toInt(progress?['updateTime']) ?? 0;
     if (request.source != '_local') {
       for (final record in getHistoryList()) {
-        if (!_sameAnime(request, record, bgmId)) continue;
-        final number = toInt(record['episodeNumber']);
-        final sameEpisode = number != null
-            ? number == episodeNumber &&
-                  (_sameRoute(record, request) ||
-                      (bgmId != null && bgmId == toInt(record['bgmId'])))
-            : _sameRoute(record, request) &&
-                  toInt(record['index']) == (request.episodeIndex ?? 0);
-        if (!sameEpisode) continue;
+        if (!_sameEpisode(request, record, bgmId, episodeNumber)) continue;
         final time = toInt(record['watchTime']) ?? 0;
         if (progress == null || time > updated) {
           position = toInt(record['position']) ?? 0;
@@ -618,18 +605,25 @@ class HistoryRepository {
     if (_completed(record)) _invalidateWatchedCount(bgmId);
   }
 
-  Future<void> deleteHistory(List<HistoryRecord> selected) {
-    if (selected.isEmpty) return Future.value();
+  Future<void> deleteHistory(List<HistoryRecord> selected) =>
+      selected.isEmpty ? Future.value() : _deleteHistory(selected);
+
+  Future<void> clearHistory() => _deleteHistory(null);
+
+  Future<void> _deleteHistory(List<HistoryRecord>? selected) {
     final account = session.generation;
-    final history = getHistoryList();
-    final resume = _readList(_resumeKey);
+    final snapshot = [...getHistoryList(), ..._readList(_resumeKey)];
     void checkAccount() {
       if (account != session.generation) throw StateError('账号已切换，请重试');
     }
 
-    return _trackDeletion(
-      _remoteWrites.synchronized(() async {
-        checkAccount();
+    final deletion = _remoteWrites.synchronized<void>(() async {
+      checkAccount();
+      final Set<HistoryRecord> removed;
+      if (selected == null) {
+        if (session.token.isNotEmpty) await AniBakaApi.clearPlayHistory();
+        removed = snapshot.toSet();
+      } else {
         final cloud = <HistoryRecord, int?>{};
         if (session.token.isNotEmpty) {
           final seen = <int>{};
@@ -652,17 +646,14 @@ class HistoryRepository {
         // Resolve against fresh cloud rows as legacy local records have no
         // server row ID. Never send a video or Bangumi ID as a deletion ID.
         final anchors = selected.toSet();
-        final removed = <HistoryRecord>{};
-        for (final group in groupAnimeHistory([
-          ...history,
-          ...resume,
-          ...selected,
-          ...cloud.keys,
-        ])) {
-          if (group.records.any(anchors.contains)) {
-            removed.addAll(group.records);
-          }
-        }
+        removed = {
+          for (final group in groupAnimeHistory([
+            ...snapshot,
+            ...selected,
+            ...cloud.keys,
+          ]))
+            if (group.records.any(anchors.contains)) ...group.records,
+        };
         final ids = <int>{};
         for (final entry in cloud.entries) {
           if (!removed.contains(entry.key)) continue;
@@ -671,35 +662,20 @@ class HistoryRepository {
           ids.add(id);
         }
         if (ids.isNotEmpty) await AniBakaApi.deletePlayHistory(ids);
-        checkAccount();
-        // Keep new watches saved while the server was processing this deletion.
-        await AppStorage.playHistoryBox.putAll({
-          _historyKey: getHistoryList()
-              .where((row) => !removed.contains(row))
-              .toList(),
-          _resumeKey: _readList(
-            _resumeKey,
-          ).where((row) => !removed.contains(row)).toList(),
-        });
-        _invalidateWatchedCount();
-        revision.value++;
-      }),
+      }
+      checkAccount();
+      // Only remove rows present when the user requested deletion.
+      await AppStorage.playHistoryBox.putAll({
+        for (final key in [_historyKey, _resumeKey])
+          key: _readList(key).where((row) => !removed.contains(row)).toList(),
+      });
+      _invalidateWatchedCount();
+      revision.value++;
+    });
+    _lastDeletion = deletion.catchError(
+      (Object error) => Log.w('History', '删除历史失败', error),
     );
-  }
-
-  Future<void> clearHistory() {
-    final account = session.generation;
-    final clear = Future.wait<void>([
-      if (session.token.isNotEmpty)
-        _remoteWrites.synchronized(() async {
-          if (account == session.generation) {
-            await AniBakaApi.clearPlayHistory();
-          }
-        }),
-      _writeHistory(const []),
-      AppStorage.playHistoryBox.put(_resumeKey, const []),
-    ]);
-    return _trackDeletion(clear.then<void>((_) {}));
+    return deletion;
   }
 }
 

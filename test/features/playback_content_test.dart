@@ -522,6 +522,51 @@ void main() {
       },
     );
 
+    test('清空历史失败保留原记录，重试成功保留清空期间的新观看', () async {
+      final box = await Hive.openBox<List>(
+        AppStorage.playHistoryBoxName,
+        bytes: Uint8List(0),
+      );
+      addTearDown(box.close);
+      await historyRepository.session.login(
+        const TokenResponse('access'),
+        const AppUser(id: 1, name: 'user', qq: '', sign: '', level: 0),
+      );
+      final old = {'id': 'old', 'index': 0};
+      await box.putAll({
+        'history': [old],
+        'resume': [old],
+      });
+      var deletion = Completer<http.Response>();
+      _recordRequestPaths((_) => deletion.future);
+      final failed = expectLater(
+        historyRepository.clearHistory(),
+        throwsA(isA<ApiException>()),
+      );
+      deletion.complete(_jsonResponse({'code': 500}));
+      await failed;
+      expect(box.get('history'), [old]);
+      expect(box.get('resume'), [old]);
+
+      deletion = Completer<http.Response>();
+      final clearing = historyRepository.clearHistory();
+      final request = PlaybackRequest(
+        source: 'adapter',
+        metadata: {'id': 'new'},
+      );
+      await historyRepository.rememberEpisode(request: request);
+      await historyRepository.saveHistory(
+        request: request,
+        positionMs: 30000,
+        durationMs: 60000,
+      );
+      deletion.complete(_jsonResponse({'code': 0}));
+      await clearing;
+      for (final key in ['history', 'resume']) {
+        expect(box.get(key)!.single['id'], 'new');
+      }
+    });
+
     test('选择删除仅提交所选作品的云端记录 ID，失败可重试', () async {
       final box = await Hive.openBox<List>(
         AppStorage.playHistoryBoxName,

@@ -1,3 +1,5 @@
+import 'package:synchronized/synchronized.dart';
+
 import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/domain/playback_state.dart';
@@ -29,13 +31,13 @@ class PlaybackProgress {
   final int? bgmEpisodeSort;
   Duration _pendingStart;
   ({Duration position, Duration duration, bool rememberPosition})? _lastSave;
-  Future<void>? _saving;
+  final _writes = Lock();
 
   Future<void> save(
     PlaybackTimelineState timeline, {
     required bool rememberPosition,
     bool seeked = false,
-  }) async {
+  }) => _writes.synchronized(() async {
     if (timeline.duration <= Duration.zero) return;
     final position = timeline.position;
     if (position < Duration.zero ||
@@ -48,13 +50,10 @@ class PlaybackProgress {
       duration: timeline.duration,
       rememberPosition: rememberPosition,
     );
-    // Pause, lifecycle changes and disposal can all report the same progress.
-    // Share an in-flight write too, so each event does not start a cloud upload.
-    if (_lastSave == snapshot) {
-      await _saving;
-      return;
-    }
-    final saving = Future.wait([
+    if (_lastSave == snapshot) return;
+    // Either repository write can commit before the other fails.
+    _lastSave = null;
+    await Future.wait([
       if (rememberPosition && videoKey.isNotEmpty)
         history.saveProgress(
           videoKey,
@@ -72,17 +71,7 @@ class PlaybackProgress {
           cover: cover,
           bgmEpisodeSort: bgmEpisodeSort,
         ),
-    ]).then<void>((_) {});
+    ]);
     _lastSave = snapshot;
-    _saving = saving;
-    try {
-      await saving;
-    } catch (_) {
-      if (identical(_saving, saving)) {
-        _lastSave = null;
-        _saving = null;
-      }
-      rethrow;
-    }
-  }
+  });
 }

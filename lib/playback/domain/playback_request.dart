@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/utils/json_values.dart';
 
+typedef EpisodeSelection = ({int episodeIndex, int lineIndex});
+
 typedef PlaybackMedia = ({String url, Map<String, String> httpHeaders});
 
 /// Shared handoff between matching, navigation and a playback session.
@@ -87,6 +89,9 @@ class PlaybackRequest {
   PlaybackEpisode? episodeAt(int index) =>
       index >= 0 && index < episodes.length ? episodes[index] : null;
 
+  EpisodeSelection get selection =>
+      (episodeIndex: episodeIndex ?? 0, lineIndex: lineIndex ?? 1);
+
   List<int> lineIndexesAt(int index) =>
       episodeAt(index)?.availableLineIndexes.toList(growable: false) ??
       const [];
@@ -102,8 +107,7 @@ class PlaybackRequest {
     return id != null &&
         source == other.source &&
         id == seriesIdOf(other.metadata) &&
-        (episodeIndex ?? 0) == (other.episodeIndex ?? 0) &&
-        (lineIndex ?? 1) == (other.lineIndex ?? 1);
+        selection == other.selection;
   }
 
   String get title => metadata['title'] as String? ?? '';
