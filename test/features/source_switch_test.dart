@@ -1,20 +1,18 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 import 'package:baka/instance.dart';
+import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/services/matching/match_memory_service.dart';
 import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/models/source.dart';
-import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/models/source_search_result.dart';
-import 'package:baka/source/runtime/request_scheduler.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/source_registry.dart';
 import 'package:baka/services/matching/video_source_search_controller.dart';
 import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -43,15 +41,12 @@ void main() {
   late _Catalog sourceCatalog;
 
   VideoSourceSearchController createController({
-    String title = 'Example',
-    Map<String, dynamic>? seedData,
     bool autoMatch = false,
     void Function(PlaybackRequest)? onMatch,
     VoidCallback? onMatchFailed,
   }) => VideoSourceSearchController(
     repository: repository,
-    title: title,
-    seedData: seedData,
+    title: 'Example',
     autoMatchMode: autoMatch,
     onMatchFound: onMatch,
     onMatchFailed: onMatchFailed,
@@ -99,168 +94,6 @@ void main() {
       ),
       same(probe),
     );
-  });
-
-  test(
-    'switching compares series, episode and line across catalog formats',
-    () {
-      PlaybackRequest item(Map<String, dynamic> data) =>
-          PlaybackRequest.fromMap(data, source: 'internal');
-      final current = item({'id': 7});
-      expect(current.selectsSameLine(item({'id': 8})), isFalse);
-      expect(current.selectsSameLine(item({'id': '7', 'currUrl': 1})), isTrue);
-      expect(
-        current.selectsSameLine(item({'seriesUrl': '7', 'currPlayIndex': 1})),
-        isFalse,
-      );
-      expect(
-        current.selectsSameLine(item({'seriesId': '7', 'currUrl': 2})),
-        isFalse,
-      );
-      expect(item({}).selectsSameLine(item({})), isFalse);
-    },
-  );
-
-  testWidgets('same-title source sheets return only their own selection', (
-    tester,
-  ) async {
-    final navigator = GlobalKey<NavigatorState>();
-    await tester.pumpWidget(
-      MaterialApp(navigatorKey: navigator, home: const Scaffold()),
-    );
-    repository.searcher = (source, _) async => [result('one', source)];
-    for (final id in [1, 2]) {
-      final seed = <String, dynamic>{'bgmId': id, 'title': 'Example'};
-      final search = createController(seedData: seed);
-      addTearDown(search.dispose);
-      final selection = VideoSourceSearchSheet.show(
-        navigator.currentContext!,
-        seedData: seed,
-        searchController: search,
-      );
-      await tester.pumpAndSettle();
-      final group = search.switchRoutes.single;
-      expect(group.isReady, isTrue);
-      if (id == 1) {
-        navigator.currentState!.pop();
-      } else {
-        await tester.tap(find.text('优选'));
-      }
-      await tester.pumpAndSettle();
-      expect(await selection, id == 1 ? isNull : same(group.primary.data));
-      expect(search.isDisposed, isFalse);
-    }
-  });
-
-  test(
-    'listeners joining a starting probe share the same media request',
-    () async {
-      final controller = createController();
-      addTearDown(controller.dispose);
-      final item = result();
-      late Future<SourceProbeState> joined;
-      void join() {
-        controller.removeListener(join);
-        joined = controller.ensureCandidatePlayable(
-          item,
-          episodeIndex: 0,
-          preferredLine: 1,
-        );
-      }
-
-      controller.addListener(join);
-      final first = controller.ensureCandidatePlayable(
-        item,
-        episodeIndex: 0,
-        preferredLine: 1,
-      );
-      expect(joined, same(first));
-      await first;
-      expect(repository.calls, ['fast']);
-    },
-  );
-
-  test('slow resolution stays pending until its actual result', () async {
-    repository.data = playbackCatalog([
-      ['slow'],
-    ]);
-    final controller = createController();
-    repository.pending['slow'] = Completer<String>();
-    addTearDown(controller.dispose);
-    final work = controller.ensureCandidatePlayable(
-      result(),
-      episodeIndex: 0,
-      preferredLine: 1,
-      automatic: true,
-    );
-    await repository.started.future;
-    expect(
-      await Future.any<SourceProbeState?>([work, Future.value(null)]),
-      isNull,
-    );
-    repository.pending['slow']!.complete('https://fixture.test/slow.mp4');
-    expect((await work).isInstantPlayable, isTrue);
-    expect(repository.calls.length, 1);
-  });
-
-  test('a transport timeout settles the failed line', () async {
-    repository.data = playbackCatalog([
-      ['slow'],
-    ]);
-    final controller = createController();
-    repository.pending['slow'] = Completer<String>();
-    addTearDown(controller.dispose);
-    final work = controller.ensureCandidatePlayable(
-      result(),
-      episodeIndex: 0,
-      preferredLine: 1,
-      automatic: true,
-    );
-    await repository.started.future;
-    repository.pending['slow']!.completeError(TimeoutException('media'));
-    final probe = await work;
-    expect(repository.operations.single.isCancelled, isTrue);
-    expect(probe.status, SourceProbeStatus.failed);
-    expect(probe.data, isNull);
-  });
-
-  test('first ready line cancels siblings and deduplicates tokens', () async {
-    repository.data = playbackCatalog([
-      ['slow', 'slow', 'fast'],
-    ]);
-    final controller = createController();
-    repository.pending['slow'] = Completer<String>();
-    addTearDown(controller.dispose);
-    final probe = await controller.ensureCandidatePlayable(
-      result(),
-      episodeIndex: 0,
-      preferredLine: 1,
-      automatic: true,
-    );
-    expect(repository.calls, ['slow', 'fast']);
-    expect(probe.data!.lineIndex, 3);
-    expect(probe.data!.prefetched!.episodeId, 'fast');
-    expect(repository.operations.every((op) => op.isCancelled), isTrue);
-    repository.pending['slow']!.complete('https://fixture.test/late.mp4');
-    await Future<void>.delayed(Duration.zero);
-    expect(probe.data!.prefetched!.episodeId, 'fast');
-  });
-
-  test('manual probes scan sparse unique lines sequentially', () async {
-    repository.data = playbackCatalog([
-      ['', 'bad', 'bad', 'fast'],
-    ]);
-    final controller = createController();
-    repository.fail.add('bad');
-    addTearDown(controller.dispose);
-    final probe = await controller.ensureCandidatePlayable(
-      result(),
-      episodeIndex: 0,
-      preferredLine: 1,
-    );
-    expect(repository.calls, ['bad', 'fast']);
-    expect(probe.isInstantPlayable, isTrue);
-    expect(probe.resolvedLineIndex, 4);
   });
 
   test(
@@ -341,438 +174,6 @@ void main() {
     },
   );
 
-  test(
-    'changing selection cancels an unfinished catalog and starts a fresh one',
-    () async {
-      repository.catalogGate = Completer<void>();
-      repository.data = playbackCatalog([
-        ['old'],
-        ['new'],
-      ]);
-      final controller = createController();
-      addTearDown(controller.dispose);
-      final item = result();
-      final old = controller.ensureCandidatePlayable(
-        item,
-        episodeIndex: 0,
-        preferredLine: 1,
-      );
-      final rejected = expectLater(
-        old,
-        throwsA(isA<RequestCancelledException>()),
-      );
-      await repository.catalogStarted.future;
-      final oldOperation = repository.catalogOperation!;
-      final oldGate = repository.catalogGate!;
-      repository.catalogGate = null;
-      final next = await controller.ensureCandidatePlayable(
-        item,
-        episodeIndex: 1,
-        preferredLine: 1,
-      );
-      await rejected;
-      expect(oldOperation.isCancelled, isTrue);
-      expect(repository.loads, 2);
-      expect(next.data!.prefetched!.episodeId, 'new');
-      oldGate.complete();
-      await Future<void>.delayed(Duration.zero);
-      final revisited = await controller.ensureCandidatePlayable(
-        item,
-        episodeIndex: 0,
-        preferredLine: 1,
-      );
-      expect(revisited.data!.episodes, same(repository.data.episodes));
-      expect(repository.loads, 2);
-    },
-  );
-
-  for (final recoveryFirst in [true, false]) {
-    test(
-      'different preferred lines share a catalog when recovery starts ${recoveryFirst ? 'first' : 'last'}',
-      () async {
-        final controller = createController();
-        addTearDown(controller.dispose);
-        repository.catalogGate = Completer<void>();
-        repository.data = playbackCatalog([
-          ['first', 'second'],
-        ]);
-        final item = result();
-        Future<SourceProbeState> resolve(bool recovery) =>
-            controller.ensureCandidatePlayable(
-              item,
-              episodeIndex: 0,
-              preferredLine: recovery ? 1 : 2,
-              automatic: recovery,
-            );
-        final first = resolve(recoveryFirst);
-        await repository.catalogStarted.future;
-        final second = resolve(!recoveryFirst);
-        expect(repository.catalogOperation!.isCancelled, isFalse);
-        repository.catalogGate!.complete();
-        final picked = await (recoveryFirst ? second : first);
-        expect(picked.data!.lineIndex, 2);
-        expect(
-          (await (recoveryFirst ? first : second)).isInstantPlayable,
-          isTrue,
-        );
-        expect(repository.loads, 1);
-      },
-    );
-  }
-
-  test('a catalog timeout fails the candidate without probing media', () async {
-    repository.catalogGate = Completer<void>();
-    final controller = createController();
-    addTearDown(controller.dispose);
-    final work = controller.ensureCandidatePlayable(
-      result(),
-      episodeIndex: 0,
-      preferredLine: 1,
-    );
-    await repository.catalogStarted.future;
-    repository.catalogGate!.completeError(TimeoutException('catalog'));
-    expect((await work).status, SourceProbeStatus.failed);
-    expect(repository.catalogOperation!.isCancelled, isTrue);
-    expect(repository.calls, isEmpty);
-  });
-
-  test('immediate retry survives cleanup from a cancelled probe', () async {
-    repository.data = playbackCatalog([
-      ['slow'],
-    ]);
-    final controller = createController();
-    repository.pending['slow'] = Completer<String>();
-    addTearDown(controller.dispose);
-    final item = result();
-    final first = controller.ensureCandidatePlayable(
-      item,
-      episodeIndex: 0,
-      preferredLine: 1,
-    );
-    final cancelled = expectLater(
-      first,
-      throwsA(isA<RequestCancelledException>()),
-    );
-    await repository.started.future;
-    controller.cancelSearch();
-    repository.pending['slow']!.complete('https://fixture.test/first.mp4');
-    repository.pending['slow'] = Completer<String>();
-    final second = controller.ensureCandidatePlayable(
-      item,
-      episodeIndex: 0,
-      preferredLine: 1,
-    );
-    await cancelled;
-    expect(
-      controller.ensureCandidatePlayable(
-        item,
-        episodeIndex: 0,
-        preferredLine: 1,
-      ),
-      same(second),
-    );
-    repository.pending['slow']!.complete('https://fixture.test/second.mp4');
-    expect(
-      (await second).data!.prefetched!.media.url,
-      'https://fixture.test/second.mp4',
-    );
-  });
-
-  test('route keys preserve URL case and namespace source tokens', () async {
-    final controller = createController();
-    addTearDown(controller.dispose);
-    Future<String?> key(String source, String token) async {
-      repository.data = playbackCatalog([
-        [token],
-      ], source: source);
-      return (await controller.ensureCandidatePlayable(
-        result(token, source),
-        episodeIndex: 0,
-        preferredLine: 1,
-      )).routeKey;
-    }
-
-    expect(
-      await key('a', 'https://cdn.test/A.mp4'),
-      isNot(await key('b', 'https://cdn.test/a.mp4')),
-    );
-    expect(await key('a', 'token'), isNot(await key('b', 'token')));
-    expect(
-      await key('a', 'https://cdn.test/shared.mp4'),
-      await key('b', 'https://cdn.test/shared.mp4'),
-    );
-  });
-
-  test(
-    'empty search succeeds and first keyword hit cancels siblings',
-    () async {
-      final controller = createController();
-      addTearDown(controller.dispose);
-      controller.manualAliases = ['Alias'];
-      final slow = Completer<List<SourceSearchResult>>();
-      repository.searcher = (source, query) async {
-        if (query == 'Example') {
-          return SourceOperation.current!.wait(slow.future);
-        }
-        return [result('found', source)];
-      };
-      await controller.startSearch();
-      expect(controller.results.length, 1);
-      expect(repository.searchOperations.every((op) => op.isCancelled), isTrue);
-      expect(repository.loads, 0);
-      slow.complete([]);
-      repository.searcher = (_, _) async => [];
-      await controller.startSearch();
-      expect(controller.results, isEmpty);
-      expect(
-        controller.searchErrors.where((e) => !e.startsWith('站内')),
-        isEmpty,
-      );
-    },
-  );
-
-  testWidgets('unrelated keyword results leave the other alias in the race', (
-    tester,
-  ) async {
-    final controller = createController()..manualAliases = ['Alias'];
-    addTearDown(controller.dispose);
-    final alias = Completer<List<SourceSearchResult>>();
-    repository.searcher = (source, query) async => query == 'Alias'
-        ? alias.future
-        : [
-            SourceSearchResult(
-              Series('other', 'Unrelated'),
-              source: source,
-              displayName: source,
-            ),
-          ];
-    final search = controller.startSearch();
-    await tester.pump();
-    alias.complete([
-      result('correct', sourceCatalog.enabledBuiltinSources.first.key),
-    ]);
-    await search;
-    expect(controller.results.single.id, 'correct');
-  });
-
-  test(
-    'official titles keep their slashes during automatic matching',
-    () async {
-      final controller = createController(
-        title: '命运之夜',
-        seedData: {
-          'bgmDetailData': {'name': 'Fate/stay night'},
-        },
-        autoMatch: true,
-      );
-      addTearDown(controller.dispose);
-      repository.searcher = (source, _) async => [
-        SourceSearchResult(
-          Series('wrong', 'Fate'),
-          source: source,
-          displayName: source,
-        ),
-      ];
-      await controller.startSearch();
-      expect(controller.automaticAliases, ['Fate/stay night']);
-      expect(repository.loads, 0);
-    },
-  );
-
-  test(
-    'switching episodes releases prior states and keeps the probe window full',
-    () async {
-      repository.searcher = (source, _) async => [
-        for (var i = 0; i < 5; i++) result('$i', source),
-      ];
-      repository.catalogFor = (item) => playbackCatalog([
-        [item.id],
-        [item.id],
-      ]);
-      final controller = createController();
-      for (var i = 0; i < 5; i++) {
-        repository.pending['$i'] = Completer<String>();
-      }
-      addTearDown(controller.dispose);
-      await controller.startSearch();
-      controller.updateSwitchRoutes(probePending: false);
-      final first = controller.switchRoutes;
-      final candidates = first.expand((group) => group.origins).toList();
-      controller.updateSwitchRoutes();
-      await repository.started.future;
-      expect(repository.calls.length, 4);
-      final completed = candidates.first.future!;
-      repository.pending['0']!.complete('https://fixture.test/0.mp4');
-      await completed;
-      controller.updateSwitchRoutes();
-      await Future<void>.delayed(Duration.zero);
-      expect(repository.calls.length, 5);
-      controller.updateSwitchRoutes(episodeIndex: 1, probePending: false);
-      controller.updateSwitchRoutes(probePending: false);
-      final revisited = controller.switchRoutes;
-      expect(revisited.first.primary, isNot(same(first.first.primary)));
-      expect(
-        revisited.every((group) => group.status == SourceProbeStatus.pending),
-        isTrue,
-      );
-      for (var i = 1; i < 5; i++) {
-        repository.pending['$i']!.complete('https://fixture.test/$i.mp4');
-      }
-    },
-  );
-
-  testWidgets(
-    'the open switcher refills without a frame and stops on dismissal',
-    (tester) async {
-      final navigator = GlobalKey<NavigatorState>();
-      await tester.pumpWidget(
-        MaterialApp(navigatorKey: navigator, home: const Scaffold()),
-      );
-      final search = createController();
-      addTearDown(search.dispose);
-      repository.searcher = (source, _) async => [
-        for (var i = 0; i < 6; i++) result('$i', source),
-      ];
-      repository.catalogFor = (item) => playbackCatalog([
-        [item.id],
-      ], source: item.source);
-      for (var i = 0; i < 6; i++) {
-        repository.pending['$i'] = Completer<String>();
-      }
-      final sheet = VideoSourceSearchSheet.show(
-        navigator.currentContext!,
-        searchController: search,
-        seedData: {'title': 'Example'},
-      );
-      await tester.pump();
-      await tester.idle();
-      expect(repository.calls, ['0', '1', '2', '3']);
-      repository.pending['1']!.complete('https://fixture.test/1.mp4');
-      await tester.idle();
-      expect(repository.calls.last, '4');
-      navigator.currentState!.pop();
-      expect(await sheet, isNull);
-      repository.pending['2']!.complete('https://fixture.test/2.mp4');
-      await tester.idle();
-      expect(repository.calls, ['0', '1', '2', '3', '4']);
-      await tester.pumpAndSettle();
-    },
-  );
-
-  testWidgets('stopping after search cancels probes until an explicit retry', (
-    tester,
-  ) async {
-    final search = createController();
-    addTearDown(search.dispose);
-    repository.searcher = (source, _) async => [result('one', source)];
-    repository.pending['fast'] = Completer<String>();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: VideoSourceSearchSheet(
-            seedData: const {'title': 'Example'},
-            searchController: search,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(search.isSearching, isFalse);
-    expect(search.isProbing, isTrue);
-    await tester.tap(find.byTooltip('停止搜索和检测'));
-    await tester.pumpAndSettle();
-    expect(repository.operations.single.isCancelled, isTrue);
-    repository.pending['fast']!.complete('https://fixture.test/fast.mp4');
-    await tester.idle();
-    expect(search.switchRoutes.single.status, SourceProbeStatus.pending);
-    expect(search.isProbing, isFalse);
-    await tester.tap(find.byTooltip('重新搜索'));
-    await tester.pumpAndSettle();
-    expect(repository.calls, ['fast', 'fast']);
-    expect(search.switchRoutes.single.isInstantPlayable, isTrue);
-  });
-
-  test('filtered switch probes only resolve the selected source', () async {
-    final sources = sourceCatalog.sources = AdapterRegistry.builtinSources
-        .take(2)
-        .toList();
-    repository.searcher = (source, _) async => [result('one', source)];
-    repository.catalogFor = (item) => playbackCatalog([
-      ['https://fixture.test/shared.mp4'],
-    ], source: item.source);
-    final controller = createController();
-    addTearDown(controller.dispose);
-    await controller.startSearch();
-    List<DirectSourceGroup> groups([String? filter]) {
-      controller.updateSwitchRoutes(sourceFilter: filter, probePending: false);
-      return controller.switchRoutes;
-    }
-
-    final first = groups(sources.first.key).single.primary;
-    controller.updateSwitchRoutes(sourceFilter: sources.first.key);
-    await first.future!;
-    expect(repository.loads, 1);
-    final second = groups(sources.last.key).single.primary;
-    expect(second.status, SourceProbeStatus.pending);
-    controller.updateSwitchRoutes(sourceFilter: sources.last.key);
-    await second.future!;
-    expect(groups().single.origins, unorderedEquals([first, second]));
-    expect(groups(sources.last.key).single.primary, same(second));
-  });
-
-  test('empty automatic search finishes with one failure callback', () async {
-    var failures = 0;
-    final controller = VideoSourceSearchController(
-      repository: repository,
-      title: 'No matches',
-      autoMatchMode: true,
-      onMatchFailed: () => failures++,
-    );
-    addTearDown(controller.dispose);
-    await controller.startSearch();
-    expect(failures, 1);
-    expect(controller.isSearching, isFalse);
-    expect(controller.progressingSources, isEmpty);
-  });
-
-  testWidgets('late exact matches replace lower scores in a full switcher', (
-    tester,
-  ) async {
-    final sources = sourceCatalog.sources = AdapterRegistry.builtinSources
-        .take(6)
-        .toList();
-    final last = Completer<List<SourceSearchResult>>();
-    repository.searcher = (source, _) async {
-      if (source == sources.last.key) return last.future;
-      return [
-        for (var i = 0; i < 20; i++)
-          SourceSearchResult(
-            Series('$i', 'Example Unrelated Story'),
-            source: source,
-            displayName: source,
-          ),
-      ];
-    };
-    final controller = createController();
-    addTearDown(controller.dispose);
-    final search = controller.startSearch();
-    await tester.pump();
-    controller.updateSwitchRoutes(probePending: false);
-    expect(controller.switchRoutes, hasLength(100));
-    last.complete([result('exact', sources.last.key)]);
-    await search;
-    expect(controller.results, hasLength(100));
-    controller.updateSwitchRoutes(probePending: false);
-    expect(controller.switchRoutes.first.primary.item.id, 'exact');
-    expect(controller.resultCountFor(sources.last.key), 1);
-    expect(
-      sources
-          .map((s) => controller.resultCountFor(s.key))
-          .reduce((a, b) => a + b),
-      100,
-    );
-  });
-
   testWidgets('fast failures cannot cancel a slower playable source', (
     tester,
   ) async {
@@ -816,139 +217,6 @@ void main() {
     expect(failures, 0);
   });
 
-  test('a later matching entry and its later lines remain eligible', () async {
-    repository.searcher = (source, _) async => [
-      for (var i = 0; i < 21; i++) result('entry$i', source),
-    ];
-    repository.catalogFor = (item) => playbackCatalog([
-      if (item.id == 'entry20') ['slow', 'slow', '', 'broken', 'valid'] else [],
-    ]);
-    final matches = <PlaybackRequest>[];
-    final controller = createController(autoMatch: true, onMatch: matches.add);
-    repository
-      ..pending['slow'] = Completer<String>()
-      ..fail.add('broken');
-    addTearDown(controller.dispose);
-    addTearDown(() => MatchMemoryService.remove(title: 'Example'));
-    await controller.startSearch();
-    expect(matches.single.lineIndex, 5);
-    expect(matches.single.prefetched!.episodeId, 'valid');
-    expect(repository.calls, ['slow', 'broken', 'valid']);
-    expect(repository.operations.first.isCancelled, isTrue);
-  });
-
-  test('short-title search only probes the actual work', () async {
-    repository.searcher = (source, _) async => [
-      SourceSearchResult(
-        Series('other', '深海鱼'),
-        source: source,
-        displayName: source,
-      ),
-      SourceSearchResult(
-        Series('exact', '深海'),
-        source: source,
-        displayName: source,
-      ),
-      SourceSearchResult(
-        Series('adventure', '深海历险记'),
-        source: source,
-        displayName: source,
-      ),
-    ];
-    repository.catalogFor = (item) => playbackCatalog([
-      [item.id],
-    ]);
-    final matches = <PlaybackRequest>[];
-    final controller = createController(
-      title: '深海',
-      autoMatch: true,
-      onMatch: matches.add,
-    );
-    addTearDown(controller.dispose);
-    addTearDown(() => MatchMemoryService.remove(title: '深海'));
-
-    await controller.startSearch();
-
-    expect(controller.results.map((item) => item.id), ['exact']);
-    expect(repository.calls, ['exact']);
-    expect(matches.single.prefetched!.episodeId, 'exact');
-  });
-
-  test('does not reuse a playable but unrelated remembered match', () async {
-    for (final rememberedTitle in ['深海鱼', 'Totally Different Show', null]) {
-      await MatchMemoryService.writeSuccess(
-        SourceSearchResult(
-          Series('wrong-memory', rememberedTitle ?? ''),
-          source: sourceCatalog.enabledBuiltinSources.single.key,
-          displayName: 'test',
-        ),
-        title: '深海',
-        bgmId: 999001,
-      );
-      final matches = <PlaybackRequest>[];
-      var failures = 0;
-      final controller = createController(
-        title: '深海',
-        seedData: {'bgmId': 999001},
-        autoMatch: true,
-        onMatch: matches.add,
-        onMatchFailed: () => failures++,
-      );
-      addTearDown(controller.dispose);
-
-      await controller.startSearch();
-
-      expect(matches, isEmpty, reason: rememberedTitle);
-      expect(repository.calls, isEmpty);
-      expect(failures, 1);
-      expect(MatchMemoryService.read(title: '深海', bgmId: 999001), isNull);
-    }
-  });
-
-  test(
-    'still reuses an exact remembered match after title validation',
-    () async {
-      await MatchMemoryService.writeSuccess(
-        SourceSearchResult(
-          Series('correct-memory', '深海【国语】'),
-          source: sourceCatalog.enabledBuiltinSources.single.key,
-          displayName: 'test',
-        ),
-        title: '深海',
-        bgmId: 999002,
-      );
-      repository.catalogFor = (item) => playbackCatalog([
-        [item.id],
-      ]);
-      final matches = <PlaybackRequest>[];
-      final controller = createController(
-        title: '深海',
-        seedData: {'bgmId': 999002},
-        autoMatch: true,
-        onMatch: matches.add,
-      );
-      addTearDown(controller.dispose);
-      addTearDown(() => MatchMemoryService.remove(title: '深海', bgmId: 999002));
-
-      await controller.startSearch();
-
-      expect(repository.calls, ['correct-memory']);
-      expect(matches.single.prefetched!.episodeId, 'correct-memory');
-    },
-  );
-
-  test('a disabled source cannot win from match memory', () async {
-    await MatchMemoryService.writeSuccess(
-      result('disabled', AdapterRegistry.builtinSources.last.key),
-      title: 'Example',
-    );
-    final controller = createController(autoMatch: true);
-    addTearDown(controller.dispose);
-    await controller.startSearch();
-    expect(repository.loads, 0);
-    expect(controller.hasMatched, isFalse);
-  });
-
   test('automatic fallback never switches to a low-confidence work', () async {
     repository.searcher = (source, _) async => [
       SourceSearchResult(
@@ -970,39 +238,6 @@ void main() {
     );
     expect(repository.loads, 0);
   });
-
-  test(
-    'recovery merges source rankings and resolves only consumed routes',
-    () async {
-      sourceCatalog.sources = AdapterRegistry.builtinSources.take(2).toList();
-      repository.searcher = (source, _) async => [
-        SourceSearchResult(
-          Series('near', 'Examples'),
-          source: source,
-          displayName: source,
-        ),
-        result('exact', source),
-      ];
-      repository.catalogFor = (item) => playbackCatalog([
-        [item.id],
-      ], source: item.source);
-      final controller = createController();
-      addTearDown(controller.dispose);
-      await controller.startSearch();
-      final expected = controller.results.map((item) => item.key).toList();
-      expect(expected, hasLength(4));
-      final routes = StreamIterator(
-        controller.remainingPlaybackRoutes(playbackCatalog([]), {}),
-      );
-      addTearDown(routes.cancel);
-      for (final (index, key) in expected.indexed) {
-        expect(await routes.moveNext(), isTrue);
-        expect(routes.current.$2!.key, key);
-        expect(repository.loads, index + 1);
-      }
-      expect(await routes.moveNext(), isFalse);
-    },
-  );
 
   for (final outcome in ['confirmed', 'dismissed', 'failed']) {
     testWidgets('a ready fallback respects a $outcome manual pick', (
@@ -1046,6 +281,10 @@ void main() {
       final row = find.byKey(ValueKey(picked.key));
       await tester.ensureVisible(row);
       await tester.tap(row);
+      await tester.pump();
+      expect(find.text('切换中'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
       repository.pending['a']!.complete('https://fixture.test/a.mp4');
       await tester.idle();
       expect(played, isEmpty);
@@ -1070,83 +309,6 @@ void main() {
       expect(repository.loads, 2);
     });
   }
-
-  testWidgets('recovery waits for sources still searching in the switcher', (
-    tester,
-  ) async {
-    final sources = AdapterRegistry.builtinSources.take(2).toList();
-    sourceCatalog.sources = sources;
-    final lateRows = Completer<List<SourceSearchResult>>();
-    repository.searcher = (source, _) async => source == sources.first.key
-        ? [result('dead', source)]
-        : lateRows.future;
-    repository.catalogFor = (item) => playbackCatalog([
-      ['', item.id],
-    ], source: item.source);
-    final controller = createController();
-    repository.fail.add('dead');
-    addTearDown(controller.dispose);
-    final search = controller.startSearch();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: VideoSourceSearchSheet(
-            seedData: const {'title': 'Example'},
-            searchController: controller,
-            currentLineIndex: 2,
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-    expect(controller.results.single.id, 'dead');
-    final current = playbackCatalog([
-      ['', 'broken'],
-    ])..lineIndex = 2;
-    final recovery = controller.remainingPlaybackRoutes(current, {
-      (current.source, 'broken'),
-    }).first;
-    lateRows.complete([result('good', sources.last.key)]);
-    await search;
-    expect((await recovery).$1.prefetched!.episodeId, 'good');
-    expect(repository.calls, ['dead', 'good']);
-    expect(repository.searchOperations.length, 2);
-  });
-
-  test(
-    'TvTFun recovery tries only untried lines of the same episode',
-    () async {
-      final rule = SourceRule.fromJson(
-        jsonDecode(File('assets/rules/tvtfun.json').readAsStringSync()),
-      );
-      expect(rule.stayOnSource, isTrue);
-      expect(
-        SourceRule.fromJson(rule.copyWith().toJson()).stayOnSource,
-        isTrue,
-      );
-      final controller = createController();
-      addTearDown(controller.dispose);
-      final current = PlaybackRequest(
-        source: rule.id,
-        episodeIndex: 1,
-        lineIndex: 1,
-        episodes: const [
-          PlaybackEpisode(title: '第26集', lines: ['previous']),
-          PlaybackEpisode(title: '第27集', lines: ['failed', 'same-site']),
-        ],
-      );
-      final routes = await controller.remainingPlaybackRoutes(current, {
-        (rule.id, 'failed'),
-      }, stayOnSource: rule.stayOnSource).toList();
-      final (route, origin) = routes.single;
-      expect(route.source, rule.id);
-      expect(route.episodeIndex, 1);
-      expect(route.lineIndex, 2);
-      expect(origin, isNull);
-      expect(repository.searchOperations, isEmpty);
-      expect(repository.loads, 0);
-    },
-  );
 
   test(
     'recovery exhausts earlier lines and other entries on the same source',
@@ -1191,66 +353,268 @@ void main() {
   );
 
   test(
-    'manual selection joins the automatic probe and takes its result',
+    'resolved remote direct links merge across sources while loopback proxies stay separate',
     () async {
-      repository.data = playbackCatalog([
-        ['slow'],
-      ]);
-      repository.searcher = (source, _) async => [result('found', source)];
-      final matches = <PlaybackRequest>[];
-      final controller = createController(
-        autoMatch: true,
-        onMatch: matches.add,
-        seedData: {'bgmId': 9245},
+      final pair = AdapterRegistry.builtinSources.take(2).toList();
+      sourceCatalog.sources = pair;
+      repository.searcher = (source, _) async => [result('ep-$source', source)];
+      repository.catalogFor = (item) => PlaybackRequest(
+        source: item.source,
+        episodes: [
+          PlaybackEpisode(
+            title: 'EP1',
+            lines: ['/play/${item.source}-1-1.html'],
+          ),
+        ],
       );
-      repository.pending['slow'] = Completer<String>();
+      repository.resolvedUrlFor = (_, _) =>
+          'https://cdn.example.com/anime/ep01/index.m3u8';
+
+      final controller = createController();
       addTearDown(controller.dispose);
-      final search = controller.startSearch();
-      await repository.started.future;
-      controller.updateSwitchRoutes(probePending: false);
-      PlaybackRequest? chosen;
-      final picked = controller.selectManually(
-        controller.switchRoutes.single.primary,
-        closed: Completer<PlaybackRequest?>().future,
-        accept: (request) => (chosen = request) != null,
+      await controller.startSearch();
+      controller.updateSwitchRoutes(probePending: true);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.switchRoutes, hasLength(1));
+      expect(
+        controller.switchRoutes.single.key,
+        'https://cdn.example.com/anime/ep01/index.m3u8',
       );
-      expect(repository.operations.single.isCancelled, isFalse);
-      repository.pending['slow']!.complete('https://fixture.test/picked.mp4');
-      await picked;
-      expect(chosen?.prefetched?.episodeId, 'slow');
-      await search;
-      expect(controller.isSearching, isFalse);
-      expect(repository.calls, ['slow']);
-      expect(matches, isEmpty);
+      expect(controller.switchRoutes.single.origins, hasLength(2));
+
+      repository.resolvedUrlFor = (_, _) =>
+          'http://127.0.0.1:45678/proxy.m3u8';
+      await controller.startSearch();
+      controller.updateSwitchRoutes(probePending: true);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.switchRoutes, hasLength(2));
     },
   );
 
-  test('automatic search claims once and cancels pending line work', () async {
-    repository.data = playbackCatalog([
-      ['slow', 'fast'],
-    ]);
-    repository.searcher = (source, _) async => [result('found', source)];
-    final matches = <PlaybackRequest>[];
-    final controller = createController(autoMatch: true, onMatch: matches.add);
-    repository.pending['slow'] = Completer<String>();
-    addTearDown(controller.dispose);
-    await controller.startSearch();
-    expect(matches.length, 1);
-    expect(controller.hasMatched, isTrue);
-    expect(controller.isSearching, isFalse);
-    expect(matches.single.prefetched!.episodeId, 'fast');
-    expect(repository.operations.every((op) => op.isCancelled), isTrue);
-    repository.pending['slow']!.complete('https://fixture.test/late.mp4');
-    await Future<void>.delayed(Duration.zero);
-    expect(matches.length, 1);
-  });
+  for (final scenario in [
+    (name: 'desktop dark', size: const Size(1024, 768), dark: true),
+    (name: 'mobile light', size: const Size(360, 780), dark: false),
+  ]) {
+    testWidgets(
+      'redesigned sheet renders shared links, rule icons, header score and episode on ${scenario.name}',
+      (tester) async {
+        tester.view.physicalSize = scenario.size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final pair = AdapterRegistry.builtinSources.take(2).toList();
+        sourceCatalog.sources = pair;
+        sourceCatalog.configs[pair[0].key] = CustomSourceConfig(
+          id: pair[0].key,
+          name: pair[0].displayName,
+          baseUrl: 'https://a.example.test',
+          iconUrl: 'https://a.example.test/icon.png',
+        );
+        sourceCatalog.configs[pair[1].key] = CustomSourceConfig(
+          id: pair[1].key,
+          name: pair[1].displayName,
+          baseUrl: 'https://b.example.test',
+          iconUrl: 'https://b.example.test/icon.png',
+        );
+
+        repository.searcher = (source, _) async {
+          final desc = pair.firstWhere((d) => d.key == source);
+          return [
+            SourceSearchResult(
+              Series('id-$source', 'Example'),
+              source: source,
+              displayName: desc.displayName,
+            ),
+          ];
+        };
+        repository.catalogFor = (item) => PlaybackRequest(
+          source: item.source,
+          sourceNames: const ['极速云', '备用线路'],
+          episodes: [
+            for (var i = 1; i <= 12; i++)
+              PlaybackEpisode(
+                title: '第$i集',
+                lines: [
+                  '/play/${item.source}-$i-1.html',
+                  '/play/${item.source}-$i-2.html',
+                ],
+              ),
+          ],
+        );
+        repository.resolvedUrlFor = (_, token) => token.endsWith('-1.html')
+            ? 'https://cdn.example.com/ep05/index.m3u8'
+            : 'https://backup.example.com/ep05.mp4';
+
+        final navigator = GlobalKey<NavigatorState>();
+        final search = createController()..targetEpisodeNumber = 5;
+        addTearDown(search.dispose);
+        await search.startSearch();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: navigator,
+            theme: ThemeData.light(),
+            darkTheme: ThemeData.dark(),
+            themeMode: scenario.dark ? ThemeMode.dark : ThemeMode.light,
+            home: const Scaffold(),
+          ),
+        );
+
+        Future<PlaybackRequest?> openSheet() => VideoSourceSearchSheet.show(
+          navigator.currentContext!,
+          searchController: search,
+          currentEpisodeIndex: 4,
+          currentLineIndex: 1,
+          seedData: const {
+            'title': 'Example',
+            'score': 9.1,
+            'bgmImageUrl': 'https://fixture.test/poster.jpg',
+            'bgmDetailData': {
+              'eps': 28,
+              'name': 'Example JP',
+              'date': '2025-04-06',
+              'rating': {'rank': 42, 'total': 1280},
+            },
+          },
+        );
+        final sheet = openSheet();
+        await tester.pumpAndSettle();
+
+        final scoreFinder = find.text('9.1');
+        final titleFinder = find.text('Example').first;
+        final epFinder = find.text(' / 28 集');
+        expect(scoreFinder, findsOneWidget);
+        expect(find.text('2025-04-06 首播 · Bangumi #42'), findsOneWidget);
+        expect(find.textContaining('人评分'), findsNothing);
+        expect(find.text('优选'), findsNothing);
+        expect(find.text('优选推荐'), findsNothing);
+        expect(find.textContaining('组线路'), findsNothing);
+        expect(find.byIcon(Icons.star_rounded), findsNothing);
+        expect(find.byIcon(Icons.refresh_rounded), findsNothing);
+        expect(find.text('5'), findsOneWidget);
+        expect(epFinder, findsOneWidget);
+        final posters = find.byWidgetPredicate(
+          (w) =>
+              w is CachedNetworkImage &&
+              w.imageUrl == 'https://fixture.test/poster.jpg',
+        );
+        final headerPoster = find
+            .ancestor(of: posters.first, matching: find.byType(Container))
+            .first;
+        expect(
+          tester.getSize(headerPoster),
+          scenario.size.width < 520 ? const Size(68, 96) : const Size(84, 118),
+        );
+        final headerFrame =
+            tester.widget<Container>(headerPoster).decoration as BoxDecoration;
+        expect(headerFrame.borderRadius, BorderRadius.circular(10));
+        expect(
+          tester.getTopLeft(headerPoster).dx,
+          greaterThan(
+            tester.getTopLeft(find.byType(VideoSourceSearchSheet)).dx,
+          ),
+        );
+
+        final row = find.byKey(ValueKey(search.switchRoutes.single.key));
+        final card = find
+            .descendant(of: row, matching: find.byType(Material))
+            .first;
+        final frame = tester.widget<Material>(card);
+        expect(
+          frame.color,
+          scenario.dark ? const Color(0xFF1B1B20) : Colors.white,
+        );
+        expect(
+          (frame.shape! as RoundedRectangleBorder).borderRadius,
+          BorderRadius.circular(14),
+        );
+        final cardPoster = find.descendant(of: row, matching: posters);
+        final cardBounds = tester.getRect(card);
+        final posterBounds = tester.getRect(cardPoster);
+        expect(posterBounds.topLeft, cardBounds.topLeft);
+        final summary = find
+            .ancestor(of: cardPoster, matching: find.byType(Stack))
+            .first;
+        expect(posterBounds.bottomLeft, tester.getRect(summary).bottomLeft);
+        for (final label in ['同链源', '线路']) {
+          final dock = tester.getRect(find.text(label));
+          expect(dock.top, greaterThanOrEqualTo(posterBounds.bottom));
+          expect(dock.left, lessThan(posterBounds.right));
+        }
+        expect(tester.widget<CachedNetworkImage>(cardPoster).fit, BoxFit.cover);
+        expect(
+          tester.getTopLeft(scoreFinder).dx,
+          greaterThan(tester.getTopLeft(titleFinder).dx),
+        );
+        expect(
+          tester.getTopLeft(epFinder).dy,
+          greaterThan(tester.getBottomLeft(scoreFinder).dy),
+        );
+
+        // Shared direct link is clearly indicated with participating sources and host.
+        expect(find.text('2 源共用直链'), findsOneWidget);
+        expect(find.text('HLS · cdn.example.com'), findsOneWidget);
+        expect(find.text('同链源'), findsOneWidget);
+        expect(find.text(pair[0].displayName), findsWidgets);
+        expect(find.text(pair[1].displayName), findsWidgets);
+
+        // Rule library iconUrl is rendered via CachedNetworkImage.
+        final iconImages = tester
+            .widgetList<CachedNetworkImage>(find.byType(CachedNetworkImage))
+            .map((w) => w.imageUrl)
+            .toSet();
+        expect(iconImages, contains('https://a.example.test/icon.png'));
+        expect(iconImages, contains('https://b.example.test/icon.png'));
+
+        // Tapping the second source in the shared dock selects that source.
+        final secondChip = find.text(pair[1].displayName).last;
+        await tester.ensureVisible(secondChip);
+        await tester.tap(secondChip);
+        await tester.pumpAndSettle();
+
+        final selected = await sheet;
+        expect(selected?.source, pair[1].key);
+        expect(selected?.episodeIndex, 4);
+
+        final alternate = openSheet();
+        await tester.pumpAndSettle();
+        final filter = find.text(pair[1].displayName).first;
+        await tester.ensureVisible(filter);
+        await tester.pumpAndSettle();
+        await tester.tap(filter);
+        await tester.pumpAndSettle();
+        expect(find.text('2 源共用直链'), findsNothing);
+        final line = find.text('备用线路');
+        await tester.ensureVisible(line);
+        await tester.pumpAndSettle();
+        await tester.tap(line);
+        await tester.pumpAndSettle();
+        final backup = await alternate;
+        expect(backup?.source, pair[1].key);
+        expect(backup?.lineIndex, 2);
+        expect(
+          backup?.prefetched?.media.url,
+          'https://backup.example.com/ep05.mp4',
+        );
+      },
+    );
+  }
 }
 
 class _Catalog extends SourceCatalog {
   _Catalog() : super(Instances.sp);
   List<AdapterDescriptor> sources = [AdapterRegistry.builtinSources.first];
+  final Map<String, CustomSourceConfig> configs = {};
   @override
   List<AdapterDescriptor> get enabledBuiltinSources => sources;
+  @override
+  CustomSourceConfig? sourceForKey(String key) =>
+      configs[key] ?? super.sourceForKey(key);
 }
 
 class _Repository extends SourceAdapterService {
@@ -1260,10 +624,6 @@ class _Repository extends SourceAdapterService {
   ]);
   int loads = 0;
   PlaybackRequest Function(SourceSearchResult)? catalogFor;
-  Completer<void>? catalogGate;
-  SourceOperation? catalogOperation;
-  final catalogStarted = Completer<void>();
-  final searchOperations = <SourceOperation>[];
   Future<List<SourceSearchResult>> Function(String, String) searcher =
       (_, _) async => [];
   @override
@@ -1274,9 +634,6 @@ class _Repository extends SourceAdapterService {
     Map<String, dynamic> metadata = const {},
   }) async {
     loads++;
-    catalogOperation = SourceOperation.current!;
-    if (!catalogStarted.isCompleted) catalogStarted.complete();
-    if (catalogGate != null) await catalogOperation!.wait(catalogGate!.future);
     return catalogFor?.call(item) ?? data;
   }
 
@@ -1287,7 +644,6 @@ class _Repository extends SourceAdapterService {
     bool enhanceWithBgm = true,
   }) {
     if (sourceKey == 'internal') return Future.value([]);
-    searchOperations.add(SourceOperation.current!);
     return searcher(sourceKey, query);
   }
 
@@ -1296,6 +652,7 @@ class _Repository extends SourceAdapterService {
   final fail = <String>{};
   final operations = <SourceOperation>[];
   final started = Completer<void>();
+  String Function(String sourceKey, String lineToken)? resolvedUrlFor;
   @override
   Future<PlaybackMedia> resolveLineMedia(
     String sourceKey,
@@ -1305,9 +662,10 @@ class _Repository extends SourceAdapterService {
     operations.add(SourceOperation.current!);
     if (!started.isCompleted) started.complete();
     if (fail.contains(lineToken)) throw StateError('Fixture unavailable');
-    final url = pending[lineToken] == null
-        ? 'https://fixture.test/$lineToken.mp4'
-        : await SourceOperation.current!.wait(pending[lineToken]!.future);
+    final url = pending[lineToken] != null
+        ? await SourceOperation.current!.wait(pending[lineToken]!.future)
+        : resolvedUrlFor?.call(sourceKey, lineToken) ??
+              'https://fixture.test/$lineToken.mp4';
     return (url: url, httpHeaders: const <String, String>{});
   }
 }

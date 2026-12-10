@@ -48,6 +48,7 @@ dependencies:
   shared_preferences: ^2.5.6
   collection: ^1.19.1
   async: ^2.13.1
+  pool: ^1.5.3
   quiver: ^3.2.2
   synchronized: ^3.4.2
   flutter_secure_storage: ^10.3.4

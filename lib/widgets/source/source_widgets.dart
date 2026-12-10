@@ -12,6 +12,8 @@ class SourceIcon extends StatelessWidget {
   final bool enabled;
   final double size;
   final double radius;
+  final BoxDecoration? imageDecoration;
+  final WidgetBuilder? fallbackBuilder;
 
   const SourceIcon({
     required this.name,
@@ -20,6 +22,8 @@ class SourceIcon extends StatelessWidget {
     this.enabled = true,
     this.size = 44,
     this.radius = 12,
+    this.imageDecoration,
+    this.fallbackBuilder,
     super.key,
   });
 
@@ -36,24 +40,31 @@ class SourceIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final url = _website(iconUrl) ?? _website(baseUrl)?.resolve('/favicon.ico');
+    final fallback = fallbackBuilder ?? _buildFallback;
     if (url != null) {
       final pixels = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
+      return Container(
+        width: size,
+        height: size,
+        decoration:
+            imageDecoration ??
+            BoxDecoration(borderRadius: BorderRadius.circular(radius)),
+        clipBehavior: Clip.antiAlias,
         child: CachedNetworkImage(
           imageUrl: url.toString(),
           memCacheWidth: pixels,
           memCacheHeight: pixels,
           fadeInDuration: Duration.zero,
+          fadeOutDuration: Duration.zero,
           width: size,
           height: size,
           fit: BoxFit.cover,
-          placeholder: (context, _) => _buildFallback(context),
-          errorWidget: (_, _, _) => _buildFallback(context),
+          placeholder: (context, _) => fallback(context),
+          errorWidget: (context, _, _) => fallback(context),
         ),
       );
     }
-    return _buildFallback(context);
+    return fallback(context);
   }
 
   Widget _buildFallback(BuildContext context) {
