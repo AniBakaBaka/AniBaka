@@ -1,0 +1,17 @@
+name: 功能建议
+description: 提出新功能或改进现有体验。
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: 使用场景
+      description: 你在哪个平台做什么操作时遇到了困难？目前是怎么处理的？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的改动
+      description: 你希望 Baka 如何支持这个场景？可以举例说明改动后的操作和结果。
+    validations:
+      required: true

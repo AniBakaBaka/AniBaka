@@ -1,0 +1,50 @@
+name: 问题反馈
+description: 报告崩溃、播放失败或其他异常行为。
+body:
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: 提交前检查
+      description: 请在「设置 → 关于 → 检查更新」核对版本。Android TV 请打开「设置 → 关于与更新 → 检查更新」。应用无法启动时，可对照 [发布记录](https://github.com/AniBakaBaka/AniBaka/releases) 核对安装包版本。
+      options:
+        - label: 我已核对所用版本，并会在下方填写出现问题的具体版本。
+          required: true
+        - label: 我已搜索现有 Issue，确认没有相同的问题。
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Baka 版本
+      description: 请填写具体版本号。自行构建的版本请附上 Git 提交号。如果有更新，请说明更新后能否复现，或为何只能验证旧版。
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 设备与系统版本
+      placeholder: 例如：Pixel 8，Android 15
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请从打开应用开始，按顺序列出操作。视频源问题请写明规则名称、搜索关键词，以及失败发生在搜索、详情、选集还是播放阶段。
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期与实际结果
+      description: 你原本期望看到什么？实际发生了什么？如有报错，请附上原文。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: |
+        复现后打开「设置 → 存储与诊断 → 导出日志」。Android TV 请使用「设置 → 缓存与数据 → 导出调试日志」，用手机扫码保存。
+        请附上问题发生时的日志片段或日志文件，并注明发生时间。提交前请移除 Cookie、Token、带凭据的链接和个人信息。若无法获取日志，请说明原因。
+    validations:
+      required: true
