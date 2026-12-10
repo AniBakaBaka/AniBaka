@@ -187,7 +187,7 @@ class SourceAdapterService {
     if (line == null) return null;
     final token = episode.lineAt(line)!;
     if (request.source == '_local') return token;
-    final cached = request.prefetchedMediaFor(index, line, token);
+    final cached = request.cachedMediaAt(index, line);
     if (cached != null) return cached.url;
     if (AdapterRegistry.isAdapterSource(request.source)) {
       final media = await resolveLineMedia(request.source, token);

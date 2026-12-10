@@ -105,19 +105,33 @@ class SkipSegment {
   bool canPreview(int duration) =>
       origin == 'local' ? fits(duration) : valid && endMs <= duration;
 
-  factory SkipSegment.fromJson(Map<String, dynamic> json) => SkipSegment(
-    id: '${json['id']}',
-    type: json['type'] as String,
-    startMs: (json['start_ms'] as num).round(),
-    endMs: (json['end_ms'] as num).round(),
-    durationMs: (json['duration_ms'] as num).round(),
-    origin: json['origin'] as String? ?? 'community',
-    automatic: json['automatic'] == true,
-    status: json['status'] as String? ?? 'candidate',
-    confirms: (json['confirms'] as num?)?.toInt() ?? 0,
-    reports: (json['reports'] as num?)?.toInt() ?? 0,
-    scope: json['scope'] as String? ?? 'episode',
-  );
+  static SkipSegment? tryParse(Object? json) {
+    if (json is! Map<String, dynamic>) return null;
+    if (json case {
+      'id': final Object id,
+      'type': final String type,
+      'start_ms': final num start,
+      'end_ms': final num end,
+      'duration_ms': final num duration,
+    } when start.isFinite && end.isFinite && duration.isFinite) {
+      int votes(Object? n) => n is num && n.isFinite ? n.toInt() : 0;
+      final segment = SkipSegment(
+        id: id.toString(),
+        type: type,
+        startMs: start.round(),
+        endMs: end.round(),
+        durationMs: duration.round(),
+        origin: json['origin']?.toString() ?? 'community',
+        automatic: json['automatic'] == true,
+        status: json['status']?.toString() ?? 'candidate',
+        confirms: votes(json['confirms']),
+        reports: votes(json['reports']),
+        scope: json['scope']?.toString() ?? 'episode',
+      );
+      if (segment.valid) return segment;
+    }
+    return null;
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,

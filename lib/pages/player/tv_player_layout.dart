@@ -17,7 +17,14 @@ import 'package:baka/widgets/platform/tv/tv_episode_selector.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 
-enum _View { video, controls, episodes, settings }
+enum _View {
+  video,
+  controls,
+  episodes,
+  settings;
+
+  bool get panelOpen => this == episodes || this == settings;
+}
 
 class TvPlayerLayout extends StatefulWidget {
   final PlaybackSession session;
@@ -37,38 +44,35 @@ class TvPlayerLayout extends StatefulWidget {
 
 class _TvPlayerLayoutState extends State<TvPlayerLayout> {
   _View _view = _View.video;
-  late bool _editingSkip = ctr.skipSelection.value != null;
-  bool get _panelOpen => _view == _View.episodes || _view == _View.settings;
+  late bool _editingSkip = ctr.skips.selection.value != null;
   Timer? _overlayTimer;
   Timer? _clockTimer;
   final FocusNode _playerFocusNode = FocusNode();
-  late final ValueNotifier<String> _clock = ValueNotifier<String>(
-    _fmtClock(DateTime.now()),
-  );
+  final _clock = ValueNotifier('');
 
   PlaybackController get ctr => widget.session.controller;
 
   @override
   void initState() {
     super.initState();
-    ctr.skipSelection.addListener(_onSkipSelectionChanged);
+    ctr.skips.selection.addListener(_onSkipSelectionChanged);
   }
 
   @override
   void didUpdateWidget(covariant TvPlayerLayout oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.session.controller != ctr) {
-      oldWidget.session.controller.skipSelection.removeListener(
+      oldWidget.session.controller.skips.selection.removeListener(
         _onSkipSelectionChanged,
       );
-      ctr.skipSelection.addListener(_onSkipSelectionChanged);
+      ctr.skips.selection.addListener(_onSkipSelectionChanged);
       _onSkipSelectionChanged();
     }
   }
 
   @override
   void dispose() {
-    ctr.skipSelection.removeListener(_onSkipSelectionChanged);
+    ctr.skips.selection.removeListener(_onSkipSelectionChanged);
     _overlayTimer?.cancel();
     _clockTimer?.cancel();
     _clock.dispose();
@@ -91,42 +95,36 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
     if (next == _View.video) {
       _clockTimer?.cancel();
     } else if (_view == _View.video) {
-      _clock.value = _fmtClock(DateTime.now());
-      _scheduleClockTick();
+      _updateClock();
     }
-    if (next == _View.settings || next == _View.episodes) {
+    if (next.panelOpen) {
       FocusManager.instance.primaryFocus?.unfocus();
-    } else if (_panelOpen && !_editingSkip) {
+    } else if (_view.panelOpen && !_editingSkip) {
       _playerFocusNode.requestFocus();
     }
     setState(() => _view = next);
   }
 
   void _onSkipSelectionChanged() {
-    final editing = ctr.skipSelection.value != null;
+    final editing = ctr.skips.selection.value != null;
     if (editing == _editingSkip) return;
     setState(() => _editingSkip = editing);
     _display(_View.video);
   }
 
-  void _scheduleClockTick() {
-    _clockTimer?.cancel();
+  void _updateClock() {
     final now = DateTime.now();
+    _clock.value =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
     _clockTimer = Timer(
       Duration(
         seconds: 60 - now.second,
         milliseconds: -now.millisecond,
         microseconds: -now.microsecond,
       ),
-      () {
-        _clock.value = _fmtClock(DateTime.now());
-        _scheduleClockTick();
-      },
+      _updateClock,
     );
   }
-
-  static String _fmtClock(DateTime t) =>
-      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     final key = event.logicalKey;
@@ -136,45 +134,34 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
       Navigator.of(context).maybePop();
       return KeyEventResult.handled;
     }
-    if (_panelOpen || _editingSkip) return KeyEventResult.ignored;
+    if (_view.panelOpen || _editingSkip) return KeyEventResult.ignored;
     final seek =
         key == LogicalKeyboardKey.arrowLeft ||
         key == LogicalKeyboardKey.arrowRight;
-    if (event is! KeyDownEvent && !(event is KeyRepeatEvent && seek)) {
-      return KeyEventResult.ignored;
-    }
-
-    if (key == LogicalKeyboardKey.select ||
-        key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.space ||
-        key == LogicalKeyboardKey.mediaPlayPause) {
-      ctr.togglePlayback();
-      _display(_View.controls);
-      return KeyEventResult.handled;
-    }
-
-    if (seek) {
+    if (seek && (event is KeyDownEvent || event is KeyRepeatEvent)) {
       final seconds = key == LogicalKeyboardKey.arrowLeft ? -10 : 10;
       ctr.seekBy(Duration(seconds: seconds));
       _display(_View.controls);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowUp ||
-        key == LogicalKeyboardKey.arrowDown) {
-      _display(
-        _view == _View.video
-            ? _View.controls
-            : key == LogicalKeyboardKey.arrowUp
-            ? _View.episodes
-            : _View.settings,
-      );
-      return KeyEventResult.handled;
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    switch (key) {
+      case LogicalKeyboardKey.select ||
+          LogicalKeyboardKey.enter ||
+          LogicalKeyboardKey.space ||
+          LogicalKeyboardKey.mediaPlayPause:
+        ctr.togglePlayback();
+        _display(_View.controls);
+      case LogicalKeyboardKey.arrowUp:
+        _display(_view == _View.video ? _View.controls : _View.episodes);
+      case LogicalKeyboardKey.arrowDown:
+        _display(_view == _View.video ? _View.controls : _View.settings);
+      case LogicalKeyboardKey.contextMenu || LogicalKeyboardKey.f1:
+        _display(_View.episodes);
+      default:
+        return KeyEventResult.ignored;
     }
-    if (key == LogicalKeyboardKey.contextMenu || key == LogicalKeyboardKey.f1) {
-      _display(_View.episodes);
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
+    return KeyEventResult.handled;
   }
 
   @override
@@ -184,12 +171,12 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_editingSkip) {
-          if (ctr.skipSelection.value?.saving != true) {
-            ctr.cancelSkipSelection();
+          if (ctr.skips.selection.value?.saving != true) {
+            ctr.skips.cancelEdit();
           }
           return;
         }
-        _display(_panelOpen ? _View.controls : _View.video);
+        _display(_view.panelOpen ? _View.controls : _View.video);
       },
       child: Scaffold(
         backgroundColor: context.tvShadowColor(1.0),
@@ -206,13 +193,13 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                ExcludeFocus(excluding: _panelOpen, child: _buildPlayer()),
+                ExcludeFocus(excluding: _view.panelOpen, child: _buildPlayer()),
                 if (_view != _View.video)
                   ExcludeFocus(
-                    excluding: _panelOpen,
+                    excluding: _view.panelOpen,
                     child: RepaintBoundary(child: _buildControlOverlay()),
                   ),
-                if (_panelOpen) _buildPanel(),
+                if (_view.panelOpen) _buildPanel(),
               ],
             ),
           ),
@@ -226,7 +213,6 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
     if (_view == _View.settings) {
       return TvSettingsPanel(
         controller: ctr,
-        danmakuController: widget.session.danmaku,
         onClose: () => _display(_View.controls),
       );
     }
@@ -260,12 +246,10 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
         }
         return BakaPlayer(
           canSearchSource: true,
-          danmakuEnabled: true,
           controller: ctr,
           full: true,
-          showPrompts: !_panelOpen,
-          hasNextEpisode: widget.session.hasNextEpisode,
-          onNextEpisode: widget.session.playNext,
+          showPrompts: !_view.panelOpen,
+          onNextEpisode: widget.session.nextEpisodeAction,
         );
       },
     );
@@ -358,6 +342,7 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(48, 32, 48, 0),
       child: Row(
+        spacing: 20,
         children: [
           Expanded(
             child: Column(
@@ -387,7 +372,6 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
               ],
             ),
           ),
-          const SizedBox(width: 20),
           TvFocusable(
             onPressed: widget.onWatchPartyPressed,
             borderRadius: BorderRadius.circular(10),
@@ -404,7 +388,6 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
               ),
             ),
           ),
-          const SizedBox(width: 20),
           ValueListenableBuilder<String>(
             valueListenable: _clock,
             builder: (_, v, _) => Text(
@@ -435,12 +418,16 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
               final progress = dur.inMilliseconds > 0
                   ? pos.inMilliseconds / dur.inMilliseconds
                   : 0.0;
+              final timeStyle = TextStyle(
+                color: context.tvTextSecondaryColor,
+                fontSize: 14,
+              );
               return Column(
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(3),
                     child: SkipSegmentTrack(
-                      data: ctr.skipData,
+                      data: ctr.skips.data,
                       duration: dur,
                       position: pos,
                       barHeight: 4,
@@ -457,21 +444,9 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      Text(
-                        pos.toTimeString(reference: dur),
-                        style: TextStyle(
-                          color: context.tvTextSecondaryColor,
-                          fontSize: 14,
-                        ),
-                      ),
+                      Text(pos.toTimeString(reference: dur), style: timeStyle),
                       const Spacer(),
-                      Text(
-                        dur.toTimeString(),
-                        style: TextStyle(
-                          color: context.tvTextSecondaryColor,
-                          fontSize: 14,
-                        ),
-                      ),
+                      Text(dur.toTimeString(), style: timeStyle),
                     ],
                   ),
                 ],
@@ -481,17 +456,13 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
           const SizedBox(height: 16),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 32,
             children: [
               _hint(Icons.arrow_left, '快退10s'),
-              const SizedBox(width: 32),
               _hint(Icons.pause_circle_outline, '播放/暂停'),
-              const SizedBox(width: 32),
               _hint(Icons.arrow_right, '快进10s'),
-              const SizedBox(width: 32),
               _hint(Icons.keyboard_arrow_up, '选集'),
-              const SizedBox(width: 32),
               _hint(Icons.keyboard_arrow_down, '设置'),
-              const SizedBox(width: 32),
               _hint(Icons.arrow_back, '返回'),
             ],
           ),

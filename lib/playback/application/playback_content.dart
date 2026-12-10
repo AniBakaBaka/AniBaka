@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as paths;
+import 'package:synchronized/synchronized.dart';
+
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/api/bgm.dart';
 import 'package:baka/api/post.dart';
@@ -23,6 +27,14 @@ import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
 import 'package:baka/source/video_url_extractor.dart' show isTorrentLink;
 import 'package:baka/utils/json_values.dart';
+
+typedef PreparedPlaybackMedia = ({
+  String url,
+  Map<String, String>? headers,
+  String castUrl,
+  String timeline,
+  int? keepAlive,
+});
 
 /// 播放器业务逻辑服务
 ///
@@ -66,8 +78,8 @@ class PlaybackContent {
   Map<String, dynamic> get data => request.metadata;
 
   List<PlaybackEpisode> get videoList => request.episodes;
-  int get currPlayIndex => request.episodeIndex ?? 0;
-  int get currUrl => request.lineIndex ?? 1;
+  int get currPlayIndex => request.selection.episodeIndex;
+  int get currUrl => request.selection.lineIndex;
   List<String>? get sourceNames => request.sourceNames;
 
   int? _resumeNumber;
@@ -126,30 +138,27 @@ class PlaybackContent {
   bool get needsSourceMatch =>
       isBgmSubject || request.source.trim() == 'history';
 
-  String? get localFilePath {
-    final item = currentVideoItem;
-    if (isLocalSource && item != null && item.lines.isNotEmpty) {
-      final line = item.playableLine(currUrl);
-      return line == null ? null : item.lineAt(line);
-    }
-    return data['localFilePath'] as String?;
-  }
+  String? get localFilePath => isLocalSource && videoList.isNotEmpty
+      ? currentVideoItem?.lineAt(currUrl)
+      : data['localFilePath'] as String?;
 
   String? get danmakuPath => data['danmakuPath'] as String?;
-  Map<String, String>? get localHttpHeaders => request.httpHeaders;
 
   BgmInfo bgmInfo = const BgmInfo();
   Map<String, dynamic>? bgmDetailData;
   List<Map<String, dynamic>> bgmEpisodes = const [];
   Future<BgmInfo>? _bgmInfoFuture;
-  Future<void>? _bgmDetailFuture;
-  AnimeCollection? collection;
+  final _collection = ValueNotifier<AnimeCollection?>(null);
+  final _collectionWrites = Lock();
+  ValueListenable<AnimeCollection?> get collection => _collection;
+  CollectionStatus? get collectionStatus =>
+      CollectionStatus.fromValue(_collection.value?.status);
 
   /// 收藏读取的版本号；写入时自增，用来丢弃过期的读取结果。
   int _collectionRevision = 0;
 
-  SourceAdapter? _playbackKeepAliveAdapter;
-  int _playbackKeepAliveGeneration = 0;
+  SourceAdapter? _activeAdapter;
+  int _keepAliveGeneration = 0;
 
   PlaybackEpisode? get currentVideoItem => request.episodeAt(currPlayIndex);
 
@@ -165,10 +174,11 @@ class PlaybackContent {
 
       final path = localFilePath;
       if (path != null && path.isNotEmpty) {
-        final slash = path.lastIndexOf('/');
-        final backslash = path.lastIndexOf('\\');
-        final separator = slash > backslash ? slash : backslash;
-        return separator < 0 ? path : path.substring(separator + 1);
+        final uri = Uri.tryParse(path);
+        if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
+          return uri.pathSegments.lastOrNull ?? '';
+        }
+        return paths.windows.basename(path);
       }
     }
     return currentVideoItem?.title ?? '';
@@ -308,33 +318,6 @@ class PlaybackContent {
       ? localFilePath ?? ''
       : "${data['id']}_${currPlayIndex}_$currUrl";
 
-  ({int episodeIndex, int lineIndex}) normalizeSelection(
-    int episodeIndex, [
-    int? lineIndex,
-  ]) {
-    final preferred = lineIndex ?? currUrl;
-    if (videoList.isEmpty) {
-      return (
-        episodeIndex: episodeIndex < 0 ? 0 : episodeIndex,
-        lineIndex: preferred > 0 ? preferred : 1,
-      );
-    }
-    final index = episodeIndex.clamp(0, videoList.length - 1);
-    return (
-      episodeIndex: index,
-      lineIndex: videoList[index].playableLine(preferred) ?? 1,
-    );
-  }
-
-  void applySelection(({int episodeIndex, int lineIndex}) selection) {
-    request.episodeIndex = selection.episodeIndex;
-    request.lineIndex = selection.lineIndex;
-    if (request.prefetchedMediaFor(currPlayIndex, currUrl, currentEpisodeId) ==
-        null) {
-      request.prefetched = null;
-    }
-  }
-
   void _replaceCatalog(
     List<PlaybackEpisode> episodes, {
     List<String>? sourceNames,
@@ -363,16 +346,16 @@ class PlaybackContent {
       _resumeNumber = null;
       _advanceOnResume = false;
     }
-    applySelection(normalizeSelection(index));
+    request.select(index);
   }
 
   /// A source name alone is not ready to play. Reload its catalog on this
   /// device, then require an actual line for the selected episode.
-  Future<bool> prepareInitialPlayback() async {
+  Future<bool> prepareCatalog() async {
     if (needsSourceMatch) return false;
     if (currentEpisodeId.trim().isNotEmpty) return true;
     if (isAdapter) {
-      await prepareAdapterSource();
+      await _lifetime.runChild(_prepareAdapter);
     } else if (isLocalSource) {
       if (videoList.isEmpty && localFilePath != null) {
         _request = request.copyWith(
@@ -384,11 +367,11 @@ class PlaybackContent {
           ],
         );
       }
-      applySelection(normalizeSelection(currPlayIndex));
+      request.select(currPlayIndex);
     } else if (request.source.isEmpty || request.source == 'internal') {
       final postId = validPostId;
       if (postId != null) {
-        await _withSource(() async {
+        await _lifetime.runChild(() async {
           final token = SourceOperation.current!;
           final response = await getPostDetail(
             postId,
@@ -407,18 +390,7 @@ class PlaybackContent {
     return currentEpisodeId.trim().isNotEmpty;
   }
 
-  Future<T> _withSource<T>(Future<T> Function() action) async {
-    final operation = SourceOperation(parent: _lifetime);
-    final detach = SourceOperation.current?.onCancel(operation.cancel);
-    try {
-      return await operation.run(action);
-    } finally {
-      detach?.call();
-      operation.close();
-    }
-  }
-
-  Future<SourceAdapter> prepareAdapterSource() => _withSource(() async {
+  Future<SourceAdapter> _prepareAdapter() async {
     final current = request;
     await sources.init();
     SourceOperation.check();
@@ -428,7 +400,7 @@ class PlaybackContent {
 
     sources.retainPlayback(this, adapter);
 
-    if (currentEpisodeId.isEmpty) {
+    if (currentEpisodeId.trim().isEmpty) {
       final seriesUrl = data['seriesUrl'] ?? data['id'].toString();
       final catalog = await adapter.getPlaybackCatalog(seriesUrl.toString());
       SourceOperation.check();
@@ -437,74 +409,118 @@ class PlaybackContent {
       _replaceCatalog(catalog.episodes, sourceNames: catalog.sourceNames);
     }
     return adapter;
-  });
+  }
 
   String get currentEpisodeId => currentVideoItem?.lineAt(currUrl) ?? '';
 
-  Future<PlaybackMedia> resolveAdapterPlaybackMedia(SourceAdapter adapter) =>
-      _withSource(() async {
-        final episodeId = currentEpisodeId;
-        final media =
-            request.prefetchedMediaFor(currPlayIndex, currUrl, episodeId) ??
-            await adapter.resolveLineMedia(episodeId);
-        SourceOperation.check();
-        if (!isTorrentLink(media.url)) {
-          return media;
-        }
-
-        final detach = SourceOperation.current?.onCancel(() {
-          unawaited(torrent.stopStream());
-        });
-        final String streamUrl;
-        try {
-          streamUrl = await torrent.resolvePlaybackUrl(media.url);
-        } finally {
-          detach?.call();
-        }
-        return (url: streamUrl, httpHeaders: const <String, String>{});
-      });
-
-  Future<int> startAdapterPlaybackKeepAlive(
-    SourceAdapter adapter,
-    String mediaUrl,
-  ) async {
-    _lifetime.throwIfCancelled();
-    SourceOperation.check();
-    sources.retainPlayback(this, adapter);
-    final generation = ++_playbackKeepAliveGeneration;
-    _playbackKeepAliveAdapter?.stopPlaybackKeepAlive();
-    _playbackKeepAliveAdapter = adapter;
+  /// Casting uses the upstream URL even when local playback needs an HLS proxy.
+  Future<PreparedPlaybackMedia> prepareMedia({
+    void Function(String)? onNotice,
+    bool? filterHlsAds,
+  }) async {
+    int? startedKeepAlive;
     try {
-      await adapter.startPlaybackKeepAlive(mediaUrl);
-      return generation;
+      return await _lifetime.runChild<PreparedPlaybackMedia>(() async {
+        if (!isAdapter) {
+          final local = isLocalSource;
+          final url = local
+              ? localFilePath
+              : await sources.resolveEpisodeUrl(request, currPlayIndex);
+          SourceOperation.check();
+          if (url == null || url.isEmpty) throw Exception('无法获取视频播放地址');
+          return (
+            url: url,
+            headers: local ? request.httpHeaders : null,
+            castUrl: local ? '' : url,
+            timeline: 'original',
+            keepAlive: null,
+          );
+        }
+
+        final adapter = await _prepareAdapter();
+        SourceOperation.check();
+        stopKeepAlive();
+        final keepAlive = _keepAliveGeneration;
+        void checkCurrent() {
+          SourceOperation.check();
+          if (keepAlive != _keepAliveGeneration) {
+            throw StateError('播放会话已变更');
+          }
+        }
+
+        final media = await _resolveAdapterMedia(adapter);
+        checkCurrent();
+        if (media.url.isEmpty) throw Exception('无法获取视频播放地址');
+        _activeAdapter = adapter;
+        startedKeepAlive = keepAlive;
+        await adapter.startPlaybackKeepAlive(media.url);
+        checkCurrent();
+        var timeline = 'original';
+        final playable = await adapter.preparePlaybackMedia(
+          media,
+          filterHlsAds: filterHlsAds,
+          onTimelinePrepared: (key) => timeline = key,
+          onHlsAdFilterStatus: onNotice,
+        );
+        checkCurrent();
+        return (
+          url: playable.url,
+          headers: playable.httpHeaders,
+          castUrl: media.url,
+          timeline: timeline,
+          keepAlive: keepAlive,
+        );
+      });
     } catch (_) {
-      stopAdapterPlaybackKeepAlive(generation);
+      // Cancellation can finish the operation before the adapter returns.
+      if (startedKeepAlive != null) {
+        stopKeepAlive(startedKeepAlive);
+      }
       rethrow;
     }
   }
 
-  void stopAdapterPlaybackKeepAlive([int? generation]) {
-    if (generation != null && generation != _playbackKeepAliveGeneration) {
-      return;
+  Future<PlaybackMedia> _resolveAdapterMedia(SourceAdapter adapter) async {
+    final episodeId = currentEpisodeId;
+    final media =
+        request.cachedMediaAt(currPlayIndex, currUrl) ??
+        await adapter.resolveLineMedia(episodeId);
+    SourceOperation.check();
+    if (!isTorrentLink(media.url)) {
+      return media;
     }
-    _playbackKeepAliveGeneration++;
-    _playbackKeepAliveAdapter?.stopPlaybackKeepAlive();
-    _playbackKeepAliveAdapter = null;
+
+    final detach = SourceOperation.current!.onCancel(() {
+      unawaited(torrent.stopStream());
+    });
+    try {
+      return (
+        url: await torrent.resolvePlaybackUrl(media.url),
+        httpHeaders: const <String, String>{},
+      );
+    } finally {
+      detach();
+    }
   }
 
-  void adoptPlaybackRequest(PlaybackRequest next) {
+  void stopKeepAlive([int? generation]) {
+    if (generation != null && generation != _keepAliveGeneration) {
+      return;
+    }
+    _keepAliveGeneration++;
+    _activeAdapter?.stopPlaybackKeepAlive();
+    _activeAdapter = null;
+  }
+
+  void adopt(PlaybackRequest next) {
     _lifetime.throwIfCancelled();
     _lifetime.cancel();
-    _lifetime.close();
     _lifetime = SourceOperation();
-    stopAdapterPlaybackKeepAlive();
+    stopKeepAlive();
     sources.releasePlayback(this);
     _request = next.copyWith();
     _selectFromCatalog();
   }
-
-  Future<String?> resolveEpisodeUrl(int index) =>
-      _withSource(() => sources.resolveEpisodeUrl(request, index));
 
   Future<BgmInfo> ensureBgmInfo() {
     if (isLocalSource || bgmInfo.subjectId != null) {
@@ -523,45 +539,28 @@ class PlaybackContent {
     }
   }
 
-  Future<void> ensureBgmDetail() {
-    if (isLocalSource) return Future.value();
-    return _bgmDetailFuture ??= _loadBgmDetail();
-  }
-
-  Future<void> _loadBgmDetail() async {
+  Future<void> ensureBgmDetail() async {
+    if (isLocalSource) return;
     try {
       final subjectId = (await ensureBgmInfo()).subjectId;
       if (subjectId == null) return;
-
-      final detailFuture = bgmDetailData == null
-          ? getBgmSubject(subjectId)
-          : Future.value(bgmDetailData!);
-      final episodesFuture = getBgmEpisodes(subjectId).then((episodes) {
-        bgmEpisodes = episodes;
-      });
-      final animeDetailFuture = logoUrl.isEmpty
-          ? AniBakaApi.getAnimeDetail(subjectId).catchError((_) => null)
-          : Future<Map<String, dynamic>?>.value(null);
-
-      final result = await (
-        detailFuture,
-        episodesFuture,
-        animeDetailFuture,
-      ).wait;
-      final detail = result.$1;
-      final animeDetail = result.$3;
-      bgmDetailData = detail;
-      final resolvedLogo = AnimeDetailViewData.resolveLogoUrl(animeDetail);
-      if (resolvedLogo.isNotEmpty) _logoUrl = resolvedLogo;
+      await Future.wait<void>([
+        if (bgmDetailData == null)
+          getBgmSubject(subjectId).then((value) => bgmDetailData = value),
+        if (bgmEpisodes.isEmpty)
+          getBgmEpisodes(subjectId).then((value) => bgmEpisodes = value),
+        if (logoUrl.isEmpty)
+          AniBakaApi.getAnimeDetail(subjectId).then((value) {
+            final logo = AnimeDetailViewData.resolveLogoUrl(value);
+            if (logo.isNotEmpty) _logoUrl = logo;
+          }),
+      ]);
     } catch (e) {
       Log.w('Playback', '获取 BGM 放映信息失败: $e');
-      _bgmDetailFuture = null;
     }
   }
 
-  Future<List<DanmakuItem>> fetchDanmakuData([
-    SourceOperation? cancelToken,
-  ]) async {
+  Future<List<DanmakuItem>> loadDanmaku([SourceOperation? cancelToken]) async {
     if (isLocalSource) {
       return danmakuRepository.loadLocal(
         localFilePath,
@@ -598,68 +597,70 @@ class PlaybackContent {
     final revision = ++_collectionRevision;
     final bgmId = (await ensureBgmInfo()).subjectId;
     final postId = validPostId;
+    // A refresh opened during a save must read its committed value.
+    if (_collectionWrites.locked) await _collectionWrites.synchronized(() {});
     if (_disposed || revision != _collectionRevision) return;
     final current = await collections.find(bgmId: bgmId, postId: postId);
     // An initial read must not overwrite a newer follow/unfollow operation.
-    if (!_disposed && revision == _collectionRevision) collection = current;
-  }
-
-  Future<void> removeFromCollection() async {
-    final previous = collection;
-    if (previous == null) return;
-    ++_collectionRevision;
-    collection = null;
-    try {
-      final success = await collections.delete(previous);
-      if (!success) throw Exception('取消追番失败');
-    } catch (error) {
-      collection = previous;
-      rethrow;
+    if (!_disposed && revision == _collectionRevision) {
+      _collection.value = current;
     }
   }
 
-  Future<void> setCollectionStatus(CollectionStatus? status) async {
-    if (status == null) return removeFromCollection();
-    final previous = collection;
-    if (CollectionStatus.fromValue(previous?.status) == status) return;
-    ++_collectionRevision;
+  Future<void> setCollectionStatus(CollectionStatus? status) =>
+      _collectionWrites.synchronized(() async {
+        final previous = _collection.value;
+        if (_disposed ||
+            (status == null ? previous == null : collectionStatus == status)) {
+          return;
+        }
+        ++_collectionRevision;
 
-    final detail = bgmDetailData;
-    final optimistic =
-        previous?.copyWith(status: status.value) ??
-        AnimeCollection(
-          postId: validPostId,
-          bgmId: bgmInfo.subjectId,
-          status: status.value,
-          epTotal:
-              bgmEpisodeCount ?? (videoList.isEmpty ? null : videoList.length),
-          nsfw: isNsfw,
-          postTitle: title,
-          postCover: coverImageUrl,
-          bgmImage: bgmInfo.imageUrl,
-          bgmTitle:
-              detail?['name_cn']?.toString() ??
-              detail?['name']?.toString() ??
-              title,
-        );
-    collection = optimistic;
-    try {
-      collection = await collections.addOrUpdate(optimistic, statusOnly: true);
-    } catch (error) {
-      collection = previous;
-      rethrow;
+        final detail = bgmDetailData;
+        final optimistic = status == null
+            ? null
+            : (previous?.copyWith(status: status.value) ??
+                  AnimeCollection(
+                    postId: validPostId,
+                    bgmId: bgmInfo.subjectId,
+                    status: status.value,
+                    epTotal:
+                        bgmEpisodeCount ??
+                        (videoList.isEmpty ? null : videoList.length),
+                    nsfw: isNsfw,
+                    postTitle: title,
+                    postCover: coverImageUrl,
+                    bgmImage: bgmInfo.imageUrl,
+                    bgmTitle:
+                        detail?['name_cn']?.toString() ??
+                        detail?['name']?.toString() ??
+                        title,
+                  ));
+        _collection.value = optimistic;
+        try {
+          if (optimistic == null) {
+            if (!await collections.delete(previous!)) throw Exception('取消追番失败');
+          } else {
+            final saved = await collections.addOrUpdate(
+              optimistic,
+              statusOnly: true,
+            );
+            if (!_disposed) _collection.value = saved;
+          }
+        } catch (error) {
+          if (!_disposed) _collection.value = previous;
+          rethrow;
+        }
+      });
+
+  Future<void> dispose() {
+    if (!_disposed) {
+      _disposed = true;
+      _collection.dispose();
+      _lifetime.cancel();
+      stopKeepAlive();
+      sources.releasePlayback(this);
     }
-  }
-
-  Future<void>? _disposing;
-  Future<void> dispose() => _disposing ??= _dispose();
-  Future<void> _dispose() async {
-    if (_disposed) return;
-    _disposed = true;
-    _lifetime.cancel();
-    _lifetime.close();
-    stopAdapterPlaybackKeepAlive();
-    sources.releasePlayback(this);
-    await torrent.dispose();
+    return torrent.dispose();
   }
 }

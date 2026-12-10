@@ -92,6 +92,32 @@ class PlaybackRequest {
   EpisodeSelection get selection =>
       (episodeIndex: episodeIndex ?? 0, lineIndex: lineIndex ?? 1);
 
+  /// Keep the requested indexes until a catalog arrives. In a known catalog,
+  /// use the preferred playable line or the first available one.
+  EpisodeSelection selectionFor(int episode, [int? line]) {
+    final preferred = line ?? selection.lineIndex;
+    if (episodes.isEmpty) {
+      return (
+        episodeIndex: episode < 0 ? 0 : episode,
+        lineIndex: preferred < 1 ? 1 : preferred,
+      );
+    }
+    final index = episode.clamp(0, episodes.length - 1);
+    return (
+      episodeIndex: index,
+      lineIndex: episodes[index].playableLine(preferred) ?? 1,
+    );
+  }
+
+  void select(int episode, [int? line]) {
+    final next = selectionFor(episode, line);
+    episodeIndex = next.episodeIndex;
+    lineIndex = next.lineIndex;
+    if (cachedMediaAt(next.episodeIndex, next.lineIndex) == null) {
+      prefetched = null;
+    }
+  }
+
   List<int> lineIndexesAt(int index) =>
       episodeAt(index)?.availableLineIndexes.toList(growable: false) ??
       const [];
@@ -121,13 +147,13 @@ class PlaybackRequest {
   String get downloadTaskPrefix =>
       source.isEmpty ? '${metadata['id']}_' : '${source}_${metadata['id']}_';
 
-  PlaybackMedia? prefetchedMediaFor(int episode, int line, String token) {
+  PlaybackMedia? cachedMediaAt(int episode, int line) {
     final cached = prefetched;
     if (cached == null ||
         cached.source != source ||
         cached.episodeIndex != episode ||
         cached.lineIndex != line ||
-        cached.episodeId != token ||
+        cached.episodeId != (episodeAt(episode)?.lineAt(line) ?? '') ||
         cached.media.url.isEmpty) {
       return null;
     }

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:baka/app/navigation.dart';
-import 'package:baka/models/collection.dart';
+import 'package:baka/playback/presentation/desktop_player_colors.dart';
 import 'package:baka/playback/application/playback_session.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/presentation/panels/player_settings_page.dart';
@@ -12,7 +12,6 @@ import 'package:baka/playback/presentation/player_view.dart';
 import 'package:baka/services/torrent/torrent_engine.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_placeholder.dart';
-import 'package:baka/widgets/comment/comment_widget.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/common/retained_tab.dart';
 import 'package:baka/widgets/platform/windows/windows_episode_list.dart';
@@ -20,32 +19,26 @@ import 'package:baka/widgets/platform/windows/windows_title_bar.dart';
 
 class WindowsPlayerLayout extends StatefulWidget {
   final PlaybackSession session;
-  final ValueNotifier<CollectionStatus?> followNotifier;
+  final Widget? comments;
   final VoidCallback onSourceTap;
-  final Future<bool> Function(int, bool)? onSetEpisodeWatched;
   final VoidCallback onCastPressed;
   final VoidCallback onWatchPartyPressed;
-  final VoidCallback onPickEpisode;
-  final ValueChanged<bool> onFullScreenChanged;
-  final VoidCallback onDownloadPressed;
+  final void Function({bool downloadMode, bool fullscreen}) onPickEpisode;
   final VoidCallback onFollowPressed;
-  final VoidCallback onAiRepair;
+  final Widget? playbackStatus;
 
   /// 番剧详情面板关掉以后调用；面板里可能改过追番状态。
   final VoidCallback? onDetailClosed;
 
   const WindowsPlayerLayout({
     required this.session,
-    required this.followNotifier,
+    required this.comments,
     required this.onSourceTap,
     required this.onCastPressed,
     required this.onWatchPartyPressed,
     required this.onPickEpisode,
-    required this.onFullScreenChanged,
-    required this.onDownloadPressed,
     required this.onFollowPressed,
-    required this.onAiRepair,
-    this.onSetEpisodeWatched,
+    this.playbackStatus,
     this.onDetailClosed,
     super.key,
   });
@@ -57,6 +50,12 @@ class WindowsPlayerLayout extends StatefulWidget {
 class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
   bool _showSidebar = true;
   bool _isFullScreen = false;
+  bool get _buttonsOverVideo =>
+      Platform.isWindows && !_isFullScreen && !_showSidebar;
+  static const _windowButtons = WindowsTitleBar(
+    backgroundColor: Colors.transparent,
+    foregroundColor: Colors.white70,
+  );
 
   Future<void> _showDetail() async {
     final size = MediaQuery.sizeOf(context);
@@ -94,28 +93,16 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
   @override
   Widget build(BuildContext context) {
     final shouldShowSidebar = _showSidebar && !_isFullScreen;
-    final showTitleBar = Platform.isWindows && !_isFullScreen;
 
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Column(
+      body: Row(
         children: [
-          if (showTitleBar)
-            const WindowsTitleBar(
-              backgroundColor: Colors.black,
-              foregroundColor: Colors.white70,
-            ),
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(child: _buildPlayerArea(context)),
-                Visibility(
-                  visible: shouldShowSidebar,
-                  maintainState: true,
-                  child: _buildSidebar(),
-                ),
-              ],
-            ),
+          Expanded(child: _buildPlayerArea(context)),
+          Visibility(
+            visible: shouldShowSidebar,
+            maintainState: true,
+            child: _buildSidebar(),
           ),
         ],
       ),
@@ -132,20 +119,38 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
             BakaPlayer(
               controller: widget.session.controller,
               canSearchSource: true,
-              danmakuEnabled: true,
               headerControl: _buildHeaderControls(context),
+              headerTopInset: _buttonsOverVideo ? WindowsTitleBar.height : 0,
               full: false,
               onPickEpisode: widget.onPickEpisode,
-              hasNextEpisode: widget.session.hasNextEpisode,
-              onNextEpisode: widget.session.playNext,
-              onFullScreenChanged: (full) {
-                setState(() => _isFullScreen = full);
-                widget.onFullScreenChanged(full);
-              },
+              onNextEpisode: widget.session.nextEpisodeAction,
+              onFullScreenChanged: (full) =>
+                  setState(() => _isFullScreen = full),
               showPlaybackError: false,
             ),
-          if (!widget.session.hasOpenedMedia || widget.session.failure != null)
-            _buildPlaybackStatus(context),
+          if (widget.playbackStatus case final status?)
+            _buildPlaybackStatus(context, status),
+          if (_buttonsOverVideo)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IconTheme.merge(
+                data: const IconThemeData(
+                  shadows: [
+                    Shadow(
+                      color: Colors.black,
+                      blurRadius: 3,
+                      offset: Offset(0, 1),
+                    ),
+                  ],
+                ),
+                child: const WindowsTitleBar(
+                  backgroundColor: Colors.transparent,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -155,7 +160,12 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
     final title = widget.session.content.title;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: EdgeInsets.fromLTRB(
+        14,
+        10 + (_buttonsOverVideo ? WindowsTitleBar.height : 0),
+        14,
+        10,
+      ),
       color: Colors.black54,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -185,14 +195,7 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
             ),
           ),
           _buildNetworkSpeedBadge(),
-          _buildHeaderIconButton(
-            icon: _showSidebar
-                ? Icons.splitscreen_rounded
-                : Icons.view_sidebar_outlined,
-            tooltip: _showSidebar ? '隐藏侧边栏' : '显示侧边栏',
-            isActive: _showSidebar,
-            onTap: () => setState(() => _showSidebar = !_showSidebar),
-          ),
+          _buildSidebarButton(),
         ],
       ),
     );
@@ -213,14 +216,7 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
           tooltip: '投屏',
           onTap: widget.onCastPressed,
         ),
-        _buildHeaderIconButton(
-          icon: _showSidebar
-              ? Icons.splitscreen_rounded
-              : Icons.view_sidebar_outlined,
-          tooltip: _showSidebar ? '隐藏侧边栏' : '显示侧边栏',
-          isActive: _showSidebar,
-          onTap: () => setState(() => _showSidebar = !_showSidebar),
-        ),
+        _buildSidebarButton(),
         _buildHeaderIconButton(
           icon: Icons.settings_outlined,
           tooltip: '播放设置',
@@ -230,6 +226,15 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
       ],
     );
   }
+
+  Widget _buildSidebarButton() => _buildHeaderIconButton(
+    icon: _showSidebar
+        ? Icons.splitscreen_rounded
+        : Icons.view_sidebar_outlined,
+    tooltip: _showSidebar ? '隐藏侧边栏' : '显示侧边栏',
+    isActive: _showSidebar,
+    onTap: () => setState(() => _showSidebar = !_showSidebar),
+  );
 
   Widget _buildNetworkSpeedBadge() {
     final torrent = widget.session.content.torrent;
@@ -288,9 +293,7 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
     );
   }
 
-  Widget _buildPlaybackStatus(BuildContext context) {
-    final primaryColor = Theme.of(context).colorScheme.primary;
-
+  Widget _buildPlaybackStatus(BuildContext context, Widget status) {
     // 加载与失败状态的退出通道：Esc 返回。
     return CallbackShortcuts(
       bindings: {
@@ -310,88 +313,7 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
                 right: 0,
                 child: _buildTopHeaderBar(context),
               ),
-              Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (widget.session.failure == null) ...[
-                      SizedBox(
-                        width: 32,
-                        height: 32,
-                        child: CircularProgressIndicator(
-                          color: primaryColor,
-                          strokeWidth: 2.5,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      Text(
-                        widget.session.isMatching ? '正在自动匹配源中...' : '正在加载视频...',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ] else ...[
-                      const Icon(
-                        Icons.error_outline_rounded,
-                        color: Colors.redAccent,
-                        size: 42,
-                      ),
-                      const SizedBox(height: 10),
-                      const Text(
-                        '播放失败，请换源或重试',
-                        style: TextStyle(color: Colors.white, fontSize: 13.5),
-                      ),
-                      const SizedBox(height: 14),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        alignment: WrapAlignment.center,
-                        children: [
-                          ElevatedButton.icon(
-                            onPressed: widget.onSourceTap,
-                            icon: const Icon(
-                              Icons.swap_horiz_rounded,
-                              size: 17,
-                            ),
-                            label: const Text('切换播放源'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: primaryColor,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                            ),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: widget.onAiRepair,
-                            icon: const Icon(
-                              Icons.auto_awesome_rounded,
-                              size: 17,
-                            ),
-                            label: const Text('AI 修复当前源'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              side: const BorderSide(color: Colors.white54),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+              status,
             ],
           ),
         ),
@@ -403,29 +325,37 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
     return Container(
       width: 380,
       decoration: const BoxDecoration(
-        color: Color(0xFF141416),
-        border: Border(left: BorderSide(color: Colors.white12)),
+        color: DesktopPlayerColors.sidebar,
+        border: Border(left: BorderSide(color: DesktopPlayerColors.border)),
       ),
       child: DefaultTabController(
         length: 2,
         animationDuration: Duration.zero,
         child: Column(
           children: [
+            if (Platform.isWindows && !_isFullScreen && _showSidebar)
+              _windowButtons,
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-              child: TabBar(
-                labelColor: Colors.white,
-                unselectedLabelColor: Colors.white60,
-                dividerColor: Colors.transparent,
-                indicatorSize: TabBarIndicatorSize.tab,
-                indicator: BoxDecoration(
-                  color: const Color(0xFF2E2E34),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: DesktopPlayerColors.tabTrack,
                   borderRadius: BorderRadius.circular(6),
                 ),
-                tabs: const [
-                  Tab(text: '简介', height: 36),
-                  Tab(text: '互动评论', height: 36),
-                ],
+                child: TabBar(
+                  labelColor: Colors.white,
+                  unselectedLabelColor: Colors.white60,
+                  dividerColor: Colors.transparent,
+                  indicatorSize: TabBarIndicatorSize.tab,
+                  indicator: BoxDecoration(
+                    color: DesktopPlayerColors.activeTab,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  tabs: const [
+                    Tab(text: '简介', height: 36),
+                    Tab(text: '互动评论', height: 36),
+                  ],
+                ),
               ),
             ),
             Expanded(
@@ -439,14 +369,18 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
                         content: widget.session.content,
                         onEpisodeSelected: widget.session.switchEpisode,
                         onDetailTap: _showDetail,
-                        onSetEpisodeWatched: widget.onSetEpisodeWatched,
-                        onDownloadPressed: widget.onDownloadPressed,
+                        onSetEpisodeWatched: widget.session.quickMarkGrid
+                            ? widget.session.setEpisodeWatched
+                            : null,
+                        onDownloadPressed: () => widget.onPickEpisode(
+                          downloadMode: true,
+                          fullscreen: _isFullScreen,
+                        ),
                         onUrlChanged: widget.session.changeLine,
-                        followNotifier: widget.followNotifier,
                         onFollowPressed: widget.onFollowPressed,
                         onSourceTap: widget.onSourceTap,
                         isSearching: widget.session.isMatching,
-                        danmakuController: widget.session.danmaku,
+                        danmakuController: widget.session.controller.danmaku,
                       ),
                     ),
                   ),
@@ -461,31 +395,29 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
   }
 
   Widget _buildCommentTab(BuildContext context) {
-    final content = widget.session.content;
-    final pid = content.commentPostId;
-    if (pid == null) {
+    final comments = widget.comments;
+    if (comments == null) {
       return const Center(
         child: Text('此视频没有关联评论', style: TextStyle(color: Colors.white54)),
       );
     }
-    final primaryColor = Theme.of(context).colorScheme.primary;
-
+    final theme = Theme.of(context);
     return Theme(
       key: const ValueKey('comment_tab'),
       data: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF141416),
+        textTheme: theme.textTheme.apply(
+          bodyColor: Colors.white,
+          displayColor: Colors.white,
+        ),
+        scaffoldBackgroundColor: DesktopPlayerColors.sidebar,
         colorScheme: ColorScheme.dark(
-          primary: primaryColor,
+          primary: theme.colorScheme.primary,
           surface: const Color(0xFF1E1E22),
         ),
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-        child: EpisodeComments(
-          postId: pid,
-          episode: content.currentEpisodeInfo,
-          onSeek: widget.session.seekFromComment,
-        ),
+        child: SelectionArea(child: comments),
       ),
     );
   }

@@ -28,45 +28,45 @@ class SkipSegmentsService {
     );
   }
 
-  String? _savedJson;
-  (String, String, String?)? _savedKeys;
-  Map<String, dynamic> _selected = const {};
+  (Object?, SkipContext)? _cachedFor;
+  Map<String, Map<String, dynamic>> _selected = const {};
 
-  Map<String, dynamic> _read([SkipContext? context]) {
-    final json = Instances.sp.getString(_storageKey);
-    final keys = context == null
-        ? null
-        : (context.sourceKey, context.localKey, context.seriesLocalKey);
-    if (keys != null && keys == _savedKeys && identical(json, _savedJson)) {
-      return _selected;
-    }
+  Map<String, Map<String, dynamic>> _read([SkipContext? context]) {
+    final raw = Instances.sp.get(_storageKey);
+    if (context != null && (raw, context) == _cachedFor) return _selected;
     final Map<String, dynamic> data;
     try {
-      final decoded = json == null ? null : jsonDecode(json);
-      data = decoded is Map<String, dynamic> ? decoded : {};
+      data = raw is String ? decodeJson<Map<String, dynamic>>(raw) : {};
     } on FormatException {
       return {};
     }
-    if (keys == null) return data;
-    _savedJson = json;
-    _savedKeys = keys;
+    if (context == null) {
+      data.removeWhere((_, value) => value is! Map<String, dynamic>);
+      return data.cast<String, Map<String, dynamic>>();
+    }
+    _cachedFor = (raw, context);
     return _selected = {
-      keys.$1: data[keys.$1],
-      keys.$2: data[keys.$2],
-      if (keys.$3 != null) keys.$3!: data[keys.$3],
+      for (final key in [
+        context.sourceKey,
+        context.localKey,
+        ?context.seriesLocalKey,
+      ])
+        if (data[key] case final Map<String, dynamic> row) key: row,
     };
   }
 
   SkipContext restoreBinding(SkipContext context) {
-    final saved = _read(context)[context.sourceKey];
-    if (saved is Map && saved['bgm_id'] is int && saved['episode_id'] is int) {
-      return context.bind(saved['bgm_id'] as int, saved['episode_id'] as int);
-    }
-    return context;
+    return switch (_read(context)[context.sourceKey]) {
+      {'bgm_id': final int subject, 'episode_id': final int episode}
+          when subject > 0 && episode > 0 =>
+        context.bind(subject, episode),
+      _ => context,
+    };
   }
 
   Future<void> bind(SkipContext context) async {
     final data = _read();
+    data.remove(context.sourceKey);
     data[context.sourceKey] = {
       'bgm_id': context.subjectId,
       'episode_id': context.episodeId,
@@ -92,12 +92,12 @@ class SkipSegmentsService {
           ? context.seriesLocalKey
           : context.localKey;
       if (key == null) throw const FormatException('当前视频没有番剧信息');
-      final local = data.remove(key) as Map<String, dynamic>? ?? {};
+      final local = data.remove(key) ?? {};
       local[segment.type] = segment.toJson();
       local.remove('disabled_${segment.type}');
       data[key] = local;
       if (segment.allEpisodes) {
-        final current = data[context.localKey] as Map<String, dynamic>?;
+        final current = data[context.localKey];
         current?.remove(segment.type);
         current?.remove('disabled_${segment.type}');
         if (current?.isEmpty == true) data.remove(context.localKey);
@@ -109,17 +109,13 @@ class SkipSegmentsService {
 
   Future<void> disable(SkipContext context, String type, bool disabled) async {
     final data = _read();
-    final local = data[context.localKey] as Map<String, dynamic>? ?? {};
+    final local = data.remove(context.localKey) ?? {};
     if (disabled) {
       local['disabled_$type'] = true;
     } else {
       local.remove('disabled_$type');
     }
-    if (local.isEmpty) {
-      data.remove(context.localKey);
-    } else {
-      data[context.localKey] = local;
-    }
+    if (local.isNotEmpty) data[context.localKey] = local;
     await _write(data);
     onSegmentsChanged?.call();
   }
@@ -131,8 +127,8 @@ class SkipSegmentsService {
     required String message,
   }) {
     final stored = _read(context);
-    final local = stored[context.localKey] as Map? ?? const {};
-    final series = stored[context.seriesLocalKey] as Map? ?? const {};
+    final local = stored[context.localKey] ?? const {};
+    final series = stored[context.seriesLocalKey] ?? const {};
     final enabled = <SkipSegment>[];
     List<SkipSegment>? available;
     void add(SkipSegment segment, bool active) {
@@ -147,9 +143,11 @@ class SkipSegmentsService {
     for (final type in const ['op', 'ed']) {
       final value = local[type] ?? series[type];
       final disabled = local['disabled_$type'] == true;
-      if (value is Map) {
-        final segment = SkipSegment.fromJson(value as Map<String, dynamic>);
-        if (segment.fits(duration)) add(segment, !disabled);
+      if (value != null) {
+        final segment = SkipSegment.tryParse(value);
+        if (segment != null && segment.type == type && segment.fits(duration)) {
+          add(segment, !disabled);
+        }
         // A saved correction for another cut must not fall back to public data.
         continue;
       }
@@ -172,7 +170,11 @@ class SkipSegmentsService {
     );
   }
 
-  Future<PublicSkipSegments> query(SkipContext context, int duration) async {
+  Future<PublicSkipSegments> query(
+    SkipContext context,
+    int duration, {
+    Future<void>? abortTrigger,
+  }) async {
     var message = '暂无匹配的公共区间，可手动标注';
     try {
       final uri = Uri.parse('${ApiConfig.host}/api/v1/skip-segments').replace(
@@ -182,13 +184,13 @@ class SkipSegmentsService {
       );
       final json = await apiTransport.getData<Map<String, dynamic>>(
         uri.toString(),
-        timeout: const Duration(seconds: 8),
+        abortTrigger: abortTrigger,
         notifyOnError: false,
       );
-      final remote = [
-        for (final value in json['segments'] as List)
-          SkipSegment.fromJson(value as Map<String, dynamic>),
-      ];
+      final remote = (json['segments'] as List)
+          .map(SkipSegment.tryParse)
+          .nonNulls
+          .toList();
       if (json['upstream_unavailable'] == true) {
         message = '公共数据暂不可用，仍可使用已保存的标注';
       } else if (remote.isNotEmpty) {

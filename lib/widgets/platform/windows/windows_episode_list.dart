@@ -5,7 +5,6 @@ import 'package:baka/utils/json_values.dart';
 import 'package:flutter/material.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/anime/post_card.dart';
-import 'package:baka/models/collection.dart';
 import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 import 'package:baka/playback/engine/danmaku_controller.dart';
@@ -19,7 +18,6 @@ class WindowsEpisodeList extends StatefulWidget {
     required this.onEpisodeSelected,
     required this.onUrlChanged,
     required this.onDetailTap,
-    required this.followNotifier,
     required this.onFollowPressed,
     required this.onSourceTap,
     required this.danmakuController,
@@ -37,7 +35,6 @@ class WindowsEpisodeList extends StatefulWidget {
   final VoidCallback onDetailTap;
   final Future<bool> Function(int, bool)? onSetEpisodeWatched;
   final VoidCallback onDownloadPressed;
-  final ValueNotifier<CollectionStatus?> followNotifier;
   final VoidCallback onFollowPressed;
   final VoidCallback onSourceTap;
   final bool isSearching;
@@ -262,14 +259,10 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
             ),
           ),
           const SizedBox(width: 6),
-          ValueListenableBuilder<CollectionStatus?>(
-            valueListenable: widget.followNotifier,
-            builder: (context, status, _) => BgmFollowPill(
-              title: title,
-              bgmInfo: content.bgmInfo,
-              status: status,
-              onFollowPressed: widget.onFollowPressed,
-            ),
+          BgmFollowPill(
+            title: title,
+            content: content,
+            onFollowPressed: widget.onFollowPressed,
           ),
         ],
       ),

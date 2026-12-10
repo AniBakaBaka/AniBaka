@@ -5,7 +5,13 @@ import 'package:baka/playback/domain/playback_state.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/utils/format_utils.dart';
 
-enum PlayerLevel { volume, brightness }
+enum PlayerLevel {
+  volume,
+  brightness;
+
+  double valueIn(PlayerOverlayState overlay) =>
+      this == volume ? overlay.volume : overlay.brightness;
+}
 
 const _animation = Duration(milliseconds: 200);
 const _toastWidth = 112.0;
@@ -153,11 +159,7 @@ class PlayerGestureFeedback extends StatelessWidget {
                         child: RotatedBox(
                           quarterTurns: 3,
                           child: LinearProgressIndicator(
-                            value:
-                                (level == PlayerLevel.volume
-                                        ? overlay.volume
-                                        : overlay.brightness)
-                                    .clamp(0, 1),
+                            value: level.valueIn(overlay).clamp(0, 1),
                             minHeight: 6,
                             color: Colors.white,
                             backgroundColor: Colors.black38,
@@ -224,14 +226,12 @@ class PlayerGestureFeedback extends StatelessWidget {
 class PlayerErrorIndicator extends StatelessWidget {
   const PlayerErrorIndicator({
     required this.controller,
-    required this.showError,
     this.onSearch,
     this.onAiRepair,
     super.key,
   });
 
   final PlaybackController controller;
-  final bool showError;
   final VoidCallback? onSearch;
   final VoidCallback? onAiRepair;
 
@@ -240,7 +240,7 @@ class PlayerErrorIndicator extends StatelessWidget {
       ValueListenableBuilder<PlaybackCoreState>(
         valueListenable: controller.core,
         builder: (context, core, _) {
-          if (!core.failed || !showError) return const SizedBox.shrink();
+          if (!core.failed) return const SizedBox.shrink();
           final style = OutlinedButton.styleFrom(
             foregroundColor: Colors.white,
             backgroundColor: Colors.white10,

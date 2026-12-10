@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:baka/playback/domain/danmaku_item.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
+import 'package:baka/playback/presentation/desktop_player_colors.dart';
 import 'package:baka/utils/toast_utils.dart';
 
 class DanmakuInputOverlay extends StatefulWidget {
@@ -50,7 +51,7 @@ class _DanmakuInputOverlayState extends State<DanmakuInputOverlay> {
     final text = _text.text.trim();
     if (text.isEmpty || !controller.overlay.value.showDanmakuInput) return;
     _close();
-    controller.danmakuController.addItem(
+    controller.danmaku.addItem(
       DanmakuItem(
         text,
         time: controller.timeline.value.position.inMilliseconds,
@@ -156,8 +157,13 @@ class _DanmakuInputOverlayState extends State<DanmakuInputOverlay> {
                             const SizedBox(width: 8),
                             IconButton.filled(
                               tooltip: '发送弹幕',
+                              style: IconButton.styleFrom(
+                                backgroundColor:
+                                    DesktopPlayerColors.selectedLine,
+                                foregroundColor: DesktopPlayerColors.accent,
+                              ),
                               onPressed: _send,
-                              icon: const Icon(Icons.arrow_upward_rounded),
+                              icon: const Icon(Icons.send_rounded),
                             ),
                           ],
                         ),

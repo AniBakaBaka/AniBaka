@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:baka/playback/domain/playback_state.dart';
+import 'package:baka/instance.dart';
+import 'package:baka/playback/presentation/desktop_player_colors.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/presentation/controls/skip_segment_track.dart';
+import 'package:baka/playback/presentation/panels/danmaku_settings_page.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/common/value_selector.dart';
@@ -14,9 +17,10 @@ class BottomControl extends StatelessWidget {
     required this.isWideLayout,
     required this.updatesEnabled,
     this.onFullscreen,
-    this.showDanmaku,
+    this.isFullscreen = false,
+    this.onPickEpisode,
+    this.onNextEpisode,
     this.actions = const [],
-    this.episodeTitle,
     super.key,
   });
 
@@ -24,12 +28,27 @@ class BottomControl extends StatelessWidget {
   final VoidCallback? onFullscreen;
   final bool isWideLayout;
   final bool updatesEnabled;
-  final bool? showDanmaku;
+  final bool isFullscreen;
+  final void Function({required bool fullscreen})? onPickEpisode;
+  final VoidCallback? onNextEpisode;
   final List<Widget> actions;
-  final Widget? episodeTitle;
 
   @override
   Widget build(BuildContext context) {
+    if (!isFullscreen) return _buildBar(context);
+    return ValueSelector<PlayerOverlayState, bool>(
+      valueListenable: controller.overlay,
+      select: (state) => state.showDanmaku,
+      builder: (context, visible) => _buildBar(context, showDanmaku: visible),
+    );
+  }
+
+  Widget _buildBar(BuildContext context, {bool? showDanmaku}) {
+    final episodeTitle = _buildEpisodeTitle();
+    final buttons = [
+      if (showDanmaku == true) _buildDanmakuActions(context),
+      ...actions,
+    ];
     final isWide = isWideLayout;
     final paddingH = isWide ? 32.0 : 8.0;
 
@@ -67,7 +86,7 @@ class BottomControl extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (actions.isNotEmpty || episodeTitle != null)
+          if (buttons.isNotEmpty || episodeTitle != null)
             Padding(
               padding: EdgeInsets.only(
                 bottom: isWide ? 12 : 8,
@@ -82,13 +101,13 @@ class BottomControl extends StatelessWidget {
                 overflowSpacing: 4,
                 children: [
                   ?episodeTitle,
-                  if (actions.isNotEmpty)
+                  if (buttons.isNotEmpty)
                     Wrap(
                       alignment: WrapAlignment.end,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       spacing: 8,
                       runSpacing: 4,
-                      children: actions,
+                      children: buttons,
                     ),
                 ],
               ),
@@ -150,8 +169,144 @@ class BottomControl extends StatelessWidget {
     );
   }
 
+  Widget? _buildEpisodeTitle() {
+    final pick = onPickEpisode;
+    if (isFullscreen ? pick == null : !isWideLayout) return null;
+    return ValueListenableBuilder<PlaybackMediaInfo>(
+      valueListenable: controller.mediaInfo,
+      builder: (context, media, _) {
+        if (media.episode.isEmpty) return const SizedBox.shrink();
+        final number = media.episodeNumber;
+        final title = Text(
+          number == null ? media.episode : 'E$number: ${media.episode}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+            color: Colors.white.withValues(alpha: 0.9),
+            fontSize: isWideLayout ? 14 : 12.5,
+            fontWeight: FontWeight.w600,
+          ),
+        );
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: isWideLayout ? 8 : 6,
+          children: [
+            if (onNextEpisode != null)
+              PlatformTooltip(
+                message: '下一集',
+                child: IconButton(
+                  onPressed: onNextEpisode,
+                  iconSize: isWideLayout ? 22 : 18,
+                  color: Colors.white,
+                  icon: const Icon(Icons.skip_next_rounded),
+                ),
+              ),
+            Flexible(
+              child: pick == null
+                  ? title
+                  : PlatformTooltip(
+                      message: '选择剧集',
+                      child: TextButton.icon(
+                        onPressed: () => pick(fullscreen: isFullscreen),
+                        iconAlignment: IconAlignment.end,
+                        icon: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: isWideLayout ? 18 : 15,
+                          color: Colors.white70,
+                        ),
+                        label: title,
+                      ),
+                    ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildDanmakuActions(BuildContext context) {
+    const cap = Radius.circular(100);
+    final padded =
+        Theme.of(context).materialTapTargetSize == MaterialTapTargetSize.padded;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: OutlinedButton.icon(
+            style: actionStyle(
+              isWideLayout,
+              shape: const RoundedRectangleBorder(
+                borderRadius: BorderRadiusDirectional.horizontal(start: cap),
+              ),
+              padding: EdgeInsetsDirectional.only(
+                start: isWideLayout ? 14 : 12,
+                end: 6,
+              ),
+            ),
+            onPressed: () => controller.setDanmakuInputVisible(true),
+            icon: const Icon(Icons.subtitles_rounded),
+            label: const Text(
+              '发弹幕',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ),
+        PlatformTooltip(
+          message: '弹幕设置',
+          child: OutlinedButton(
+            style: actionStyle(
+              isWideLayout,
+              shape: const RoundedRectangleBorder(
+                borderRadius: BorderRadiusDirectional.horizontal(end: cap),
+              ),
+              padding: EdgeInsets.zero,
+              minWidth: padded
+                  ? kMinInteractiveDimension
+                  : _bottomActionHeight(isWideLayout),
+            ),
+            onPressed: () {
+              final media = controller.mediaInfo.value;
+              DanmakuSettingsPage.show(
+                context,
+                controller.danmaku,
+                defaultTitle: media.title,
+                defaultEpisode: media.episodeNumber,
+              );
+            },
+            child: const Icon(Icons.tune_rounded),
+          ),
+        ),
+      ],
+    );
+  }
+
+  static double _bottomActionHeight(bool isWide) => isWide ? 42 : 34;
+
+  static ButtonStyle actionStyle(
+    bool isWide, {
+    Color foreground = Colors.white70,
+    OutlinedBorder shape = const StadiumBorder(),
+    EdgeInsetsGeometry? padding,
+    double minWidth = 0,
+  }) {
+    return OutlinedButton.styleFrom(
+      foregroundColor: foreground,
+      backgroundColor: Colors.black.withValues(alpha: 0.18),
+      minimumSize: Size(minWidth, _bottomActionHeight(isWide)),
+      padding: padding ?? EdgeInsets.symmetric(horizontal: isWide ? 14 : 12),
+      iconSize: isWide ? 18 : 15,
+      shape: shape,
+      side: const BorderSide(color: Colors.white12),
+      visualDensity: VisualDensity.standard,
+    );
+  }
+
   Widget _buildTimelineRow(BuildContext context) {
-    final colorTheme = Theme.of(context).colorScheme.primary;
+    final desktop = Instances.isDesktopPlatform;
+    final colorTheme = desktop
+        ? DesktopPlayerColors.progress
+        : Theme.of(context).colorScheme.primary;
     final trackHeight = isWideLayout ? 8.0 : 6.0;
     final trackInset = isWideLayout ? 4.0 : 3.0;
     final thumbRadius = isWideLayout ? 9.0 : 7.0;
@@ -160,26 +315,27 @@ class BottomControl extends StatelessWidget {
     final preview = controller.seekPreview.value;
     final progress = (preview ?? timeline.position).clamp(Duration.zero, total);
     final buffered = timeline.buffered.clamp(Duration.zero, total);
-    final fontSize = isWideLayout ? 14.0 : 12.0;
+    final timeStyle = TextStyle(
+      fontSize: isWideLayout ? 14 : 12,
+      fontWeight: FontWeight.w600,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
     void previewAt(double microseconds) =>
         controller.previewSeek(Duration(microseconds: microseconds.round()));
 
     return Row(
+      spacing: isWideLayout ? 12 : 8,
       children: [
         Text(
           progress.toTimeString(reference: total, includeDays: true),
-          style: TextStyle(
+          style: timeStyle.copyWith(
             color: preview != null ? colorTheme : Colors.white,
-            fontSize: fontSize,
-            fontWeight: FontWeight.w600,
-            fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
-        SizedBox(width: isWideLayout ? 12 : 8),
         Expanded(
           child: total > Duration.zero
               ? SkipSegmentTrack(
-                  data: controller.skipData,
+                  data: controller.skips.data,
                   duration: total,
                   position: progress,
                   barHeight: trackHeight,
@@ -202,7 +358,7 @@ class BottomControl extends StatelessWidget {
                         activeColor: colorTheme,
                         inactiveColor: Colors.white.withValues(alpha: 0.25),
                         secondaryActiveColor: colorTheme.withValues(alpha: 0.4),
-                        thumbColor: Colors.white,
+                        thumbColor: desktop ? colorTheme : Colors.white,
                         padding: EdgeInsets.symmetric(
                           horizontal: trackInset,
                           vertical: 6,
@@ -225,15 +381,9 @@ class BottomControl extends StatelessWidget {
                   ),
                 ),
         ),
-        SizedBox(width: isWideLayout ? 12 : 8),
         Text(
           total.toTimeString(includeDays: true),
-          style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.6),
-            fontSize: fontSize,
-            fontWeight: FontWeight.w600,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
+          style: timeStyle.copyWith(color: Colors.white.withValues(alpha: 0.6)),
         ),
       ],
     );

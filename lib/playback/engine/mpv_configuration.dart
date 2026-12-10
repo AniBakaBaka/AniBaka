@@ -8,18 +8,23 @@ import 'package:baka/playback/domain/playback_state.dart';
 
 const String mediacodecEmbedRenderer = 'mediacodec_embed';
 
-const playerProperties = <String, String>{
+Map<String, String> buildPlayerProperties({
+  String videoRenderer = 'gpu',
+  bool? android,
+}) => {
   'volume-max': '100',
   'hwdec-codecs': 'all',
   'cache': 'auto',
-  'cache-secs': '12',
-  'demuxer-max-bytes': '16777216',
-  'demuxer-max-back-bytes': '4194304',
-  'demuxer-hysteresis-secs': '3',
   'network-timeout': '30',
   'tls-verify': 'no',
   'user-agent':
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+  if (android ?? Platform.isAndroid) ...{
+    'cscale': 'bilinear',
+    'deband': 'no',
+    'interpolation': 'no',
+  } else
+    ...buildRendererSwitchProperties(renderer: videoRenderer, android: false),
 };
 
 const localDemuxerLavfOptions =
@@ -30,36 +35,19 @@ const networkDemuxerLavfOptions =
     'reconnect=1,multiple_requests=1,retry_open=3,hls_wrap=0,hls_allow_cache=1,'
     'fflags=+igndts+ignidx,tls_verify=0';
 
-const lowMemoryPlayerProperties = <String, String>{
-  'cache-secs': '5',
-  'demuxer-max-bytes': '8388608',
-  'demuxer-max-back-bytes': '2097152',
-  'demuxer-hysteresis-secs': '2',
+Map<String, String> buildMediaProperties(
+  String? uri, {
+  required bool lowMemoryMode,
+}) => {
+  'cache-secs': lowMemoryMode ? '5' : '12',
+  'demuxer-max-bytes': lowMemoryMode ? '8388608' : '16777216',
+  'demuxer-max-back-bytes': lowMemoryMode ? '2097152' : '4194304',
+  'demuxer-hysteresis-secs': lowMemoryMode ? '2' : '3',
+  'demuxer-lavf-o':
+      uri != null && (uri.startsWith('http://') || uri.startsWith('https://'))
+      ? networkDemuxerLavfOptions
+      : localDemuxerLavfOptions,
 };
-
-Map<String, String> buildPlayerProperties({
-  String videoRenderer = 'gpu',
-  bool lowMemoryMode = false,
-  bool? android,
-  String? mediaUri,
-}) {
-  final isNetwork =
-      mediaUri != null &&
-      (mediaUri.startsWith('http://') || mediaUri.startsWith('https://'));
-  return <String, String>{
-    ...playerProperties,
-    if (lowMemoryMode) ...lowMemoryPlayerProperties,
-    if (android ?? Platform.isAndroid) ...{
-      'cscale': 'bilinear',
-      'deband': 'no',
-      'interpolation': 'no',
-    } else
-      ...buildRendererSwitchProperties(renderer: videoRenderer, android: false),
-    'demuxer-lavf-o': isNetwork
-        ? networkDemuxerLavfOptions
-        : localDemuxerLavfOptions,
-  };
-}
 
 String effectiveHwdec(String hwdecMode, String videoRenderer, {bool? android}) {
   final isAndroid = android ?? Platform.isAndroid;

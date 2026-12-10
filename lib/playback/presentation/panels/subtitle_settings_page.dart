@@ -59,7 +59,7 @@ class SubtitleSettingsPage extends StatelessWidget {
               valueListenable: controller.videoOutput,
               builder: (context, video, _) {
                 if (video == null) return const SizedBox.shrink();
-                final player = video.video.player;
+                final player = video.player;
                 return StreamBuilder(
                   key: ObjectKey(video),
                   stream: player.stream.tracks,

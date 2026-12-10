@@ -10,18 +10,17 @@ import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/presentation/controls/player_info_hud.dart';
 import 'package:baka/playback/presentation/panels/skip_segments_panel.dart';
 import 'package:baka/theme.dart';
+import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/common/value_selector.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 
 class TvSettingsPanel extends StatefulWidget {
   final PlaybackController controller;
-  final DanmakuController danmakuController;
   final VoidCallback onClose;
 
   const TvSettingsPanel({
     required this.controller,
-    required this.danmakuController,
     required this.onClose,
     super.key,
   });
@@ -31,18 +30,10 @@ class TvSettingsPanel extends StatefulWidget {
 }
 
 class _TvSettingsPanelState extends State<TvSettingsPanel> {
-  final _hwdecOptions = PlaybackSettingsService
-      .hwdecModeLabelsForPlatform
-      .entries
-      .toList(growable: false);
-  final _rendererOptions = PlaybackSettingsService
-      .videoRendererLabelsForPlatform
-      .entries
-      .toList(growable: false);
-  final _fontOptions = AppFonts.fontOptions.entries.toList(growable: false);
-
+  final _fontOptions = AppFonts.fontOptions;
+  final _hwdecOptions = PlaybackSettingsService.hwdecModeLabelsForPlatform;
   PlaybackController get _ctrl => widget.controller;
-  DanmakuController get _danmaku => widget.danmakuController;
+  DanmakuController get _danmaku => _ctrl.danmaku;
 
   DanmakuController? _editedOptions;
 
@@ -53,7 +44,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
   @override
   void didUpdateWidget(covariant TvSettingsPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.danmakuController != _danmaku) {
+    if (oldWidget.controller != _ctrl) {
       _editedOptions?.saveOption();
       _editedOptions = null;
     }
@@ -160,7 +151,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
                     '弹幕透明度',
                     _danmaku.options,
                     (o) => o.opacity,
-                    label: (n) => '${(n * 100).round()}%',
+                    label: formatPercent,
                     min: 0.1,
                     max: 1,
                     step: 0.1,
@@ -173,7 +164,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
                     '弹幕区域',
                     _danmaku.options,
                     (o) => o.area,
-                    label: (n) => '${(n * 100).round()}%',
+                    label: formatPercent,
                     min: 0.25,
                     max: 1,
                     step: 0.25,
@@ -231,9 +222,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
                     '自动跳过片头片尾（首集保留）',
                     _ctrl.preferences,
                     (s) => s.enableSkipOpEd,
-                    (s, next) => _ctrl.updatePreferences(
-                      s.copyWith(enableSkipOpEd: next),
-                    ),
+                    (_, next) => _ctrl.skips.setAuto(next),
                   ),
                   _row(
                     Icons.edit_note,
@@ -263,7 +252,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
                   _choice(
                     Icons.monitor_rounded,
                     '视频渲染器',
-                    _rendererOptions,
+                    PlaybackSettingsService.videoRendererLabelsForPlatform,
                     _ctrl.preferences,
                     (p) => p.videoRenderer,
                     (p, next) => _ctrl.updatePreferences(
@@ -358,13 +347,13 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
   Widget _choice<T>(
     IconData icon,
     String title,
-    List<MapEntry<String, String>> options,
+    Map<String, String> options,
     ValueListenable<T> source,
     String Function(T) select,
     void Function(T, String) onChanged, {
     String? fixedValue,
   }) {
-    int indexOf(String key) => options.indexWhere((entry) => entry.key == key);
+    final keys = options.keys.toList(growable: false);
     return ValueSelector<T, String>(
       valueListenable: source,
       select: select,
@@ -372,23 +361,23 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
         if (value == fixedValue) {
           return _row(icon, title, trailing: Text(value));
         }
-        final index = indexOf(value);
+        final index = keys.indexOf(value);
         return _stepper(
           icon,
           title,
-          index < 0 ? value : options[index].value,
+          options[value] ?? value,
           index > 0,
           index < options.length - 1,
           (direction, cycle) {
             final state = source.value;
             final key = select(state);
             if (key == fixedValue) return;
-            final current = indexOf(key);
+            final current = keys.indexOf(key);
             final next = cycle
                 ? (current + 1) % options.length
                 : current + direction;
             if (next >= 0 && next < options.length && next != current) {
-              onChanged(state, options[next].key);
+              onChanged(state, keys[next]);
             }
           },
         );
@@ -404,6 +393,13 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
     bool canIncrease,
     void Function(int direction, bool cycle) change,
   ) {
+    Widget arrow(IconData icon, bool enabled) => Icon(
+      icon,
+      size: 20,
+      color: enabled
+          ? context.tvTextSecondaryColor
+          : context.tvHighlightColor(0.15),
+    );
     return _row(
       icon,
       title,
@@ -423,13 +419,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            Icons.chevron_left,
-            size: 20,
-            color: canDecrease
-                ? context.tvTextSecondaryColor
-                : context.tvHighlightColor(0.15),
-          ),
+          arrow(Icons.chevron_left, canDecrease),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 110),
             child: Text(
@@ -442,13 +432,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
               ),
             ),
           ),
-          Icon(
-            Icons.chevron_right,
-            size: 20,
-            color: canIncrease
-                ? context.tvTextSecondaryColor
-                : context.tvHighlightColor(0.15),
-          ),
+          arrow(Icons.chevron_right, canIncrease),
         ],
       ),
     );

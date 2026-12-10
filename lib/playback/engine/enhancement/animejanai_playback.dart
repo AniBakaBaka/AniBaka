@@ -198,27 +198,9 @@ class AnimeJaNaiPlayback extends ChangeNotifier {
   bool _current(int generation, AnimeJaNaiPlayer player) =>
       !_disposed && generation == _generation && identical(_player, player);
 
-  Future<void> configure([Player? mediaPlayer]) async {
-    if (_disposed) return;
-    if (mediaPlayer != null) beginMedia();
-    if (mediaPlayer != null && _player == null) {
-      attach(NativeAnimeJaNaiPlayer(mediaPlayer));
-      final native = mediaPlayer.platform as NativePlayer;
-      native.onLoadHooks.add(() async => opened());
-      native.release.add(detach);
-      mediaPlayer.stream.playing.listen(playingChanged);
-      mediaPlayer.stream.log.listen(
-        (log) => nativeLog(log.prefix, log.level, log.text),
-      );
-      mediaPlayer.stream.completed
-          .where((done) => done)
-          .listen((_) => beginMedia());
-      mediaPlayer.stream.playlist.listen((playlist) {
-        if (playlist.medias.isEmpty) beginMedia();
-      });
-    }
+  Future<void> configure() async {
     final player = _player;
-    if (player == null) return;
+    if (_disposed || player == null) return;
     final generation = _generation;
     _applied = service.runtime;
     _configurationError = null;

@@ -1,51 +1,56 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart' show VideoController;
 import 'package:synchronized/synchronized.dart';
 
+import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/playback/data/playback_settings.dart';
+import 'package:baka/playback/data/skip_segments.dart';
 import 'package:baka/playback/domain/playback_state.dart';
+import 'package:baka/playback/domain/skip_segment.dart';
 import 'package:baka/playback/engine/danmaku_controller.dart';
 import 'package:baka/playback/engine/enhancement/animejanai_playback.dart';
 import 'package:baka/playback/engine/mpv_configuration.dart';
-import 'package:baka/playback/engine/playback_video_output.dart';
-import 'package:baka/playback/engine/skip/playback_skipping.dart';
+import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/utils/format_utils.dart';
 
-class PlaybackController with PlaybackSkipping {
-  PlaybackController({this.animeJaNai});
+part 'skip/playback_skipping.dart';
+
+class PlaybackController {
+  PlaybackController({this.animeJaNai, Stopwatch? danmakuClock})
+    : danmaku = DanmakuController(clock: danmakuClock);
 
   final AnimeJaNaiPlayback? animeJaNai;
+  final DanmakuController danmaku;
+  late final skips = PlaybackSkipping._(this);
   static const _timelineIntervalMs = 250;
   static const _reverseTickInterval = Duration(milliseconds: 100);
   static const _longPressPixelsPerRate = 32.0;
   static const _maxLongPressRate = 5.0;
 
   Player? _player;
+  Duration get _nativePosition =>
+      _player?.state.position ?? timeline.value.position;
   final _playerLock = Lock();
   int _mediaGeneration = 0;
-  @override
   bool get canControlPlayback => !_roomConnected || _roomCanControl;
   bool get _usesSystemVolume => Platform.isAndroid || Platform.isIOS;
 
-  @override
   final ValueNotifier<PlaybackCoreState> core = ValueNotifier(
     initialPlaybackCore,
   );
-  @override
   final ValueNotifier<PlaybackTimelineState> timeline = ValueNotifier(
     emptyPlaybackTimeline,
   );
-  @override
   final ValueNotifier<Duration?> seekPreview = ValueNotifier(null);
-  @override
   final overlay = ValueNotifier<PlayerOverlayState>(initialPlayerOverlay);
-  @override
   final ValueNotifier<PlaybackPreferences> preferences = ValueNotifier(
     defaultPlaybackPreferences,
   );
@@ -58,9 +63,9 @@ class PlaybackController with PlaybackSkipping {
     totalEpisodes: 0,
   ));
   final enhancement = ValueNotifier(VideoEnhancementMode.off);
-  final videoOutput = ValueNotifier<PlaybackVideoOutput?>(null);
+  final videoOutput = ValueNotifier<VideoController?>(null);
 
-  final List<StreamSubscription<dynamic>> _subscriptions = [];
+  StreamSubscription<double>? _systemVolume;
   VoidCallback? onCompleted;
   final StreamController<Duration> _seekEvents =
       StreamController<Duration>.broadcast();
@@ -68,31 +73,27 @@ class PlaybackController with PlaybackSkipping {
   Timer? _hideControlsTimer;
   StreamSubscription<void>? _reversePlayback;
 
-  Future<void>? _initializeFuture;
-  Future<void>? _disposeFuture;
+  Completer<void>? _closing;
+  bool get _disposed => _closing != null;
   final _settingsLock = Lock();
   PlaybackPreferences _persistedPreferences = defaultPlaybackPreferences;
-  DanmakuController? _danmakuController;
 
   double _lastPlaybackRate = 1.0;
   double _longPressStartRate = 1.0;
   bool _playingBeforeLongPress = false;
-  int _lastTimelineBucket = -1;
-  bool _disposed = false;
   bool _inBackground = false;
   bool get _shouldPauseInBackground =>
       _inBackground && preferences.value.pauseInBackground;
   bool _roomConnected = false;
   bool _roomCanControl = true;
 
-  DanmakuController get danmakuController =>
-      _danmakuController ??
-      (throw StateError('Danmaku controller is not attached'));
   Stream<Duration> get seekEvents => _seekEvents.stream;
 
-  Future<void> initialize() => _initializeFuture ??= _initialize();
+  Future<void> initialize() => _playerLock.synchronized(_ensureInitialized);
 
-  Future<void> _initialize() async {
+  Future<void> _ensureInitialized() async {
+    if (_disposed || _player != null) return;
+    danmaku.loadSettings();
     final stored = PlaybackSettingsService.loadAll();
     var loaded = stored;
     if (Platform.isAndroid &&
@@ -109,7 +110,12 @@ class PlaybackController with PlaybackSkipping {
     overlay.value = overlay.value.copyWith(
       showDanmaku: !preferences.value.defaultDanmakuOff,
     );
-    await _createPlayer(preferences.value.videoRenderer);
+    if (_usesSystemVolume) {
+      _systemVolume ??= FlutterVolumeController.addListener((volume) {
+        if (!_disposed) overlay.value = overlay.value.copyWith(volume: volume);
+      });
+    }
+    if (!_disposed) await _createPlayer(preferences.value.videoRenderer);
   }
 
   Future<void> _createPlayer(String renderer) async {
@@ -121,39 +127,60 @@ class PlaybackController with PlaybackSkipping {
       ),
     );
     _player = player;
-    if (Platform.isWindows) {
-      final native = player.platform as NativePlayer;
-      final shaderCache = await Instances.desktopDataDirectory(
-        'cache/gpu-shaders',
-      );
-      if (_disposed || !identical(_player, player)) return;
-      await native.command(['set', 'gpu-shader-cache', 'yes']);
-      await native.command(['set', 'gpu-shader-cache-dir', shaderCache.path]);
-    }
-    if (_disposed || !identical(_player, player)) return;
+    try {
+      if (Platform.isWindows) {
+        final native = player.platform as NativePlayer;
+        final shaderCache = await Instances.desktopDataDirectory(
+          'cache/gpu-shaders',
+        );
+        if (_disposed) return;
+        await native.command(['set', 'gpu-shader-cache', 'yes']);
+        await native.command(['set', 'gpu-shader-cache-dir', shaderCache.path]);
+        if (animeJaNai case final effects?) {
+          effects.attach(NativeAnimeJaNaiPlayer(player));
+          native.onLoadHooks.add(() async => effects.opened());
+          native.release.add(effects.detach);
+        }
+      }
+      if (_disposed) return;
 
-    videoOutput.value = PlaybackVideoOutput(
-      player,
-      videoControllerConfiguration(
-        renderer,
-        hwdecMode: preferences.value.hwdecMode,
-      ),
-    );
-    _subscriptions.addAll([
-      if (_usesSystemVolume)
-        FlutterVolumeController.addListener((volume) {
-          if (!_disposed && overlay.value.volume != volume) {
-            overlay.value = overlay.value.copyWith(volume: volume);
-          }
-        }),
-      player.stream.playing.listen(_onPlayingChanged),
-      player.stream.position.listen(_onPositionChanged),
-      player.stream.duration.listen(_onDurationChanged),
-      player.stream.buffer.listen(_onBufferedChanged),
-      player.stream.buffering.listen(_onBufferingChanged),
-      player.stream.error.listen(_onError),
-      if (Platform.isWindows)
-        player.stream.log.listen((log) {
+      videoOutput.value = VideoController(
+        player,
+        configuration: videoControllerConfiguration(
+          renderer,
+          hwdecMode: preferences.value.hwdecMode,
+        ),
+      );
+      // media_kit closes these streams in Player.dispose(). Queued events
+      // from a renderer being replaced must not change the new player's state.
+      void listen<T>(Stream<T> stream, void Function(T) onData) {
+        stream.listen((value) {
+          if (!_disposed && identical(_player, player)) onData(value);
+        });
+      }
+
+      final streams = player.stream;
+      listen(streams.playing, _onPlaying);
+      listen(streams.position, _onPosition);
+      listen(streams.duration, _onDuration);
+      listen(streams.buffer, (buffered) {
+        timeline.value = timeline.value.copyWith(buffered: buffered);
+      });
+      listen(streams.buffering, _onBuffering);
+      listen(streams.error, _onError);
+      listen(streams.tracks, (tracks) {
+        core.value = core.value.copyWith(
+          hasSubtitleTracks: tracks.subtitle.any(
+            (track) => track.id != 'auto' && track.id != 'no',
+          ),
+        );
+      });
+      listen(streams.completed, (completed) {
+        if (completed) onCompleted?.call();
+      });
+      if (Platform.isWindows) {
+        listen(streams.log, (log) {
+          animeJaNai?.nativeLog(log.prefix, log.level, log.text);
           if (log.prefix.startsWith('libmpv_render') &&
               (log.level == 'error' || log.level == 'fatal')) {
             Log.w(
@@ -161,13 +188,19 @@ class PlaybackController with PlaybackSkipping {
               '[${log.prefix}] ${sanitizePlaybackError(log.text)}',
             );
           }
-        }),
-      player.stream.completed.listen((completed) {
-        if (_disposed || !completed) return;
-        onCompleted?.call();
-      }),
-      player.stream.tracks.listen(_onTracksChanged),
-    ]);
+        });
+      }
+      if (Platform.isAndroid) {
+        await (player.platform as NativePlayer).command([
+          'apply-profile',
+          'fast',
+        ]);
+      }
+      await _syncProperties(buildPlayerProperties(videoRenderer: renderer));
+    } catch (_) {
+      await _releasePlayer();
+      rethrow;
+    }
   }
 
   Future<void> open(
@@ -181,7 +214,7 @@ class PlaybackController with PlaybackSkipping {
       if (_disposed || generation != _mediaGeneration) return;
       try {
         _resetPlaybackState();
-        await initialize();
+        await _ensureInitialized();
         final player = _player;
         if (_disposed || generation != _mediaGeneration || player == null) {
           return;
@@ -228,87 +261,63 @@ class PlaybackController with PlaybackSkipping {
         ),
   );
 
-  void attachDanmaku(DanmakuController controller) {
-    _danmakuController = controller;
-    controller.playbackRate = core.value.playbackRate;
-    _syncDanmakuActivity();
-    controller.syncTime(timeline.value.position, reposition: true);
-  }
-
   void _syncDanmakuActivity() {
-    final controller = _danmakuController;
-    if (controller == null) return;
     final state = core.value;
     if (state.playing && !state.buffering && !state.failed) {
-      controller.resume();
+      danmaku.resume();
     } else {
-      controller.pause();
+      danmaku.pause();
     }
   }
 
-  void detachDanmaku() {
-    _danmakuController?.pause();
-    _danmakuController = null;
-  }
-
-  void _onPlayingChanged(bool playing) {
-    if (_disposed) return;
+  void _onPlaying(bool playing) {
+    animeJaNai?.playingChanged(playing);
     if (playing && _shouldPauseInBackground) {
       unawaited(pause(remote: true));
       return;
     }
     final current = core.value;
     if (current.playing == playing) return;
+    if (!playing) _syncPosition(_nativePosition);
     core.value = current.copyWith(playing: playing);
     _syncDanmakuActivity();
   }
 
-  void _onPositionChanged(Duration position) {
-    if (_disposed) return;
-    final milliseconds = position.inMilliseconds;
-    final bucket = milliseconds ~/ _timelineIntervalMs;
-    if (_lastTimelineBucket == bucket &&
-        milliseconds >= timeline.value.position.inMilliseconds) {
-      return;
+  void _onPosition(Duration position) {
+    final current = timeline.value;
+    final elapsed = position.inMilliseconds - current.position.inMilliseconds;
+    // Only the moving progress bar and danmaku clock need sampling.
+    if (!core.value.playing ||
+        elapsed < 0 ||
+        position == current.duration ||
+        elapsed >= _timelineIntervalMs) {
+      _syncPosition(position);
     }
-    _lastTimelineBucket = bucket;
-
-    _danmakuController?.syncTime(position);
-    timeline.value = timeline.value.copyWith(position: position);
-    if (_reversePlayback == null) handleSkipPosition(position);
+    if (_reversePlayback == null) skips._onPosition(position);
   }
 
-  void _onDurationChanged(Duration duration) {
+  void _syncPosition(Duration position, {bool reposition = false}) {
+    timeline.value = timeline.value.copyWith(position: position);
+    danmaku.syncTime(position, reposition: reposition);
+  }
+
+  void _onDuration(Duration duration) {
     final previous = timeline.value.duration;
-    if (_disposed || duration == previous) return;
+    if (duration == previous) return;
     timeline.value = timeline.value.copyWith(duration: duration);
     if (duration.inMilliseconds != previous.inMilliseconds) {
-      handleSkipDuration(duration);
+      skips._onDuration(duration);
     }
   }
 
-  void _onBufferedChanged(Duration buffered) {
-    if (_disposed || buffered == timeline.value.buffered) return;
-    timeline.value = timeline.value.copyWith(buffered: buffered);
-  }
-
-  void _onTracksChanged(Tracks tracks) {
-    if (_disposed) return;
-    final hasTracks = tracks.subtitle.any(
-      (track) => track.id != 'auto' && track.id != 'no',
-    );
-    if (hasTracks == core.value.hasSubtitleTracks) return;
-    core.value = core.value.copyWith(hasSubtitleTracks: hasTracks);
-  }
-
-  void _onBufferingChanged(bool buffering) {
-    if (_disposed || core.value.buffering == buffering) return;
+  void _onBuffering(bool buffering) {
+    if (core.value.buffering == buffering) return;
     core.value = core.value.copyWith(buffering: buffering);
     _syncDanmakuActivity();
   }
 
   void _onError(String error) {
-    if (_disposed || animeJaNai?.ownsError(error) == true) return;
+    if (animeJaNai?.ownsError(error) == true) return;
     final safeError = sanitizePlaybackError(error);
     Log.w('Playback', 'Playback error: $safeError');
     if ((_player?.state.playing ?? false) && !isFatalPlaybackError(safeError)) {
@@ -328,7 +337,7 @@ class PlaybackController with PlaybackSkipping {
     _syncDanmakuActivity();
   }
 
-  void handleAppLifecycleState(AppLifecycleState state) {
+  void onLifecycle(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive) return;
     final background = state != AppLifecycleState.resumed;
     if (_inBackground == background) return;
@@ -338,7 +347,6 @@ class PlaybackController with PlaybackSkipping {
     }
   }
 
-  @override
   Future<void> play({bool remote = false}) async {
     if (_disposed ||
         _shouldPauseInBackground ||
@@ -348,7 +356,6 @@ class PlaybackController with PlaybackSkipping {
     await _player?.play();
   }
 
-  @override
   Future<void> pause({bool remote = false}) async {
     if (_disposed || (!remote && !canControlPlayback)) return;
     animeJaNai?.userPaused();
@@ -377,12 +384,8 @@ class PlaybackController with PlaybackSkipping {
 
   Future<void> seekBy(Duration delta) => seek(timeline.value.position + delta);
 
-  @override
   Future<void> seek(Duration target, {bool remote = false}) =>
       _seek(target, remote: remote);
-
-  @override
-  Future<void> seekFromSkip(Duration target) => _seek(target, fromSkip: true);
 
   Future<void> _seek(
     Duration target, {
@@ -393,15 +396,13 @@ class PlaybackController with PlaybackSkipping {
     final generation = _mediaGeneration;
     // Calibration seeks move the video for inspection, not watch progress.
     // Capture this before awaiting the native seek: editing can end meanwhile.
-    final previewingSelection = skipSelection.value != null;
+    final previewingSelection = skips.selection.value != null;
     final position = target.clamp(Duration.zero, timeline.value.duration);
     if (!fromSkip) {
-      handleSkipSeek(position);
+      skips._onSeek(position);
     }
     final resumeAfterSeek = _player?.state.completed == true;
-    timeline.value = timeline.value.copyWith(position: position);
-    _lastTimelineBucket = position.inMilliseconds ~/ _timelineIntervalMs;
-    _danmakuController?.syncTime(position, reposition: true);
+    _syncPosition(position, reposition: true);
     await _player?.seek(position);
     if (_disposed || generation != _mediaGeneration) return;
     if (resumeAfterSeek && !previewingSelection) {
@@ -414,13 +415,13 @@ class PlaybackController with PlaybackSkipping {
 
   Future<void> setRate(double rate, {bool roomCorrection = false}) async {
     if (_disposed || (_roomConnected && !roomCorrection)) return;
-    final normalized = rate > 0 ? rate : 1.0;
+    final normalized = rate.isFinite && rate > 0 ? rate : 1.0;
     if (core.value.playbackRate == normalized &&
         (_player == null || _player!.state.rate == normalized)) {
       return;
     }
     core.value = core.value.copyWith(playbackRate: normalized);
-    _danmakuController?.playbackRate = normalized;
+    danmaku.playbackRate = normalized;
     await _player?.setRate(normalized);
   }
 
@@ -428,6 +429,7 @@ class PlaybackController with PlaybackSkipping {
     if (_disposed ||
         _roomConnected ||
         overlay.value.controlsLocked ||
+        (enabled && skips.selection.value != null) ||
         overlay.value.doubleSpeed == enabled) {
       return;
     }
@@ -448,7 +450,7 @@ class PlaybackController with PlaybackSkipping {
 
     _stopReversePlayback();
     overlay.value = overlay.value.copyWith(doubleSpeed: false);
-    _restorePlaybackAfterLongPress();
+    _endLongPress();
   }
 
   void updateDoubleSpeedOffset(double horizontalOffset) {
@@ -478,11 +480,11 @@ class PlaybackController with PlaybackSkipping {
       _stopReversePlayback();
       overlay.value = overlay.value.copyWith(doubleSpeed: false);
     }
-    updateSkipSuggestion();
+    skips._updateSuggestion();
     if (!canControlPlayback) {
       seekPreview.value = null;
-      cancelSkipSelection(restorePlayback: false);
-      userActionCancelSkip();
+      skips.cancelEdit(restorePlayback: false);
+      skips.dismiss();
     }
     if (core.value.playbackRate != rate) {
       await setRate(rate, roomCorrection: true);
@@ -508,16 +510,18 @@ class PlaybackController with PlaybackSkipping {
     final player = _player;
     if (rate < 0 &&
         player != null &&
+        _reversePlayback == null &&
         !_disposed &&
         overlay.value.doubleSpeed &&
         overlay.value.longPressRate == rate) {
-      // This gesture scrubs silently while paused. mpv reports the actual
-      // position, including when a stream cannot seek to the requested frame.
-      _reversePlayback ??= Stream<void>.periodic(_reverseTickInterval)
+      // A slow seek also consumes gesture time. Start each step at mpv's confirmed position.
+      final elapsed = Stopwatch()..start();
+      _reversePlayback = Stream<void>.periodic(_reverseTickInterval)
           .asyncMap((_) {
             final target =
                 player.state.position +
-                _reverseTickInterval * overlay.value.longPressRate;
+                elapsed.elapsed * overlay.value.longPressRate;
+            elapsed.reset();
             if (target <= Duration.zero) _stopReversePlayback();
             return player.seek(target.isNegative ? Duration.zero : target);
           })
@@ -525,6 +529,7 @@ class PlaybackController with PlaybackSkipping {
             null,
             cancelOnError: true,
             onError: (Object error) {
+              _stopReversePlayback();
               Log.w(
                 'Playback',
                 'Reverse seek: ${sanitizePlaybackError(error)}',
@@ -539,12 +544,13 @@ class PlaybackController with PlaybackSkipping {
     _reversePlayback = null;
   }
 
-  Future<void> _restorePlaybackAfterLongPress() async {
+  Future<void> _endLongPress() async {
     final generation = _mediaGeneration;
     await setRate(_lastPlaybackRate);
     if (_disposed ||
         generation != _mediaGeneration ||
         overlay.value.doubleSpeed ||
+        skips.selection.value != null ||
         _roomConnected) {
       return;
     }
@@ -570,16 +576,15 @@ class PlaybackController with PlaybackSkipping {
     unawaited(seek(target));
   }
 
-  @override
   void setControlsVisible(bool visible) {
     if (_disposed) return;
-    if (skipSelection.value != null) visible = true;
+    if (skips.selection.value != null) visible = true;
     if (overlay.value.controlsLocked && visible) return;
     if (overlay.value.controlsVisible != visible) {
       overlay.value = overlay.value.copyWith(controlsVisible: visible);
     }
     _hideControlsTimer?.cancel();
-    if (visible && skipSelection.value == null) {
+    if (visible && skips.selection.value == null) {
       _hideControlsTimer = Timer(const Duration(seconds: 3), () {
         if (_disposed || seekPreview.value != null) return;
         overlay.value = overlay.value.copyWith(controlsVisible: false);
@@ -591,7 +596,7 @@ class PlaybackController with PlaybackSkipping {
 
   void setControlsLocked(bool locked) {
     if (_disposed || overlay.value.controlsLocked == locked) return;
-    if (locked && skipSelection.value != null) return;
+    if (locked && skips.selection.value != null) return;
     if (locked) {
       setDoubleSpeed(false);
       seekPreview.value = null;
@@ -635,7 +640,6 @@ class PlaybackController with PlaybackSkipping {
     if (visible) setControlsVisible(false);
   }
 
-  @override
   Future<void> updatePreferences(
     PlaybackPreferences next, {
     bool persist = true,
@@ -679,9 +683,9 @@ class PlaybackController with PlaybackSkipping {
     PlaybackPreferences next,
   ) async {
     preferences.value = next;
-    updateSkipSuggestion();
+    skips._updateSuggestion();
     if (previous.enableSkipOpEd && !next.enableSkipOpEd) {
-      clearSkipPrompt();
+      skips._clearPrompt();
     }
 
     final rendererChanged = previous.videoRenderer != next.videoRenderer;
@@ -728,15 +732,6 @@ class PlaybackController with PlaybackSkipping {
   Future<void> updateSubtitleConfig(SubtitleConfig config) =>
       updatePreferences(preferences.value.copyWith(subtitleConfig: config));
 
-  Future<void> selectSubtitleTrack(String? id) async {
-    final player = _player;
-    if (_disposed || player == null || id == null) return;
-    final track = player.state.tracks.subtitle
-        .where((track) => track.id == id)
-        .firstOrNull;
-    if (track != null) await player.setSubtitleTrack(track);
-  }
-
   Future<void> toggleSubtitle() => updatePreferences(
     preferences.value.copyWith(showSubtitle: !preferences.value.showSubtitle),
   );
@@ -766,20 +761,15 @@ class PlaybackController with PlaybackSkipping {
   }
 
   Future<void> _configurePlayer(String? mediaUri, double rate) async {
-    if (Platform.isAndroid) {
-      final native = _player!.platform as NativePlayer;
-      await native.command(['apply-profile', 'fast']);
-    }
     await _syncProperties(
-      buildPlayerProperties(
-        videoRenderer: preferences.value.videoRenderer,
+      buildMediaProperties(
+        mediaUri,
         lowMemoryMode: PlaybackSettingsService.getLowMemoryMode(),
-        mediaUri: mediaUri,
       ),
     );
     await _syncVideoEnhancement();
     if (Platform.isWindows) {
-      await animeJaNai?.configure(_player);
+      await animeJaNai?.configure();
       await _applyHwdec();
     }
     await setRate(rate);
@@ -806,7 +796,7 @@ class PlaybackController with PlaybackSkipping {
       final subtitleTrack = player.state.track.subtitle;
       final audioTrack = player.state.track.audio;
       final rate = core.value.playbackRate;
-      final context = skipContext;
+      final context = skips.context;
 
       await _releasePlayer();
       if (_disposed) return;
@@ -819,7 +809,7 @@ class PlaybackController with PlaybackSkipping {
 
       if (media != null) {
         await newPlayer.open(
-          Media(media.uri, httpHeaders: media.httpHeaders, start: position),
+          media.copyWith(start: position),
           play: wasPlaying && !_shouldPauseInBackground,
         );
         if (_disposed || generation != _mediaGeneration) return;
@@ -828,7 +818,7 @@ class PlaybackController with PlaybackSkipping {
             await newPlayer.setAudioTrack(audioTrack);
           } catch (_) {}
         }
-        setSkipContext(context);
+        skips.setContext(context);
         if (subtitleTrack.id != 'auto') {
           try {
             await newPlayer.setSubtitleTrack(subtitleTrack);
@@ -859,61 +849,62 @@ class PlaybackController with PlaybackSkipping {
   }
 
   void _resetPlaybackState({bool loading = true}) {
-    setSkipContext(null);
+    animeJaNai?.beginMedia();
+    skips.setContext(null);
     _stopReversePlayback();
     enhancement.value = VideoEnhancementMode.off;
     core.value = initialPlaybackCore.copyWith(
       loading: loading,
       playbackRate: core.value.playbackRate,
     );
-    _danmakuController?.pause();
+    danmaku.pause();
     timeline.value = emptyPlaybackTimeline;
-    _danmakuController?.syncTime(Duration.zero, reposition: true);
+    danmaku.syncTime(Duration.zero, reposition: true);
     seekPreview.value = null;
     if (overlay.value.doubleSpeed) {
       overlay.value = overlay.value.copyWith(doubleSpeed: false);
     }
-    _lastTimelineBucket = -1;
   }
 
   Future<void> _releasePlayer() async {
     _stopReversePlayback();
-    for (final subscription in _subscriptions) {
-      await subscription.cancel();
-    }
-    _subscriptions.clear();
     final player = _player;
     _player = null;
     videoOutput.value = null;
     await player?.dispose();
   }
 
-  Future<void> dispose() => _disposeFuture ??= _dispose();
+  Future<void> dispose() {
+    if (_closing case final closing?) return closing.future;
+    final closing = _closing = Completer<void>();
+    closing.complete(_dispose());
+    return closing.future;
+  }
 
   Future<void> _dispose() async {
-    if (_disposed) return;
-    _disposed = true;
-    disposeSkipping();
+    danmaku.dispose();
+    skips._dispose();
     _hideControlsTimer?.cancel();
     _stopReversePlayback();
-    await _playerLock.synchronized(() async {
-      // initialize() can also run outside the open/rebuild lock.
-      await _initializeFuture?.then<void>((_) {}, onError: (Object _) {});
-      await _releasePlayer();
-    });
-    await animeJaNai?.dispose();
-    detachDanmaku();
-    if (_usesSystemVolume && !FlutterVolumeController.showSystemUI) {
-      await FlutterVolumeController.updateShowSystemUI(true);
+    try {
+      await Future.wait<void>([
+        ?_systemVolume?.cancel(),
+        _playerLock
+            .synchronized(_releasePlayer)
+            .whenComplete(() => animeJaNai?.dispose()),
+        if (_usesSystemVolume && !FlutterVolumeController.showSystemUI)
+          FlutterVolumeController.updateShowSystemUI(true),
+        _seekEvents.close(),
+      ]);
+    } finally {
+      core.dispose();
+      timeline.dispose();
+      seekPreview.dispose();
+      overlay.dispose();
+      await _settingsLock.synchronized(preferences.dispose);
+      mediaInfo.dispose();
+      enhancement.dispose();
+      videoOutput.dispose();
     }
-    await _seekEvents.close();
-    core.dispose();
-    timeline.dispose();
-    seekPreview.dispose();
-    overlay.dispose();
-    await _settingsLock.synchronized(preferences.dispose);
-    mediaInfo.dispose();
-    enhancement.dispose();
-    videoOutput.dispose();
   }
 }

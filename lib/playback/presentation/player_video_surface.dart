@@ -6,7 +6,6 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'package:baka/playback/domain/playback_state.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
-import 'package:baka/playback/engine/playback_video_output.dart';
 import 'package:baka/widgets/common/value_selector.dart';
 
 class PlayerVideoSurface extends StatelessWidget {
@@ -21,17 +20,10 @@ class PlayerVideoSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<PlaybackVideoOutput?>(
+    return ValueListenableBuilder<VideoController?>(
       valueListenable: controller.videoOutput,
       builder: (context, output, _) {
-        if (output == null) {
-          return const Center(
-            child: SizedBox.square(
-              dimension: 32,
-              child: CircularProgressIndicator(color: Colors.white),
-            ),
-          );
-        }
+        if (output == null) return const SizedBox.expand();
         return Stack(
           key: ObjectKey(output),
           fit: StackFit.expand,
@@ -47,7 +39,7 @@ class PlayerVideoSurface extends StatelessWidget {
                         ? FilterQuality.medium
                         : FilterQuality.low,
                     builder: (context, quality) => Video(
-                      controller: output.video,
+                      controller: output,
                       fit: fit,
                       controls: NoVideoControls,
                       pauseUponEnteringBackgroundMode: false,
@@ -96,8 +88,8 @@ class PlayerVideoSurface extends StatelessWidget {
                   child: Align(
                     alignment: Alignment(0, cfg.position / 50 - 1),
                     child: StreamBuilder<List<String>>(
-                      stream: output.subtitleChanges,
-                      initialData: output.subtitleLines,
+                      stream: output.player.stream.subtitle,
+                      initialData: output.player.state.subtitle,
                       builder: (context, snapshot) => Text(
                         snapshot.requireData
                             .where((line) => line.trim().isNotEmpty)

@@ -1,242 +1,369 @@
-import 'dart:async';
-
-import 'package:flutter/foundation.dart';
-
-import 'package:baka/core/api_transport.dart';
-import 'package:baka/playback/data/skip_segments.dart';
-import 'package:baka/playback/domain/playback_state.dart';
-import 'package:baka/playback/domain/skip_segment.dart';
-import 'package:baka/playback/engine/skip/skip_selection_editor.dart';
+part of '../playback_controller.dart';
 
 /// OP/ED editing, automatic skips and undo on a playback timeline.
-mixin PlaybackSkipping {
-  ValueListenable<PlaybackCoreState> get core;
-  ValueListenable<PlaybackTimelineState> get timeline;
-  ValueListenable<PlaybackPreferences> get preferences;
-  ValueListenable<Duration?> get seekPreview;
-  ValueNotifier<PlayerOverlayState> get overlay;
-  bool get canControlPlayback;
-  Future<void> play({bool remote = false});
-  Future<void> pause({bool remote = false});
-  Future<void> seek(Duration position, {bool remote = false});
-  Future<void> updatePreferences(
-    PlaybackPreferences next, {
-    bool persist = true,
-  });
-  void setControlsVisible(bool visible);
-  @protected
-  Future<void> seekFromSkip(Duration target);
+class PlaybackSkipping {
+  PlaybackSkipping._(this._player);
 
-  static const _skipCancelVisibleDuration = Duration(seconds: 5);
-  Timer? _skipCancelHideTimer;
-  bool _disposed = false;
-  final skipData = ValueNotifier<SkipData>(const SkipData());
-  late final _skipEditor = SkipSelectionEditor(
-    isPlaying: () => core.value.playing,
-    pause: pause,
-    seek: seek,
-    onClosed: (resume) {
-      setControlsVisible(true);
-      if (resume) unawaited(play());
-    },
-  );
-  ValueListenable<SkipSelection?> get skipSelection => _skipEditor;
-  late final skipService = SkipSegmentsService(
-    onSegmentsChanged: _refreshLocalSkipSegments,
-  );
-  final _skipSession = SkipSession();
-  SkipSegment? _activeSkipSegment;
-  Duration? _skipReturnPosition;
-  int _skipGeneration = 0;
-  PublicSkipSegments? _publicSkip;
-  SkipContext? get skipContext => skipData.value.context;
+  final PlaybackController _player;
+  static const _undoDuration = Duration(seconds: 5);
+  Timer? _undoTimer;
+  final data = ValueNotifier<SkipData>(const SkipData());
+  final _selection = ValueNotifier<SkipSelection?>(null);
+  ValueListenable<SkipSelection?> get selection => _selection;
+  bool _wasPlaying = false;
+  bool _previewing = false;
+  ({int target, bool pauseFirst})? _pendingPreview;
+  late final service = SkipSegmentsService(onSegmentsChanged: _mergeSegments);
+  final _session = SkipSession();
+  SkipSegment? _active;
+  Duration? _returnPosition;
+  SourceOperation? _query;
+  PublicSkipSegments? _remote;
+  SkipContext? get context => data.value.context;
 
-  void setSkipContext(SkipContext? context) {
-    if (_disposed) return;
-    cancelSkipSelection(restorePlayback: false);
-    _skipGeneration++;
-    _publicSkip = null;
-    _skipSession.reset();
-    clearSkipPrompt();
-    skipData.value = SkipData(
-      context: context == null ? null : skipService.restoreBinding(context),
+  bool _isCurrent(SkipContext current) =>
+      !_player._disposed && identical(current, context);
+
+  void setContext(SkipContext? context) {
+    if (_player._disposed) return;
+    cancelEdit(restorePlayback: false);
+    _query?.cancel();
+    _remote = null;
+    _session.reset();
+    _clearPrompt();
+    data.value = SkipData(
+      context: context == null ? null : service.restoreBinding(context),
     );
-    updateSkipSuggestion();
-    if (context != null && timeline.value.duration > Duration.zero) {
-      unawaited(refreshSkipSegments());
+    _updateSuggestion();
+    if (context != null && _player.timeline.value.duration > Duration.zero) {
+      unawaited(refresh());
     }
   }
 
-  @protected
-  void updateSkipSuggestion() {
-    final context = skipContext;
+  void _updateSuggestion() {
+    final context = this.context;
     final key = context?.suggestionKey;
     final visible =
         context?.episodeNumber == 2 &&
         key != null &&
-        !preferences.value.enableSkipOpEd &&
-        canControlPlayback &&
-        !skipService.hasAnsweredSuggestion(key);
-    if (overlay.value.showSkipSuggestion != visible) {
-      overlay.value = overlay.value.copyWith(showSkipSuggestion: visible);
+        !_player.preferences.value.enableSkipOpEd &&
+        _player.canControlPlayback &&
+        !service.hasAnsweredSuggestion(key);
+    if (_player.overlay.value.showSkipSuggestion != visible) {
+      _player.overlay.value = _player.overlay.value.copyWith(
+        showSkipSuggestion: visible,
+      );
     }
   }
 
-  Future<void> answerSkipSuggestion(bool enable) async {
-    final key = skipContext?.suggestionKey;
-    if (_disposed || !canControlPlayback || key == null) return;
-    overlay.value = overlay.value.copyWith(showSkipSuggestion: false);
-    await skipService.rememberSuggestion(key);
-    if (_disposed) return;
-    if (enable) {
-      await updatePreferences(preferences.value.copyWith(enableSkipOpEd: true));
-    }
+  Future<void> setAuto(bool enabled) => _player.updatePreferences(
+    _player.preferences.value.copyWith(enableSkipOpEd: enabled),
+  );
+
+  Future<void> answerSuggestion(bool enable) async {
+    final key = context?.suggestionKey;
+    if (_player._disposed || !_player.canControlPlayback || key == null) return;
+    _player.overlay.value = _player.overlay.value.copyWith(
+      showSkipSuggestion: false,
+    );
+    await service.rememberSuggestion(key);
+    if (_player._disposed) return;
+    if (enable) await setAuto(true);
   }
 
-  Future<void> refreshSkipSegments() async {
-    final generation = ++_skipGeneration;
-    final context = skipContext;
-    final duration = timeline.value.duration.inMilliseconds;
-    if (_disposed || context == null) return;
-    _refreshLocalSkipSegments();
-    if (!context.bound || duration <= 0) return;
-    final result = await skipService.query(context, duration);
-    if (_disposed || generation != _skipGeneration) return;
-    _publicSkip = result;
-    _refreshLocalSkipSegments();
+  Future<void> refresh() async {
+    _query?.cancel();
+    final context = this.context;
+    final duration = _player.timeline.value.duration.inMilliseconds;
+    if (_player._disposed || context == null) return;
+    final query = _query = context.bound && duration > 0
+        ? SourceOperation()
+        : null;
+    _mergeSegments();
+    if (query == null || query.isCancelled) return;
+    final result = await service.query(
+      context,
+      duration,
+      abortTrigger: query.whenCancelled,
+    );
+    if (query.isCancelled) return;
+    _query = null;
+    _remote = result;
+    _mergeSegments();
   }
 
-  void _refreshLocalSkipSegments() {
-    final context = skipContext;
-    if (_disposed || context == null) return;
-    final duration = timeline.value.duration.inMilliseconds;
-    final data = duration <= 0
+  void _mergeSegments() {
+    final context = this.context;
+    if (_player._disposed || context == null) return;
+    final duration = _player.timeline.value.duration.inMilliseconds;
+    final merged = duration <= 0
         ? SkipData(context: context)
-        : skipService.mergeLocal(
+        : service.mergeLocal(
             context,
             duration,
-            _publicSkip?.segments ?? const [],
+            _remote?.segments ?? const [],
             message:
-                _publicSkip?.message ??
+                _remote?.message ??
                 (context.bound ? '正在查询公共区间' : '绑定 Bangumi 剧集后可查询和共享'),
           );
-    _skipSession.install(data.segments, timeline.value.position.inMilliseconds);
-    skipData.value = data;
-    if (overlay.value.skipState == SkipState.waiting) {
-      handleSkipPosition(timeline.value.position);
+    final position = _player._nativePosition;
+    _session.install(merged.segments, position.inMilliseconds);
+    data.value = merged;
+    if (_player.overlay.value.skipState == SkipState.waiting) {
+      _onPosition(position);
     }
   }
 
-  @protected
-  void handleSkipPosition(Duration position) {
-    if (skipSelection.value != null) return;
-    if (overlay.value.skipState == SkipState.showingCancel ||
-        overlay.value.skipState == SkipState.ending) {
+  void _onPosition(Duration position) {
+    if (selection.value != null) return;
+    if (_player.overlay.value.skipState == SkipState.showingCancel ||
+        _player.overlay.value.skipState == SkipState.ending) {
       return;
     }
-    final context = skipContext;
-    if (context == null || context.isFirstEpisode) {
-      if (overlay.value.skipState == SkipState.waiting) {
-        _setSkipState(SkipState.idle);
+    final context = this.context;
+    if (context == null ||
+        context.isFirstEpisode ||
+        _session.segments.isEmpty) {
+      _active = null;
+      if (_player.overlay.value.skipState == SkipState.waiting) {
+        _setState(SkipState.idle);
       }
       return;
     }
-    final result = _skipSession.observe(
+    final core = _player.core.value;
+    final overlay = _player.overlay.value;
+    final result = _session.observe(
       position.inMilliseconds,
       canAuto:
-          preferences.value.enableSkipOpEd &&
-          core.value.playing &&
-          !core.value.loading &&
-          !core.value.buffering &&
-          seekPreview.value == null &&
-          !overlay.value.showSkipSuggestion &&
-          canControlPlayback,
+          _player.preferences.value.enableSkipOpEd &&
+          core.playing &&
+          !core.loading &&
+          !core.buffering &&
+          _player.seekPreview.value == null &&
+          !overlay.showSkipSuggestion &&
+          _player.canControlPlayback,
     );
     if (result == null ||
-        overlay.value.showSkipSuggestion ||
-        !canControlPlayback) {
-      _activeSkipSegment = null;
-      _setSkipState(SkipState.idle);
+        overlay.showSkipSuggestion ||
+        !_player.canControlPlayback) {
+      _active = null;
+      _setState(SkipState.idle);
       return;
     }
     if (result.automatic) {
-      _skipToEnd(result.segment, automatic: true);
+      _jump(result.segment, position, automatic: true);
     } else {
-      _activeSkipSegment = result.segment;
-      _setSkipState(SkipState.waiting, label: result.segment.label);
+      _active = result.segment;
+      _setState(SkipState.waiting, label: result.segment.label);
     }
   }
 
-  void _setSkipState(SkipState state, {String? label, bool automatic = false}) {
-    final current = overlay.value;
+  void _setState(SkipState state, {String? label, bool automatic = false}) {
+    final current = _player.overlay.value;
     if (current.skipState == state &&
         (label == null || label == current.skipLabel) &&
         current.skipWasAutomatic == automatic) {
       return;
     }
-    overlay.value = current.copyWith(
+    _player.overlay.value = current.copyWith(
       skipState: state,
       skipLabel: label,
       skipWasAutomatic: automatic,
     );
   }
 
-  void skipSegment([SkipSegment? segment]) =>
-      _skipToEnd(segment ?? _activeSkipSegment, automatic: false);
+  void jump([SkipSegment? segment]) =>
+      _jump(segment ?? _active, _player._nativePosition);
 
-  bool beginSkipSelection(String type) {
-    if (_disposed || !canControlPlayback) return false;
-    final starting = skipSelection.value == null;
-    if (!_skipEditor.begin(type, skipData.value, timeline.value)) return false;
-    if (starting) {
-      clearSkipPrompt();
-      overlay.value = overlay.value.copyWith(
+  bool beginEdit(String type) {
+    final current = context;
+    final timeline = _player.timeline.value;
+    final duration = timeline.duration.inMilliseconds;
+    final previous = _selection.value;
+    if (_player._disposed ||
+        !_player.canControlPlayback ||
+        current == null ||
+        duration <= 0 ||
+        (type != 'op' && type != 'ed') ||
+        previous?.saving == true) {
+      return false;
+    }
+    if (previous?.type == type) return true;
+
+    var range = type == 'op' ? previous?.ranges.op : previous?.ranges.ed;
+    if (range == null) {
+      final saved = data.value.editableFor(type);
+      if (saved != null && saved.canPreview(duration)) {
+        range = (startMs: saved.startMs, endMs: saved.endMs);
+      } else {
+        const length = 90000;
+        final position = switch (type) {
+          'ed' => duration - length,
+          _ when previous != null => 0,
+          _ => timeline.position.inMilliseconds,
+        };
+        final start = position.clamp(0, duration - 1);
+        range = (
+          startMs: start,
+          endMs: (start + length).clamp(start + 1, duration),
+        );
+      }
+    }
+    if (previous == null) {
+      _wasPlaying = _player.overlay.value.doubleSpeed
+          ? _player._playingBeforeLongPress
+          : _player.core.value.playing;
+      _player.setDoubleSpeed(false);
+      _clearPrompt();
+      _player.overlay.value = _player.overlay.value.copyWith(
         controlsLocked: false,
         showDanmakuInput: false,
         showSkipSuggestion: false,
       );
     }
-    setControlsVisible(true);
+    _selection.value = SkipSelection(
+      context: current,
+      durationMs: duration,
+      type: type,
+      ranges: (
+        op: type == 'op' ? range : previous?.ranges.op,
+        ed: type == 'ed' ? range : previous?.ranges.ed,
+      ),
+      changed: previous?.changed ?? (op: false, ed: false),
+    );
+    _player.setControlsVisible(true);
+    unawaited(_previewBoundary(range.startMs, pauseFirst: true));
     return true;
   }
 
-  void updateSkipSelection(int startMs, int endMs) {
-    if (canControlPlayback) _skipEditor.updateRange(startMs, endMs);
-  }
-
-  Future<bool> finishSkipSelection({bool allEpisodes = false}) async {
-    if (_disposed || !canControlPlayback) return false;
-    return _skipEditor.save(skipService, allEpisodes: allEpisodes);
-  }
-
-  void cancelSkipSelection({bool restorePlayback = true}) =>
-      _skipEditor.cancel(restorePlayback: restorePlayback);
-
-  void _skipToEnd(SkipSegment? segment, {required bool automatic}) {
-    if (_disposed ||
-        segment == null ||
-        skipContext?.isFirstEpisode == true ||
-        !canControlPlayback ||
-        !(automatic
-            ? segment.fits(timeline.value.duration.inMilliseconds)
-            : segment.canPreview(timeline.value.duration.inMilliseconds))) {
+  void updateRange(int startMs, int endMs) {
+    final draft = _selection.value;
+    if (_player._disposed ||
+        !_player.canControlPlayback ||
+        draft == null ||
+        draft.saving) {
       return;
     }
-    _activeSkipSegment = segment;
-    _skipSession.suppress(segment);
-    _skipReturnPosition = timeline.value.position;
-    _setSkipState(
+    final start = startMs.clamp(0, draft.durationMs - 1);
+    final range = (
+      startMs: start,
+      endMs: endMs.clamp(start + 1, draft.durationMs),
+    );
+    if (range == draft.range) return;
+    final opening = draft.type == 'op';
+    _selection.value = draft.copyWith(
+      ranges: (
+        op: opening ? range : draft.ranges.op,
+        ed: opening ? draft.ranges.ed : range,
+      ),
+      changed: (
+        op: draft.changed.op || opening,
+        ed: draft.changed.ed || !opening,
+      ),
+    );
+    unawaited(
+      _previewBoundary(start != draft.range.startMs ? start : range.endMs),
+    );
+  }
+
+  Future<void> _previewBoundary(int target, {bool pauseFirst = false}) async {
+    _pendingPreview = (
+      target: target,
+      pauseFirst: pauseFirst || (_pendingPreview?.pauseFirst ?? false),
+    );
+    if (_previewing) return;
+    _previewing = true;
+    try {
+      while (_pendingPreview != null) {
+        final next = _pendingPreview!;
+        _pendingPreview = null;
+        final draft = _selection.value;
+        if (draft == null || draft.saving) continue;
+        try {
+          if (next.pauseFirst || _player.core.value.playing) {
+            await _player.pause();
+          }
+          if (_player._disposed || !identical(draft, _selection.value)) {
+            continue;
+          }
+          await _player.seek(Duration(milliseconds: next.target));
+        } catch (error) {
+          if (!_player._disposed && identical(draft, _selection.value)) {
+            Log.w('Playback', '区间预览失败：${sanitizePlaybackError(error)}');
+          }
+        }
+      }
+    } finally {
+      _previewing = false;
+    }
+  }
+
+  Future<bool> finishEdit({bool allEpisodes = false}) async {
+    final draft = _selection.value;
+    if (_player._disposed ||
+        !_player.canControlPlayback ||
+        draft == null ||
+        draft.saving) {
+      return false;
+    }
+    final saving = draft.copyWith(saving: true);
+    _selection.value = saving;
+    try {
+      await service.saveLocal(
+        draft.context,
+        draft.edits(allEpisodes: allEpisodes),
+      );
+      if (_player._disposed || !identical(_selection.value, saving)) {
+        return false;
+      }
+      cancelEdit();
+      return true;
+    } catch (_) {
+      if (!_player._disposed && identical(_selection.value, saving)) {
+        _selection.value = draft;
+      }
+      rethrow;
+    }
+  }
+
+  void cancelEdit({bool restorePlayback = true}) {
+    if (_player._disposed || _selection.value == null) return;
+    _pendingPreview = null;
+    _selection.value = null;
+    _player.setControlsVisible(true);
+    if (restorePlayback && _wasPlaying) unawaited(_player.play());
+  }
+
+  void _jump(
+    SkipSegment? segment,
+    Duration position, {
+    bool automatic = false,
+  }) {
+    final duration = _player.timeline.value.duration.inMilliseconds;
+    if (_player._disposed ||
+        segment == null ||
+        context?.isFirstEpisode == true ||
+        !_player.canControlPlayback ||
+        !(automatic ? segment.fits(duration) : segment.canPreview(duration))) {
+      return;
+    }
+    _active = segment;
+    _session.suppress(segment);
+    _returnPosition = position;
+    _setState(
       SkipState.showingCancel,
       label: segment.label,
       automatic: automatic,
     );
-    unawaited(seekFromSkip(Duration(milliseconds: segment.endMs)));
-    _skipCancelHideTimer?.cancel();
-    _skipCancelHideTimer = Timer(_skipCancelVisibleDuration, () {
-      if (_disposed) return;
-      _skipReturnPosition = null;
-      if (overlay.value.skipState == SkipState.showingCancel) {
-        _setSkipState(
+    unawaited(
+      _player._seek(Duration(milliseconds: segment.endMs), fromSkip: true),
+    );
+    _undoTimer?.cancel();
+    _undoTimer = Timer(_undoDuration, () {
+      if (_player._disposed) return;
+      _returnPosition = null;
+      if (_player.overlay.value.skipState == SkipState.showingCancel) {
+        _setState(
           segment.type == 'ed' ? SkipState.ending : SkipState.idle,
           label: segment.label,
           automatic: automatic,
@@ -245,67 +372,62 @@ mixin PlaybackSkipping {
     });
   }
 
-  void userActionCancelSkip() {
-    final segment = _activeSkipSegment;
-    if (segment != null) _skipSession.dismiss(segment);
-    clearSkipPrompt();
+  void dismiss() {
+    final segment = _active;
+    if (segment != null) _session.dismiss(segment);
+    _clearPrompt();
   }
 
-  @protected
-  void clearSkipPrompt() {
-    _activeSkipSegment = null;
-    _skipCancelHideTimer?.cancel();
-    _skipReturnPosition = null;
-    _setSkipState(SkipState.idle);
+  void _clearPrompt() {
+    _active = null;
+    _undoTimer?.cancel();
+    _returnPosition = null;
+    _setState(SkipState.idle);
   }
 
-  void cancelSkipOpEd() {
-    final target = _skipReturnPosition;
-    if (target == null || !canControlPlayback) return;
-    userActionCancelSkip();
-    unawaited(seekFromSkip(target));
+  void undo() {
+    final target = _returnPosition;
+    if (target == null || !_player.canControlPlayback) return;
+    dismiss();
+    unawaited(_player._seek(target, fromSkip: true));
   }
 
-  @protected
-  void handleSkipSeek(Duration position) {
-    _skipSession.seek(position.inMilliseconds);
-    clearSkipPrompt();
+  void _onSeek(Duration position) {
+    _session.seek(position.inMilliseconds);
+    _clearPrompt();
   }
 
-  @protected
-  void handleSkipDuration(Duration duration) {
-    if (skipSelection.value case final selection?
-        when selection.durationMs != duration.inMilliseconds) {
-      cancelSkipSelection(restorePlayback: false);
+  void _onDuration(Duration duration) {
+    if (selection.value case final draft?
+        when draft.durationMs != duration.inMilliseconds) {
+      cancelEdit(restorePlayback: false);
     }
-    _publicSkip = null;
-    unawaited(refreshSkipSegments());
+    _remote = null;
+    unawaited(refresh());
   }
 
-  @protected
-  void disposeSkipping() {
-    _disposed = true;
-    _skipEditor.dispose();
-    _skipCancelHideTimer?.cancel();
-    skipData.dispose();
+  void _dispose() {
+    _query?.cancel();
+    _pendingPreview = null;
+    _selection.dispose();
+    _undoTimer?.cancel();
+    data.dispose();
   }
 
-  Future<void> bindSkipEpisode(SkipContext original, SkipContext bound) async {
-    if (_disposed || !identical(original, skipContext)) return;
-    await skipService.bind(bound);
-    if (!_disposed && identical(original, skipContext)) setSkipContext(bound);
+  Future<void> bind(SkipContext original, SkipContext bound) async {
+    if (!_isCurrent(original)) return;
+    await service.bind(bound);
+    if (_isCurrent(original)) setContext(bound);
   }
 
-  Future<bool> saveSkipSegment(
+  Future<bool> save(
     SkipContext current,
     SkipSegment segment, {
     required bool share,
     required bool allEpisodes,
   }) async {
-    final duration = timeline.value.duration.inMilliseconds;
-    if (_disposed ||
-        !identical(current, skipContext) ||
-        !segment.canPreview(duration)) {
+    final duration = _player.timeline.value.duration.inMilliseconds;
+    if (!_isCurrent(current) || !segment.canPreview(duration)) {
       throw const FormatException('视频已切换，请重新选择区间');
     }
     final local = SkipSegment.local(
@@ -315,14 +437,14 @@ mixin PlaybackSkipping {
       durationMs: duration,
       allEpisodes: allEpisodes,
     );
-    await skipService.saveLocal(current, [local]);
-    if (_disposed || !identical(current, skipContext)) return false;
+    await service.saveLocal(current, [local]);
+    if (!_isCurrent(current)) return false;
     if (share) {
       if (!apiTransport.session.isLoggedIn) {
         throw const FormatException('已保存到本机；登录后可共享');
       }
       try {
-        await skipService.submit(current, local);
+        await service.submit(current, local);
       } catch (error) {
         throw FormatException('已保存到本机；共享失败：$error');
       }
@@ -330,34 +452,34 @@ mixin PlaybackSkipping {
     return true;
   }
 
-  Future<bool> rateSkipSegment(
+  Future<bool> rate(
     SkipContext current,
     SkipSegment segment,
     bool accurate,
   ) async {
-    if (_disposed || !identical(current, skipContext)) return false;
+    if (!_isCurrent(current)) return false;
     if (!apiTransport.session.isLoggedIn) {
       throw const FormatException('请先登录再反馈');
     }
-    await skipService.feedback(current, segment, accurate);
-    if (!_disposed && identical(current, skipContext)) {
-      await refreshSkipSegments();
+    await service.feedback(current, segment, accurate);
+    if (_isCurrent(current)) {
+      await refresh();
     }
     return true;
   }
 
-  Future<void> previewSkipBoundary(
+  Future<void> preview(
     SkipContext current,
     SkipSegment segment, {
     required bool end,
   }) async {
-    if (_disposed || !canControlPlayback || !identical(current, skipContext)) {
+    if (!_isCurrent(current) || !_player.canControlPlayback) {
       return;
     }
     final target = end
         ? (segment.endMs - 3000).clamp(segment.startMs, segment.endMs)
         : segment.startMs;
-    await seek(Duration(milliseconds: target));
-    if (!_disposed && identical(current, skipContext)) await play();
+    await _player.seek(Duration(milliseconds: target));
+    if (_isCurrent(current)) await _player.play();
   }
 }

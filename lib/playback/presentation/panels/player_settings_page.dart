@@ -190,10 +190,10 @@ class PlayerSettingsPage extends StatelessWidget {
           PanelSettingsGroup(
             separated: true,
             children: [
-              toggle(
-                '自动跳过',
-                p.enableSkipOpEd,
-                (v) => p.copyWith(enableSkipOpEd: v),
+              PanelSwitchTile(
+                title: '自动跳过',
+                value: p.enableSkipOpEd,
+                onChanged: controller.skips.setAuto,
               ),
               PanelNavigationTile(
                 title: '校正区间',

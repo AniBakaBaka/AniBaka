@@ -112,16 +112,15 @@ void main() {
       expect(controller.loading, isFalse);
     });
     testWidgets('短跳转和弹幕偏移立即定位到对应的弹幕', (tester) async {
-      final player = PlaybackController();
-      final danmaku = DanmakuController(
-        clock: tester.binding.clock.stopwatch(),
+      final player = PlaybackController(
+        danmakuClock: tester.binding.clock.stopwatch(),
       );
+      final danmaku = player.danmaku;
       player.timeline.value = const (
         position: Duration.zero,
         buffered: Duration.zero,
         duration: Duration(minutes: 1),
       );
-      player.attachDanmaku(danmaku);
       danmaku.updateOption(
         const DanmakuOption(fontFamily: AppFonts.systemFont, strokeWidth: 0),
       );
@@ -152,7 +151,6 @@ void main() {
       expect(canvas, paintsExactlyCountTimes(#drawParagraph, 1));
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();
-      danmaku.dispose();
     });
   });
 }

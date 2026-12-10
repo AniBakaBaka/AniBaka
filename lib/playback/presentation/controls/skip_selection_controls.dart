@@ -24,7 +24,7 @@ class SkipSelectionControls extends StatelessWidget {
 
   Future<void> _save({bool allEpisodes = false}) async {
     try {
-      if (await controller.finishSkipSelection(allEpisodes: allEpisodes)) {
+      if (await controller.skips.finishEdit(allEpisodes: allEpisodes)) {
         showSnackBar(allEpisodes ? '区间已应用到同片源线路的全集' : '区间已保存到本机');
       }
     } catch (error) {
@@ -36,7 +36,7 @@ class SkipSelectionControls extends StatelessWidget {
   Widget build(
     BuildContext context,
   ) => ValueSelector<SkipSelection?, ({String type, bool saving, int durationMs})?>(
-    valueListenable: controller.skipSelection,
+    valueListenable: controller.skips.selection,
     select: (selection) => selection == null
         ? null
         : (
@@ -51,12 +51,12 @@ class SkipSelectionControls extends StatelessWidget {
       return PopScope(
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && !selection.saving) controller.cancelSkipSelection();
+          if (!didPop && !selection.saving) controller.skips.cancelEdit();
         },
         child: CallbackShortcuts(
           bindings: {
             const SingleActivator(LogicalKeyboardKey.escape): () {
-              if (!selection.saving) controller.cancelSkipSelection();
+              if (!selection.saving) controller.skips.cancelEdit();
             },
           },
           child: Material(
@@ -86,7 +86,7 @@ class SkipSelectionControls extends StatelessWidget {
                     onSelectionChanged: selection.saving
                         ? null
                         : (value) =>
-                              controller.beginSkipSelection(value.single),
+                              controller.skips.beginEdit(value.single),
                   );
                   final actions = Wrap(
                     crossAxisAlignment: WrapCrossAlignment.center,
@@ -95,7 +95,7 @@ class SkipSelectionControls extends StatelessWidget {
                         key: const ValueKey('cancel-skip-selection'),
                         onPressed: selection.saving
                             ? null
-                            : controller.cancelSkipSelection,
+                            : controller.skips.cancelEdit,
                         child: const Text(
                           '取消',
                           style: TextStyle(color: Colors.white),
@@ -115,7 +115,7 @@ class SkipSelectionControls extends StatelessWidget {
                         tooltip: '保存范围',
                         enabled:
                             !selection.saving &&
-                            controller.skipContext?.seriesLocalKey != null,
+                            controller.skips.context?.seriesLocalKey != null,
                         iconColor: Colors.white,
                         onSelected: (allEpisodes) =>
                             _save(allEpisodes: allEpisodes),
@@ -216,7 +216,7 @@ class SkipSelectionControls extends StatelessWidget {
   );
 
   Widget _rangeSlider(Color color) => ValueListenableBuilder<SkipSelection?>(
-    valueListenable: controller.skipSelection,
+    valueListenable: controller.skips.selection,
     builder: (context, selection, _) {
       if (selection == null) return const SizedBox.shrink();
       final range = selection.range;
@@ -262,7 +262,7 @@ class SkipSelectionControls extends StatelessWidget {
                   : (values) {
                       final start = values.start.round();
                       final end = values.end.round();
-                      controller.updateSkipSelection(
+                      controller.skips.updateRange(
                         start == startTick
                             ? range.startMs
                             : (start * 1000).clamp(0, range.endMs - 1),

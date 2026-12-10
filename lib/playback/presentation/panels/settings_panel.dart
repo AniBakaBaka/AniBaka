@@ -9,7 +9,7 @@ bool isBottomPlayerPanel(BuildContext context) {
   return size.width < 600 && size.height > size.width;
 }
 
-EdgeInsets playerPanelContentPadding(BuildContext context) =>
+EdgeInsets _playerPanelContentPadding(BuildContext context) =>
     isBottomPlayerPanel(context)
     ? const EdgeInsets.fromLTRB(12, 0, 12, 16)
     : isCompactPlayerPanel(context)
@@ -287,7 +287,7 @@ class PanelContainer extends StatelessWidget {
     super.key,
   }) : child = Builder(
          builder: (context) => ListView(
-           padding: playerPanelContentPadding(context),
+           padding: _playerPanelContentPadding(context),
            children: children,
          ),
        );

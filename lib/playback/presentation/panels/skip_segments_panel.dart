@@ -169,7 +169,7 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
   PlaybackController get ctrl => widget.controller;
 
   void _editInVideo(String type) {
-    if (ctrl.beginSkipSelection(type)) {
+    if (ctrl.skips.beginEdit(type)) {
       closePlayerSettingsPanel(context);
     } else {
       showSnackBar('请等待视频就绪，且需要有播放控制权限');
@@ -195,7 +195,7 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
       builder: (_) => _SkipBindingDialog(original),
     );
     if (bound == null) return;
-    await _run(() => controller.bindSkipEpisode(original, bound));
+    await _run(() => controller.skips.bind(original, bound));
   }
 
   Widget _segment(SkipContext current, SkipData data, String type) {
@@ -232,7 +232,7 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
             onChanged: _busy
                 ? null
                 : (enabled) => _run(
-                    () => ctrl.skipService.disable(current, type, !enabled),
+                    () => ctrl.skips.service.disable(current, type, !enabled),
                   ),
           ),
           const Divider(height: 24),
@@ -294,7 +294,7 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<SkipData>(
-    valueListenable: ctrl.skipData,
+    valueListenable: ctrl.skips.data,
     builder: (context, data, _) {
       final type = widget.type;
       return type == null
@@ -310,111 +310,104 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
     final episode = number == null
         ? '当前片源'
         : '第 ${number == number.roundToDouble() ? number.toInt() : number} 集';
-    return PanelContainer(
+    return PanelContainer.list(
       title: '片头片尾',
       actions: [
         IconButton.filledTonal(
           tooltip: '刷新区间',
-          onPressed: _busy ? null : () => _run(ctrl.refreshSkipSegments),
+          onPressed: _busy ? null : () => _run(ctrl.skips.refresh),
           icon: const Icon(Icons.refresh_rounded),
         ),
       ],
-      child: ListView(
-        padding: playerPanelContentPadding(context),
-        children: [
-          if (_busy) const LinearProgressIndicator(),
-          ValueListenableBuilder<PlaybackPreferences>(
-            valueListenable: ctrl.preferences,
-            builder: (context, preferences, _) => PanelSettingsGroup(
-              borderRadius: 16,
-              children: [
-                PanelSwitchTile(
-                  title: '自动跳过',
-                  subtitle: '使用本机或已确认区间\n第 1 集保留片头片尾',
-                  value: preferences.enableSkipOpEd,
-                  onChanged: _busy
-                      ? null
-                      : (value) => _run(
-                          () => ctrl.updatePreferences(
-                            preferences.copyWith(enableSkipOpEd: value),
-                          ),
-                        ),
+      children: [
+        if (_busy) const LinearProgressIndicator(),
+        ValueListenableBuilder<PlaybackPreferences>(
+          valueListenable: ctrl.preferences,
+          builder: (context, preferences, _) => PanelSettingsGroup(
+            borderRadius: 16,
+            children: [
+              PanelSwitchTile(
+                title: '自动跳过',
+                subtitle: '使用本机或已确认区间\n第 1 集保留片头片尾',
+                value: preferences.enableSkipOpEd,
+                onChanged: _busy
+                    ? null
+                    : (value) => _run(() => ctrl.skips.setAuto(value)),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (current != null) ...[
+          PanelSettingsGroup(
+            borderRadius: 16,
+            children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('当前剧集'),
+                subtitle: Text(
+                  '$episode · ${current.bound ? '已绑定 Bangumi' : '尚未绑定剧集'}',
                 ),
-              ],
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '绑定 / 更正',
+                      style: TextStyle(color: colors.primary, fontSize: 12),
+                    ),
+                    const Icon(Icons.chevron_right_rounded, size: 18),
+                  ],
+                ),
+                onTap: _busy ? null : () => _bind(current),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              '本集区间',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
             ),
           ),
-          const SizedBox(height: 16),
-          if (current != null) ...[
-            PanelSettingsGroup(
-              borderRadius: 16,
-              children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('当前剧集'),
-                  subtitle: Text(
-                    '$episode · ${current.bound ? '已绑定 Bangumi' : '尚未绑定剧集'}',
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '绑定 / 更正',
-                        style: TextStyle(color: colors.primary, fontSize: 12),
-                      ),
-                      const Icon(Icons.chevron_right_rounded, size: 18),
-                    ],
-                  ),
-                  onTap: _busy ? null : () => _bind(current),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 8),
-              child: Text(
-                '本集区间',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
-              child: Text(
-                '已获取 ${data.editableSegments.length} 个区间',
-                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
-              ),
-            ),
-            PanelSettingsGroup(
-              borderRadius: 16,
-              children: [
-                _segment(current, data, 'op'),
-                const Divider(height: 16),
-                _segment(current, data, 'ed'),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '开关仅对当前片源生效',
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+            child: Text(
+              '已获取 ${data.editableSegments.length} 个区间',
               style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
             ),
-          ],
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text(
-              data.message,
-              style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
-            ),
           ),
-          const Divider(height: 24),
+          PanelSettingsGroup(
+            borderRadius: 16,
+            children: [
+              _segment(current, data, 'op'),
+              const Divider(height: 16),
+              _segment(current, data, 'ed'),
+            ],
+          ),
+          const SizedBox(height: 8),
           Text(
-            '未设置区间时，可在视频中直接选择。\n片尾结束位置请保留彩蛋与预告。',
-            style: TextStyle(
-              color: colors.onSurfaceVariant,
-              fontSize: 12,
-              height: 1.6,
-            ),
+            '开关仅对当前片源生效',
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
           ),
         ],
-      ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text(
+            data.message,
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+          ),
+        ),
+        const Divider(height: 24),
+        Text(
+          '未设置区间时，可在视频中直接选择。\n片尾结束位置请保留彩蛋与预告。',
+          style: TextStyle(
+            color: colors.onSurfaceVariant,
+            fontSize: 12,
+            height: 1.6,
+          ),
+        ),
+      ],
     );
   }
 
@@ -424,7 +417,7 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
     required bool share,
     bool allEpisodes = false,
   }) => _run(() async {
-    final saved = await ctrl.saveSkipSegment(
+    final saved = await ctrl.skips.save(
       current,
       segment,
       share: share,
@@ -445,14 +438,14 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
     SkipSegment segment,
     bool accurate,
   ) => _run(() async {
-    final rated = await ctrl.rateSkipSegment(current, segment, accurate);
+    final rated = await ctrl.skips.rate(current, segment, accurate);
     if (mounted && rated) showSnackBar('已提交反馈');
   });
 
   Future<void> _preview(SkipContext current, SkipSegment segment, bool end) =>
       _run(() async {
-        await ctrl.previewSkipBoundary(current, segment, end: end);
-        if (mounted && identical(current, ctrl.skipContext)) {
+        await ctrl.skips.preview(current, segment, end: end);
+        if (mounted && identical(current, ctrl.skips.context)) {
           closePlayerSettingsPanel(context);
         }
       });
@@ -488,246 +481,236 @@ class _SkipSegmentsPanelState extends State<SkipSegmentsPanel> {
       _ => '社区标注',
     };
     final allEpisodes = _allEpisodes ?? segment.allEpisodes;
-    return PanelContainer(
+    return PanelContainer.list(
       title: '$label区间',
-      child: ListView(
-        padding: playerPanelContentPadding(context),
-        children: [
-          if (_busy) const LinearProgressIndicator(),
-          Row(
-            children: [
-              Icon(
-                Icons.circle,
-                size: 12,
-                color: SkipSegmentColors.forType(type),
-              ),
-              const SizedBox(width: 8),
-              Text(label),
-              const Spacer(),
+      children: [
+        if (_busy) const LinearProgressIndicator(),
+        Row(
+          children: [
+            Icon(
+              Icons.circle,
+              size: 12,
+              color: SkipSegmentColors.forType(type),
+            ),
+            const SizedBox(width: 8),
+            Text(label),
+            const Spacer(),
+            Text(
+              '时长 ${_time(segment.endMs - segment.startMs)}',
+              style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '${_time(segment.startMs)} – ${_time(segment.endMs)}',
+          style: const TextStyle(
+            fontSize: 24,
+            fontWeight: FontWeight.w600,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          segment.allEpisodes ? '适用范围：同片源线路全集' : '适用范围：本集',
+          style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+        ),
+        if (!durationMatches) const Text('参考时长与当前视频不符，不会自动跳过。请先试看、校准，再保存到本机。'),
+        FilledButton.tonalIcon(
+          style: FilledButton.styleFrom(shape: actionShape),
+          onPressed: canEdit ? () => _editInVideo(type) : null,
+          icon: const Icon(Icons.tune_rounded, size: 18),
+          label: const Text('在视频中调整'),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '拖动进度条两端，完成后保存到本机。',
+          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+        ),
+        const SizedBox(height: 8),
+        const PanelSectionTitle('试看区间'),
+        PanelSettingsGroup(
+          borderRadius: 16,
+          children: [
+            OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              overflowAlignment: OverflowBarAlignment.start,
+              children: [
+                for (final end in const [false, true])
+                  TextButton.icon(
+                    key: ValueKey(
+                      end ? 'preview-skip-end' : 'preview-skip-start',
+                    ),
+                    style: TextButton.styleFrom(
+                      foregroundColor: colors.onSurface,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 8,
+                      ),
+                      alignment: Alignment.centerLeft,
+                      minimumSize: const Size(0, 56),
+                    ),
+                    onPressed: canPreview
+                        ? () => _preview(current, segment, end)
+                        : null,
+                    icon: const Icon(Icons.play_arrow_outlined, size: 24),
+                    label: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(end ? '试看终点' : '试看起点'),
+                        const SizedBox(height: 3),
+                        Text(
+                          end
+                              ? '从终点前 3 秒播放'
+                              : '从 ${_time(segment.startMs)} 开始播放',
+                          style: TextStyle(
+                            color: colors.onSurfaceVariant,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+            const Divider(height: 16),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact,
+              minTileHeight: 44,
+              leading: const Icon(Icons.skip_next_rounded),
+              title: const Text('手动跳过'),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+              onTap: canPreview && !current.isFirstEpisode
+                  ? () {
+                      ctrl.skips.jump(segment);
+                      closePlayerSettingsPanel(context);
+                    }
+                  : null,
+            ),
+            if (current.isFirstEpisode)
               Text(
-                '时长 ${_time(segment.endMs - segment.startMs)}',
+                '第 1 集保留片头片尾',
                 style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
               ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '${_time(segment.startMs)} – ${_time(segment.endMs)}',
-            style: const TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.w600,
-              fontFeatures: [FontFeature.tabularFigures()],
+          ],
+        ),
+        const SizedBox(height: 8),
+        const PanelSectionTitle('区间来源'),
+        PanelSettingsGroup(
+          borderRadius: 16,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  Expanded(child: Text(source)),
+                  Text(
+                    segment.origin == 'local'
+                        ? '仅本机'
+                        : segment.automatic
+                        ? '已确认'
+                        : '待确认',
+                    style: TextStyle(
+                      color: segment.automatic
+                          ? SkipSegmentColors.opening
+                          : SkipSegmentColors.ending,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            segment.allEpisodes ? '适用范围：同片源线路全集' : '适用范围：本集',
-            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
-          ),
-          if (!durationMatches)
-            const Text('参考时长与当前视频不符，不会自动跳过。请先试看、校准，再保存到本机。'),
-          FilledButton.tonalIcon(
-            style: FilledButton.styleFrom(shape: actionShape),
-            onPressed: canEdit ? () => _editInVideo(type) : null,
-            icon: const Icon(Icons.tune_rounded, size: 18),
-            label: const Text('在视频中调整'),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '拖动进度条两端，完成后保存到本机。',
-            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-          ),
-          const SizedBox(height: 8),
-          const PanelSectionTitle('试看区间'),
-          PanelSettingsGroup(
-            borderRadius: 16,
-            children: [
+            if (segment.origin != 'local' && durationMatches) ...[
+              Text(
+                '${segment.confirms} 人确认 · ${segment.reports} 人报错',
+                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+              ),
+              const Divider(height: 12),
+              const Text('这个区间准确吗？', style: TextStyle(fontSize: 13)),
               OverflowBar(
                 alignment: MainAxisAlignment.spaceBetween,
-                overflowAlignment: OverflowBarAlignment.start,
+                spacing: 12,
                 children: [
-                  for (final end in const [false, true])
-                    TextButton.icon(
-                      key: ValueKey(
-                        end ? 'preview-skip-end' : 'preview-skip-start',
+                  for (final accurate in const [true, false])
+                    OutlinedButton.icon(
+                      style: outlinedStyle,
+                      onPressed: _busy
+                          ? null
+                          : () => _feedback(current, segment, accurate),
+                      icon: Icon(
+                        accurate
+                            ? Icons.thumb_up_outlined
+                            : Icons.flag_outlined,
+                        size: 18,
                       ),
-                      style: TextButton.styleFrom(
-                        foregroundColor: colors.onSurface,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 8,
-                        ),
-                        alignment: Alignment.centerLeft,
-                        minimumSize: const Size(0, 56),
-                      ),
-                      onPressed: canPreview
-                          ? () => _preview(current, segment, end)
-                          : null,
-                      icon: const Icon(Icons.play_arrow_outlined, size: 24),
-                      label: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(end ? '试看终点' : '试看起点'),
-                          const SizedBox(height: 3),
-                          Text(
-                            end
-                                ? '从终点前 3 秒播放'
-                                : '从 ${_time(segment.startMs)} 开始播放',
-                            style: TextStyle(
-                              color: colors.onSurfaceVariant,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
+                      label: Text(accurate ? '准确' : '有误'),
                     ),
                 ],
               ),
-              const Divider(height: 16),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                visualDensity: VisualDensity.compact,
-                minTileHeight: 44,
-                leading: const Icon(Icons.skip_next_rounded),
-                title: const Text('手动跳过'),
-                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
-                onTap: canPreview && !current.isFirstEpisode
-                    ? () {
-                        ctrl.skipSegment(segment);
-                        closePlayerSettingsPanel(context);
-                      }
-                    : null,
-              ),
-              if (current.isFirstEpisode)
-                Text(
-                  '第 1 集保留片头片尾',
-                  style: TextStyle(
-                    color: colors.onSurfaceVariant,
-                    fontSize: 12,
-                  ),
-                ),
             ],
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (current.seriesLocalKey != null)
+          SwitchListTile(
+            key: const ValueKey('share-skip-series'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('应用到全集'),
+            subtitle: const Text('保存和上传均使用此范围；已有单集校准优先'),
+            value: allEpisodes,
+            onChanged: _busy
+                ? null
+                : (value) => setState(() => _allEpisodes = value),
           ),
-          const SizedBox(height: 8),
-          const PanelSectionTitle('区间来源'),
-          PanelSettingsGroup(
-            borderRadius: 16,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Row(
-                  children: [
-                    Expanded(child: Text(source)),
-                    Text(
-                      segment.origin == 'local'
-                          ? '仅本机'
-                          : segment.automatic
-                          ? '已确认'
-                          : '待确认',
-                      style: TextStyle(
-                        color: segment.automatic
-                            ? SkipSegmentColors.opening
-                            : SkipSegmentColors.ending,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (segment.origin != 'local' && durationMatches) ...[
-                Text(
-                  '${segment.confirms} 人确认 · ${segment.reports} 人报错',
-                  style: TextStyle(
-                    color: colors.onSurfaceVariant,
-                    fontSize: 12,
-                  ),
-                ),
-                const Divider(height: 12),
-                const Text('这个区间准确吗？', style: TextStyle(fontSize: 13)),
-                OverflowBar(
-                  alignment: MainAxisAlignment.spaceBetween,
-                  spacing: 12,
-                  children: [
-                    for (final accurate in const [true, false])
-                      OutlinedButton.icon(
-                        style: outlinedStyle,
-                        onPressed: _busy
-                            ? null
-                            : () => _feedback(current, segment, accurate),
-                        icon: Icon(
-                          accurate
-                              ? Icons.thumb_up_outlined
-                              : Icons.flag_outlined,
-                          size: 18,
-                        ),
-                        label: Text(accurate ? '准确' : '有误'),
-                      ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (current.seriesLocalKey != null)
-            SwitchListTile(
-              key: const ValueKey('share-skip-series'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('应用到全集'),
-              subtitle: const Text('保存和上传均使用此范围；已有单集校准优先'),
-              value: allEpisodes,
-              onChanged: _busy
-                  ? null
-                  : (value) => setState(() => _allEpisodes = value),
+        OverflowBar(
+          alignment: MainAxisAlignment.spaceBetween,
+          spacing: 12,
+          overflowSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              style: outlinedStyle,
+              onPressed: canSave
+                  ? () => _save(
+                      current,
+                      segment,
+                      share: false,
+                      allEpisodes: allEpisodes,
+                    )
+                  : null,
+              icon: const Icon(Icons.save_alt_rounded, size: 18),
+              label: const Text('保存到本机'),
             ),
-          OverflowBar(
-            alignment: MainAxisAlignment.spaceBetween,
-            spacing: 12,
-            overflowSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                style: outlinedStyle,
-                onPressed: canSave
-                    ? () => _save(
-                        current,
-                        segment,
-                        share: false,
-                        allEpisodes: allEpisodes,
-                      )
-                    : null,
-                icon: const Icon(Icons.save_alt_rounded, size: 18),
-                label: const Text('保存到本机'),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.primary,
+                foregroundColor: colors.onPrimary,
+                shape: actionShape,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
               ),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: colors.primary,
-                  foregroundColor: colors.onPrimary,
-                  shape: actionShape,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                ),
-                onPressed: canSave
-                    ? () => _save(
-                        current,
-                        segment,
-                        share: true,
-                        allEpisodes: allEpisodes,
-                      )
-                    : null,
-                icon: const Icon(Icons.ios_share_rounded, size: 18),
-                label: const Text('保存并共享'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '登录后可反馈或共享，另需 2 位用户确认。\n${allEpisodes ? '全集沿用相同起止时间，仅适用于同片源线路；第 1 集仍保留片头片尾。' : '仅适用于当前集、当前片源。'}',
-            style: TextStyle(
-              color: colors.onSurfaceVariant,
-              fontSize: 11,
-              height: 1.4,
+              onPressed: canSave
+                  ? () => _save(
+                      current,
+                      segment,
+                      share: true,
+                      allEpisodes: allEpisodes,
+                    )
+                  : null,
+              icon: const Icon(Icons.ios_share_rounded, size: 18),
+              label: const Text('保存并共享'),
             ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '登录后可反馈或共享，另需 2 位用户确认。\n${allEpisodes ? '全集沿用相同起止时间，仅适用于同片源线路；第 1 集仍保留片头片尾。' : '仅适用于当前集、当前片源。'}',
+          style: TextStyle(
+            color: colors.onSurfaceVariant,
+            fontSize: 11,
+            height: 1.4,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

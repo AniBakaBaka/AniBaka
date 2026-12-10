@@ -20,7 +20,6 @@ import 'package:baka/playback/engine/enhancement/animejanai_service.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/presentation/controls/skip_selection_controls.dart';
 import 'package:baka/playback/presentation/danmaku_view.dart';
-import 'package:baka/playback/presentation/panels/danmaku_settings_page.dart';
 import 'package:baka/playback/presentation/panels/player_settings_page.dart';
 import 'package:baka/playback/presentation/panels/subtitle_settings_page.dart';
 import 'package:baka/playback/presentation/panels/video_enhancement_settings.dart';
@@ -46,9 +45,8 @@ class BakaPlayer extends StatefulWidget {
     this.full = false,
     this.canSearchSource = false,
     this.headerControl,
+    this.headerTopInset = 0,
     this.onPickEpisode,
-    this.danmakuEnabled = false,
-    this.hasNextEpisode = false,
     this.onNextEpisode,
     this.onFullScreenChanged,
     this.showPlaybackError = true,
@@ -59,11 +57,10 @@ class BakaPlayer extends StatefulWidget {
 
   final PlaybackController controller;
   final Widget? headerControl;
-  final VoidCallback? onPickEpisode;
-  final bool danmakuEnabled;
+  final double headerTopInset;
+  final void Function({required bool fullscreen})? onPickEpisode;
   final bool full;
   final bool canSearchSource;
-  final bool hasNextEpisode;
   final VoidCallback? onNextEpisode;
   final ValueChanged<bool>? onFullScreenChanged;
   final bool showPlaybackError;
@@ -109,9 +106,6 @@ class _BakaPlayerState extends State<BakaPlayer> {
   PlayerLevel? _verticalControl;
   bool _autoFullscreenTriggered = false;
   bool _showPlayerInfoHud = false;
-  bool _cursorHidden = false;
-  Timer? _cursorHideTimer;
-  final _cursorIdle = Stopwatch();
 
   // 设备类型判断 - 在 dispose 时需要用到但无法访问 context
   bool _isTablet = false;
@@ -129,6 +123,8 @@ class _BakaPlayerState extends State<BakaPlayer> {
       return;
     }
     if (_fullscreenRouteActive) return;
+    _releaseSpeed(widget.controller);
+    widget.controller.previewSeek(null);
     setState(() => _fullscreenRouteActive = true);
     try {
       if (Platform.isWindows) await FullScreenWindow.setFullScreen(true);
@@ -145,12 +141,9 @@ class _BakaPlayerState extends State<BakaPlayer> {
               controller: widget.controller,
               full: true,
               headerControl: widget.headerControl,
-              danmakuEnabled: widget.danmakuEnabled,
               onPickEpisode: widget.onPickEpisode,
               canSearchSource: widget.canSearchSource,
-              hasNextEpisode: widget.hasNextEpisode,
               onNextEpisode: widget.onNextEpisode,
-              onFullScreenChanged: widget.onFullScreenChanged,
               showPlaybackError: widget.showPlaybackError,
               showPrompts: widget.showPrompts,
               onAiRepair: widget.onAiRepair,
@@ -177,31 +170,8 @@ class _BakaPlayerState extends State<BakaPlayer> {
     if (_canAdjustScreenBrightness && (!widget.full || Instances.isTV)) {
       unawaited(_readBrightness());
     }
-    _revealCursor();
     widget.controller.core.addListener(_maybeAutoEnterFullscreen);
     _maybeAutoEnterFullscreen();
-  }
-
-  /// 全屏时鼠标静止一会儿就藏起来，一动就回来。
-  void _revealCursor() {
-    if (!widget.full || !Instances.isDesktopPlatform) return;
-    if (_cursorHidden) setState(() => _cursorHidden = false);
-    _cursorIdle
-      ..reset()
-      ..start();
-    const timeout = Duration(seconds: 3);
-    void hideWhenIdle() {
-      final remaining = timeout - _cursorIdle.elapsed;
-      if (remaining > Duration.zero) {
-        _cursorHideTimer = Timer(remaining, hideWhenIdle);
-        return;
-      }
-      _cursorHideTimer = null;
-      _cursorIdle.stop();
-      setState(() => _cursorHidden = true);
-    }
-
-    _cursorHideTimer ??= Timer(timeout, hideWhenIdle);
   }
 
   void _maybeAutoEnterFullscreen() {
@@ -222,11 +192,14 @@ class _BakaPlayerState extends State<BakaPlayer> {
   void didUpdateWidget(covariant BakaPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
-      _releaseSpeedKey(oldWidget.controller);
+      oldWidget.controller.core.removeListener(_maybeAutoEnterFullscreen);
+      if (!_fullscreenRouteActive) {
+        _releaseSpeed(oldWidget.controller);
+        oldWidget.controller.previewSeek(null);
+      }
       _verticalControl = null;
       _feedbackTimer?.cancel();
       _feedback.value = (control: null, seekSeconds: 0);
-      oldWidget.controller.core.removeListener(_maybeAutoEnterFullscreen);
       widget.controller.core.addListener(_maybeAutoEnterFullscreen);
       _autoFullscreenTriggered = false;
       _maybeAutoEnterFullscreen();
@@ -282,9 +255,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
   Future<void> _setVerticalLevel(PlayerLevel control, double value) async {
     if (widget.controller.overlay.value.controlsLocked) return;
     final normalized = (value.clamp(0.0, 1.0).toDouble() * 100).round() / 100;
-    final current = control == PlayerLevel.volume
-        ? widget.controller.overlay.value.volume
-        : widget.controller.overlay.value.brightness;
+    final current = control.valueIn(widget.controller.overlay.value);
     if (current == normalized && _feedback.value.control == control) return;
     _showFeedback(control: control);
     if (current == normalized) return;
@@ -305,8 +276,10 @@ class _BakaPlayerState extends State<BakaPlayer> {
   void dispose() {
     widget.controller.core.removeListener(_maybeAutoEnterFullscreen);
     _feedbackTimer?.cancel();
-    _releaseSpeedKey(widget.controller);
-    _cursorHideTimer?.cancel();
+    if (!_fullscreenRouteActive) {
+      _releaseSpeed(widget.controller);
+      widget.controller.previewSeek(null);
+    }
     _feedback.dispose();
 
     if (widget.full) {
@@ -363,12 +336,12 @@ class _BakaPlayerState extends State<BakaPlayer> {
             _buildGestureDetector(),
             _buildControlsOverlay(isWide),
             _buildPlayerInfoHud(isWide),
-            PlayerErrorIndicator(
-              controller: widget.controller,
-              onSearch: widget.canSearchSource ? _navigateToSearch : null,
-              showError: widget.showPlaybackError,
-              onAiRepair: widget.onAiRepair,
-            ),
+            if (widget.showPlaybackError)
+              PlayerErrorIndicator(
+                controller: widget.controller,
+                onSearch: widget.canSearchSource ? _navigateToSearch : null,
+                onAiRepair: widget.onAiRepair,
+              ),
             ValueSelector<PlayerOverlayState, bool>(
               valueListenable: widget.controller.overlay,
               select: (state) => state.showDanmakuInput,
@@ -378,15 +351,24 @@ class _BakaPlayerState extends State<BakaPlayer> {
             ),
           ],
         );
-        // 滚轮监听挂在整棵树的顶层。
-        return MouseRegion(
-          cursor: _cursorHidden ? SystemMouseCursors.none : MouseCursor.defer,
-          onHover: (_) => _revealCursor(),
-          child: Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerSignal: _handlePointerSignal,
-            onPointerDown: (_) => _revealCursor(),
-            child: player,
+        final surface = Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerSignal: _handlePointerSignal,
+          child: player,
+        );
+        if (!widget.full || !Instances.isDesktopPlatform) return surface;
+        final controller = widget.controller;
+        return ValueSelector<PlayerOverlayState, bool>(
+          valueListenable: controller.overlay,
+          select: (state) =>
+              state.controlsVisible ||
+              state.controlsLocked ||
+              state.showDanmakuInput,
+          builder: (context, visible) => MouseRegion(
+            cursor: visible ? MouseCursor.defer : SystemMouseCursors.none,
+            onEnter: (_) => controller.setControlsVisible(true),
+            onHover: (_) => controller.setControlsVisible(true),
+            child: surface,
           ),
         );
       },
@@ -414,8 +396,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
   }
 
   Widget _buildDanmaku() {
-    if (!widget.danmakuEnabled ||
-        (!widget.full && !Instances.isDesktopPlatform)) {
+    if (!widget.full && !Instances.isDesktopPlatform) {
       return const SizedBox.shrink();
     }
     return ValueSelector<PlayerOverlayState, bool>(
@@ -424,11 +405,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
       builder: (context, visible) => visible
           ? Positioned.fill(
               top: 10,
-              child: RepaintBoundary(
-                child: DanmakuView(
-                  controller: widget.controller.danmakuController,
-                ),
-              ),
+              child: DanmakuView(controller: widget.controller.danmaku),
             )
           : const SizedBox.shrink(),
     );
@@ -436,12 +413,17 @@ class _BakaPlayerState extends State<BakaPlayer> {
 
   Widget _buildGestureDetector() {
     final controller = widget.controller;
+    void touchSpeed(bool held) {
+      if (_doubleSpeedTimer == null) controller.setDoubleSpeed(held);
+    }
+
     return Positioned.fill(
       left: 16,
       top: 25,
       right: 15,
       bottom: 15,
       child: Listener(
+        key: ObjectKey(controller),
         onPointerCancel: (_) => controller.previewSeek(null),
         child: ValueSelector<PlayerOverlayState, bool>(
           valueListenable: controller.overlay,
@@ -450,7 +432,9 @@ class _BakaPlayerState extends State<BakaPlayer> {
             absorbing: locked,
             child: Focus(
               onFocusChange: (focused) {
-                if (!focused) _releaseSpeedKey(controller);
+                if (!focused && _doubleSpeedTimer != null) {
+                  _releaseSpeed(controller);
+                }
               },
               autofocus: !Instances.isTV,
               onKeyEvent: (_, event) => _handleKeyEvent(event),
@@ -465,11 +449,16 @@ class _BakaPlayerState extends State<BakaPlayer> {
                   onDoubleTap: doubleTap
                       ? () => _handleDoubleTap(_doubleTapX, context.size!.width)
                       : null,
-                  onLongPressStart: (_) => controller.setDoubleSpeed(true),
-                  onLongPressMoveUpdate: (details) => controller
-                      .updateDoubleSpeedOffset(details.offsetFromOrigin.dx),
-                  onLongPressEnd: (_) => controller.setDoubleSpeed(false),
-                  onLongPressCancel: () => controller.setDoubleSpeed(false),
+                  onLongPressStart: (_) => touchSpeed(true),
+                  onLongPressMoveUpdate: (details) {
+                    if (_doubleSpeedTimer == null) {
+                      controller.updateDoubleSpeedOffset(
+                        details.offsetFromOrigin.dx,
+                      );
+                    }
+                  },
+                  onLongPressEnd: (_) => touchSpeed(false),
+                  onLongPressCancel: () => touchSpeed(false),
                   onHorizontalDragStart: (_) =>
                       _handleHorizontalDragStart(context.size!.width),
                   onHorizontalDragUpdate: _handleHorizontalDragUpdate,
@@ -502,13 +491,15 @@ class _BakaPlayerState extends State<BakaPlayer> {
     final delta = event.scrollDelta.dy;
     if (delta == 0) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (_) {
-      _setVerticalLevel(
-        PlayerLevel.volume,
-        controller.overlay.value.volume +
-            (delta > 0 ? -_volumeStep : _volumeStep),
-      );
+      _stepVolume(delta < 0);
     });
   }
+
+  void _stepVolume(bool increase) => _setVerticalLevel(
+    PlayerLevel.volume,
+    widget.controller.overlay.value.volume +
+        (increase ? _volumeStep : -_volumeStep),
+  );
 
   void _handleDoubleTap(double x, double width) {
     final controller = widget.controller;
@@ -540,9 +531,8 @@ class _BakaPlayerState extends State<BakaPlayer> {
     });
   }
 
-  void _releaseSpeedKey(PlaybackController controller) {
-    if (_doubleSpeedTimer == null) return;
-    _doubleSpeedTimer!.cancel();
+  void _releaseSpeed(PlaybackController controller) {
+    _doubleSpeedTimer?.cancel();
     _doubleSpeedTimer = null;
     controller.setDoubleSpeed(false);
   }
@@ -551,11 +541,11 @@ class _BakaPlayerState extends State<BakaPlayer> {
     final controller = widget.controller;
 
     final key = event.logicalKey;
-    final selection = controller.skipSelection.value;
+    final selection = controller.skips.selection.value;
     if (Instances.isTV && selection == null) return KeyEventResult.ignored;
     if (controller.overlay.value.controlsLocked &&
         key != LogicalKeyboardKey.escape) {
-      _releaseSpeedKey(controller);
+      _releaseSpeed(controller);
       return KeyEventResult.ignored;
     }
     if (event is KeyUpEvent) {
@@ -563,7 +553,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
         return KeyEventResult.ignored;
       }
       final tapped = _doubleSpeedTimer!.isActive;
-      _releaseSpeedKey(controller);
+      _releaseSpeed(controller);
       if (tapped) {
         controller.seekBy(_seekStep);
       }
@@ -573,7 +563,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
     switch (key) {
       case LogicalKeyboardKey.escape:
         if (selection != null) {
-          if (!selection.saving) controller.cancelSkipSelection();
+          if (!selection.saving) controller.skips.cancelEdit();
         } else if (widget.full) {
           if (event is KeyDownEvent) _triggerFullScreen();
         } else {
@@ -582,7 +572,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
       case LogicalKeyboardKey.arrowLeft:
         controller.seekBy(-_seekStep);
       case LogicalKeyboardKey.arrowRight:
-        if (event is KeyDownEvent) {
+        if (event is KeyDownEvent && !controller.overlay.value.doubleSpeed) {
           _doubleSpeedTimer ??= Timer(
             kLongPressTimeout,
             () => controller.setDoubleSpeed(true),
@@ -590,13 +580,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
         }
       case LogicalKeyboardKey.arrowUp || LogicalKeyboardKey.arrowDown:
         if (Instances.isTV) return KeyEventResult.ignored;
-        final step = key == LogicalKeyboardKey.arrowUp
-            ? _volumeStep
-            : -_volumeStep;
-        _setVerticalLevel(
-          PlayerLevel.volume,
-          controller.overlay.value.volume + step,
-        );
+        _stepVolume(key == LogicalKeyboardKey.arrowUp);
       case LogicalKeyboardKey.space:
         if (event is KeyDownEvent) controller.togglePlayback();
       default:
@@ -634,11 +618,9 @@ class _BakaPlayerState extends State<BakaPlayer> {
       _verticalControl = PlayerLevel.volume;
     } else {
       _verticalControl = null;
+      return;
     }
-    final overlay = widget.controller.overlay.value;
-    _verticalLevel = _verticalControl == PlayerLevel.brightness
-        ? overlay.brightness
-        : overlay.volume;
+    _verticalLevel = _verticalControl!.valueIn(widget.controller.overlay.value);
     _verticalScale = _verticalGestureSensitivity / size.height;
   }
 
@@ -655,7 +637,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
   Widget _buildControlsOverlay(bool isWide) {
     final controller = widget.controller;
     return ValueSelector<SkipSelection?, bool>(
-      valueListenable: controller.skipSelection,
+      valueListenable: controller.skips.selection,
       select: (selection) => selection != null,
       builder: (context, selecting) {
         if (selecting) {
@@ -680,15 +662,11 @@ class _BakaPlayerState extends State<BakaPlayer> {
         if (ModalRoute.isCurrentOf(context) == false) {
           return const SizedBox.shrink();
         }
-        return ValueSelector<PlayerOverlayState, (bool, bool, bool?)>(
+        return ValueSelector<PlayerOverlayState, (bool, bool)>(
           valueListenable: controller.overlay,
-          select: (state) => (
-            state.controlsVisible,
-            state.controlsLocked,
-            widget.full && widget.danmakuEnabled ? state.showDanmaku : null,
-          ),
+          select: (state) => (state.controlsVisible, state.controlsLocked),
           builder: (context, state) {
-            final (visible, locked, showDanmaku) = state;
+            final (visible, locked) = state;
             final showControls = visible && !locked;
             Widget slide(double offset, Widget child) => ExcludeFocus(
               excluding: !showControls,
@@ -713,7 +691,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
                       -1,
                       Padding(
                         padding: EdgeInsets.only(
-                          top: isWide ? 20 : 8,
+                          top: widget.headerTopInset + (isWide ? 20 : 8),
                           left: isWide ? 32 : 16,
                           right: isWide ? 32 : 16,
                         ),
@@ -721,18 +699,14 @@ class _BakaPlayerState extends State<BakaPlayer> {
                       ),
                     ),
                     Expanded(
-                      child: Stack(
-                        children: [
-                          if (widget.showPrompts)
-                            PlayerPrompts(
+                      child: widget.showPrompts
+                          ? PlayerPrompts(
                               controller: controller,
                               isWideLayout: isWide,
                               isTvLayout: Instances.isTV,
-                              hasNextEpisode: widget.hasNextEpisode,
                               onNextEpisode: widget.onNextEpisode,
-                            ),
-                        ],
-                      ),
+                            )
+                          : const SizedBox.expand(),
                     ),
                     slide(
                       1,
@@ -741,12 +715,10 @@ class _BakaPlayerState extends State<BakaPlayer> {
                         onFullscreen: widget.full ? null : _triggerFullScreen,
                         isWideLayout: isWide,
                         updatesEnabled: showControls,
-                        showDanmaku: showDanmaku,
-                        actions: [
-                          if (showDanmaku == true) _buildDanmakuActions(isWide),
-                          ..._buildExtraBottomButtons(isWide),
-                        ],
-                        episodeTitle: _buildEpisodeTitle(isWide),
+                        isFullscreen: widget.full,
+                        onNextEpisode: widget.onNextEpisode,
+                        onPickEpisode: widget.onPickEpisode,
+                        actions: _buildExtraBottomButtons(isWide),
                       ),
                     ),
                   ],
@@ -873,12 +845,14 @@ class _BakaPlayerState extends State<BakaPlayer> {
                   ),
                 TextButton(
                   style: textStyle,
-                  onPressed: () => PlayerSettingsPage.showVideo(context, controller),
+                  onPressed: () =>
+                      PlayerSettingsPage.showVideo(context, controller),
                   child: Text(preferences.videoFitDescription),
                 ),
                 TextButton(
                   style: textStyle,
-                  onPressed: () => PlayerSettingsPage.showSpeed(context, controller),
+                  onPressed: () =>
+                      PlayerSettingsPage.showSpeed(context, controller),
                   child: Text('${core.playbackRate}x'),
                 ),
               ],
@@ -940,119 +914,6 @@ class _BakaPlayerState extends State<BakaPlayer> {
     return titleWidget;
   }
 
-  Widget? _buildEpisodeTitle(bool isWide) {
-    final pick = widget.onPickEpisode;
-    if (widget.full ? pick == null : !isWide) return null;
-    return ValueListenableBuilder<PlaybackMediaInfo>(
-      valueListenable: widget.controller.mediaInfo,
-      builder: (context, media, _) {
-        if (media.episode.isEmpty) return const SizedBox.shrink();
-        final number = media.episodeNumber;
-        final title = Text(
-          number == null ? media.episode : 'E$number: ${media.episode}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.9),
-            fontSize: isWide ? 14 : 12.5,
-            fontWeight: FontWeight.w600,
-          ),
-        );
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: isWide ? 8 : 6,
-          children: [
-            if (widget.hasNextEpisode && widget.onNextEpisode != null)
-              PlatformTooltip(
-                message: '下一集',
-                child: IconButton(
-                  onPressed: widget.onNextEpisode,
-                  iconSize: isWide ? 22 : 18,
-                  color: Colors.white,
-                  icon: const Icon(Icons.skip_next_rounded),
-                ),
-              ),
-            Flexible(
-              child: pick == null
-                  ? title
-                  : PlatformTooltip(
-                      message: '选择剧集',
-                      child: TextButton.icon(
-                        onPressed: pick,
-                        iconAlignment: IconAlignment.end,
-                        icon: Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: isWide ? 18 : 15,
-                          color: Colors.white70,
-                        ),
-                        label: title,
-                      ),
-                    ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildDanmakuActions(bool isWide) {
-    final controller = widget.controller;
-    const cap = Radius.circular(100);
-    final padded =
-        Theme.of(context).materialTapTargetSize == MaterialTapTargetSize.padded;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Flexible(
-          child: OutlinedButton.icon(
-            style: _bottomActionStyle(
-              isWide,
-              shape: const RoundedRectangleBorder(
-                borderRadius: BorderRadiusDirectional.horizontal(start: cap),
-              ),
-              padding: EdgeInsetsDirectional.only(
-                start: isWide ? 14 : 12,
-                end: 6,
-              ),
-            ),
-            onPressed: () => controller.setDanmakuInputVisible(true),
-            icon: const Icon(Icons.chat_bubble_outline_rounded),
-            label: const Text(
-              '发弹幕',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ),
-        PlatformTooltip(
-          message: '弹幕设置',
-          child: OutlinedButton(
-            style: _bottomActionStyle(
-              isWide,
-              shape: const RoundedRectangleBorder(
-                borderRadius: BorderRadiusDirectional.horizontal(end: cap),
-              ),
-              padding: EdgeInsets.zero,
-              minWidth: padded
-                  ? kMinInteractiveDimension
-                  : _bottomActionHeight(isWide),
-            ),
-            onPressed: () {
-              final media = controller.mediaInfo.value;
-              DanmakuSettingsPage.show(
-                context,
-                controller.danmakuController,
-                defaultTitle: media.title,
-                defaultEpisode: media.episodeNumber,
-              );
-            },
-            child: const Icon(Icons.tune_rounded),
-          ),
-        ),
-      ],
-    );
-  }
-
   /// 构建底部视频增强按钮。
   List<Widget> _buildExtraBottomButtons(bool isWide) {
     final controller = widget.controller;
@@ -1066,7 +927,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
           isWide,
           label: enabled ? 'Anime4K · ${mode.label}' : 'Anime4K',
           active: enabled,
-          onTap: _toggleVideoEnhancement,
+          onTap: () => PlayerSettingsPage.changeEnhancement(controller),
           onLongPress: () => PlayerSettingsPage.showVideo(
             context,
             controller,
@@ -1077,11 +938,6 @@ class _BakaPlayerState extends State<BakaPlayer> {
     );
     if (!Platform.isWindows) return [anime4kButton];
     final anime = AnimeJaNaiService.instance;
-    void settings() => showPlaybackEffects(
-      context,
-      controller.animeJaNai,
-      captureFrame: _captureVideoFrame,
-    );
     return [
       anime4kButton,
       ListenableBuilder(
@@ -1091,46 +947,25 @@ class _BakaPlayerState extends State<BakaPlayer> {
           label: 'AnimeJaNai',
           active: anime.enabled,
           busy: anime.busy,
-          onTap: anime.busy
-              ? null
-              : () async {
-                  await anime.setEnabled(!anime.enabled);
-                  if (mounted && anime.error != null) {
-                    showSnackBar(anime.error!);
-                  }
-                },
-          onLongPress: settings,
+          onTap: () async {
+            await anime.setEnabled(!anime.enabled);
+            if (mounted && anime.error != null) showSnackBar(anime.error!);
+          },
+          onLongPress: () => showPlaybackEffects(
+            context,
+            controller.animeJaNai,
+            captureFrame: _captureVideoFrame,
+          ),
         ),
       ),
     ];
-  }
-
-  double _bottomActionHeight(bool isWide) => isWide ? 42 : 34;
-
-  ButtonStyle _bottomActionStyle(
-    bool isWide, {
-    Color foreground = Colors.white70,
-    OutlinedBorder shape = const StadiumBorder(),
-    EdgeInsetsGeometry? padding,
-    double minWidth = 0,
-  }) {
-    return OutlinedButton.styleFrom(
-      foregroundColor: foreground,
-      backgroundColor: Colors.black.withValues(alpha: 0.18),
-      minimumSize: Size(minWidth, _bottomActionHeight(isWide)),
-      padding: padding ?? EdgeInsets.symmetric(horizontal: isWide ? 14 : 12),
-      iconSize: isWide ? 18 : 15,
-      shape: shape,
-      side: const BorderSide(color: Colors.white12),
-      visualDensity: VisualDensity.standard,
-    );
   }
 
   Widget _buildEnhancementButton(
     bool isWide, {
     required String label,
     required bool active,
-    required VoidCallback? onTap,
+    required VoidCallback onTap,
     required VoidCallback onLongPress,
     bool busy = false,
   }) {
@@ -1143,9 +978,9 @@ class _BakaPlayerState extends State<BakaPlayer> {
         button: true,
         toggled: active,
         child: OutlinedButton.icon(
-          onPressed: onTap,
+          onPressed: busy ? null : onTap,
           onLongPress: onLongPress,
-          style: _bottomActionStyle(isWide, foreground: color),
+          style: BottomControl.actionStyle(isWide, foreground: color),
           icon: busy
               ? SizedBox.square(
                   dimension: isWide ? 18 : 15,
@@ -1159,19 +994,6 @@ class _BakaPlayerState extends State<BakaPlayer> {
         ),
       ),
     );
-  }
-
-  Future<void> _toggleVideoEnhancement() async {
-    try {
-      final enabled = await widget.controller.toggleVideoEnhancement();
-      showSnackBar(
-        enabled
-            ? '视频增强：${widget.controller.enhancement.value.label}'
-            : '视频增强已关闭',
-      );
-    } catch (error) {
-      showSnackBar('视频增强切换失败：$error');
-    }
   }
 
   void _navigateToSearch() {

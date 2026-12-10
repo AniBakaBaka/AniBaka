@@ -7,15 +7,17 @@ import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:baka/app/app_runtime.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/models/collection.dart';
+import 'package:baka/pages/anime_detail/bgm_detail_page.dart';
+import 'package:baka/pages/player/tv_player_layout.dart';
+import 'package:baka/pages/player/windows_player_layout.dart';
 import 'package:baka/pages/source/ai_rule_authoring_page.dart';
 import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/playback/application/playback_session.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
-import 'package:baka/playback/presentation/layouts/mobile_player_layout.dart';
-import 'package:baka/pages/player/tv_player_layout.dart';
-import 'package:baka/pages/player/windows_player_layout.dart';
+import 'package:baka/playback/presentation/details/download_indicators.dart';
+import 'package:baka/playback/presentation/details/video_detail_card.dart';
+import 'package:baka/playback/presentation/panels/danmaku_list_sheet.dart';
 import 'package:baka/playback/presentation/panels/dlna_cast_panel.dart';
 import 'package:baka/playback/presentation/panels/player_settings_page.dart';
 import 'package:baka/playback/presentation/panels/watch_party_sheet.dart';
@@ -24,8 +26,11 @@ import 'package:baka/services/matching/video_source_search_controller.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/anime_detail/collection_sheet.dart';
 import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
+import 'package:baka/widgets/comment/comment_widget.dart';
+import 'package:baka/widgets/common/retained_tab.dart';
 import 'package:baka/widgets/common/scale_button.dart';
 import 'package:baka/widgets/episode/episode_list_dialog.dart';
+import 'package:baka/widgets/episode/episode_widgets.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -44,11 +49,10 @@ class PlayerPage extends StatefulWidget {
   final VideoSourceSearchController? searchController;
 
   @override
-  State<StatefulWidget> createState() => _PlayerPageState();
+  State<PlayerPage> createState() => _PlayerPageState();
 }
 
-class _PlayerPageState extends State<PlayerPage>
-    with SingleTickerProviderStateMixin {
+class _PlayerPageState extends State<PlayerPage> {
   static const _immersiveStatusBar = SystemUiOverlayStyle(
     statusBarColor: Colors.black,
     statusBarIconBrightness: Brightness.light,
@@ -64,25 +68,15 @@ class _PlayerPageState extends State<PlayerPage>
   );
   PlaybackContent get _content => _session.content;
   PlaybackController get ctr => _session.controller;
-  late final TabController _tabs;
-  final _followed = ValueNotifier<CollectionStatus?>(null);
-  final _showDetail = ValueNotifier(false);
-  final _sortAscending = ValueNotifier(true);
-  bool _fullscreen = false;
-  bool _darkTheme = false;
+  bool _sortAscending = true;
+  SystemUiOverlayStyle? _appOverlayStyle;
 
   /// 状态卡还开着时不再弹第二张；写入过程不拦下一次点击。
   bool _collectionSheetOpen = false;
 
-  void _refresh() {
-    if (mounted) setState(() {});
-  }
-
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 2, vsync: this);
-    _session.addListener(_refresh);
     unawaited(_loadFollowState());
     _session.start(autoMatch: widget.autoMatch);
   }
@@ -90,27 +84,17 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _darkTheme = Theme.of(context).brightness == Brightness.dark;
+    _appOverlayStyle = Theme.of(context).appBarTheme.systemOverlayStyle;
   }
 
   @override
   void dispose() {
-    _session.removeListener(_refresh);
     unawaited(_runtime.closePlayback(_session));
-    _tabs.dispose();
-    _followed.dispose();
-    _showDetail.dispose();
-    _sortAscending.dispose();
-    SystemChrome.setSystemUIOverlayStyle(
-      SystemUiOverlayStyle(
-        statusBarColor: Colors.transparent,
-        statusBarIconBrightness: _darkTheme
-            ? Brightness.light
-            : Brightness.dark,
-        statusBarBrightness: _darkTheme ? Brightness.dark : Brightness.light,
-        systemStatusBarContrastEnforced: false,
-      ),
-    );
+    if (_appOverlayStyle case final style?) {
+      SystemChrome.setSystemUIOverlayStyle(
+        style.copyWith(systemStatusBarContrastEnforced: false),
+      );
+    }
     super.dispose();
   }
 
@@ -161,14 +145,17 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   /// Episode picking and caching share one panel; only the mode differs.
-  Future<void> _showEpisodePicker({bool downloadMode = false}) async {
+  Future<void> _showEpisodePicker({
+    bool downloadMode = false,
+    bool fullscreen = false,
+  }) async {
     final content = _content;
     final request = content.request;
     final index = await showEpisodeListDialog(
       context: context,
       content: content,
       isFullScreen:
-          _fullscreen && (downloadMode || !Instances.isDesktopPlatform),
+          fullscreen && (downloadMode || !Instances.isDesktopPlatform),
       startInDownloadMode: downloadMode,
       onLineChanged: _session.changeLine,
       onSetEpisodeWatched: _session.quickMarkGrid
@@ -195,20 +182,16 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _loadFollowState() async {
     try {
       await _content.refreshCollection();
-      if (mounted) _followed.value = _collectionStatus;
     } catch (error) {
       Log.w('Player', '读取追番状态失败: $error');
     }
   }
 
-  CollectionStatus? get _collectionStatus =>
-      CollectionStatus.fromValue(_content.collection?.status);
-
   Future<void> _showCollectionSheet() async {
     if (_collectionSheetOpen) return;
     _collectionSheetOpen = true;
     try {
-      final current = _collectionStatus;
+      final current = _content.collectionStatus;
       final wide = MediaQuery.sizeOf(context).width >= 700;
       HapticFeedback.selectionClick();
       final request = _content.request;
@@ -227,28 +210,35 @@ class _PlayerPageState extends State<PlayerPage>
         return;
       }
 
-      final before = _followed.value;
-      final task = _content.setCollectionStatus(status);
-      if (mounted) _followed.value = _collectionStatus;
-      try {
-        await task;
-        if (mounted) {
-          _followed.value = _collectionStatus;
-          showSnackBar(status == null ? '已取消收藏' : '已标记为「${status.label}」');
-        }
-      } catch (e) {
-        if (mounted) {
-          _followed.value = before;
-          showSnackBar(e.toString(), isError: true);
-        }
+      await _content.setCollectionStatus(status);
+      if (mounted) {
+        showSnackBar(status == null ? '已取消收藏' : '已标记为「${status.label}」');
       }
+    } catch (e) {
+      if (mounted) showSnackBar(e.toString(), isError: true);
     } finally {
       _collectionSheetOpen = false;
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _session,
+    child: Instances.isDesktopPlatform || Instances.isTV || context.isTablet
+        ? null
+        : _mobileTabBar(context),
+    builder: (context, tabBar) {
+      final layout = _buildLayout(context, tabBar);
+      return Instances.isDesktopPlatform || Instances.isTV || _session.hidden
+          ? layout
+          : AnnotatedRegion<SystemUiOverlayStyle>(
+              value: _immersiveStatusBar,
+              child: layout,
+            );
+    },
+  );
+
+  Widget _buildLayout(BuildContext context, Widget? mobileTabBar) {
     if (_session.hidden) {
       return Scaffold(
         appBar: AppBar(),
@@ -256,186 +246,327 @@ class _PlayerPageState extends State<PlayerPage>
       );
     }
     final content = _content;
-    if (content.isLocalSource) return _immersive(_buildLocalLayout());
+    if (content.isLocalSource) {
+      return Scaffold(backgroundColor: Colors.black, body: _buildPlayer());
+    }
     if (Instances.isTV) {
       return TvPlayerLayout(
         session: _session,
         onWatchPartyPressed: _showWatchParty,
-        initialFailure: _session.failure == null ? null : _buildFailure(),
+        initialFailure: _session.failure == null
+            ? null
+            : _buildPlaybackStatus(),
       );
     }
-    if (Instances.isDesktopPlatform || context.isTablet) {
-      return _immersive(
-        WindowsPlayerLayout(
-          session: _session,
-          followNotifier: _followed,
-          onSourceTap: _openSourceSheet,
-          onSetEpisodeWatched: _session.quickMarkGrid
-              ? _session.setEpisodeWatched
-              : null,
-          onCastPressed: _showCast,
-          onWatchPartyPressed: _showWatchParty,
-          onPickEpisode: _showEpisodePicker,
-          onFullScreenChanged: (value) => _fullscreen = value,
-          onDownloadPressed: () => _showEpisodePicker(downloadMode: true),
-          onFollowPressed: _showCollectionSheet,
-          onAiRepair: _openAiRepair,
-          // 详情面板里改过追番状态的话，侧栏的追番胶囊要跟上。
-          onDetailClosed: _loadFollowState,
-        ),
-      );
-    }
-    return _immersive(
-      MobilePlayerLayout(
+    final postId = content.commentPostId;
+    final comments = postId == null
+        ? null
+        : EpisodeComments(
+            postId: postId,
+            episode: content.currentEpisodeInfo,
+            onSeek: _session.seekFromComment,
+          );
+    if (mobileTabBar == null) {
+      return WindowsPlayerLayout(
         session: _session,
-        player: _buildMobilePlayer(),
-        tabs: _tabs,
-        detailVisibility: _showDetail,
-        sortOrder: _sortAscending,
-        followNotifier: _followed,
-        onFollow: _showCollectionSheet,
-        onSource: _openSourceSheet,
+        comments: comments,
+        onSourceTap: _openSourceSheet,
+        onCastPressed: _showCast,
+        onWatchPartyPressed: _showWatchParty,
         onPickEpisode: _showEpisodePicker,
-        onMark: _session.quickMarkGrid
-            ? (i) => _session.setEpisodeWatched(i, !content.isEpisodeWatched(i))
+        onFollowPressed: _showCollectionSheet,
+        playbackStatus: !_session.hasOpenedMedia || _session.failure != null
+            ? _buildPlaybackStatus()
             : null,
-      ),
-    );
-  }
-
-  Widget _immersive(Widget child) {
-    if (Instances.isDesktopPlatform || Instances.isTV) return child;
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: _immersiveStatusBar,
-      child: child,
-    );
-  }
-
-  Widget _headerButtons(
-    List<(IconData, VoidCallback)> buttons, {
-    double spacing = 12,
-    double end = 8,
-  }) {
-    return Padding(
-      padding: EdgeInsets.only(right: end),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: spacing,
-        children: [
-          for (final (icon, onTap) in buttons)
-            ScaleButton(
-              onTap: onTap,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Icon(icon, color: Colors.white, size: 20),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLocalLayout() {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: _session.hasOpenedMedia
-          ? BakaPlayer(
-              controller: ctr,
-              full: true,
-              danmakuEnabled: true,
-              hasNextEpisode: _session.hasNextEpisode,
-              onNextEpisode: _session.playNext,
-              headerControl: _headerButtons(
-                [
-                  if (_content.videoList.length > 1)
-                    (Icons.video_library_rounded, _showEpisodePicker),
-                  (Icons.cast_connected_rounded, _showCast),
-                  (Icons.more_horiz_rounded, _showSettings),
-                ],
-                spacing: 8,
-                end: 16,
-              ),
-            )
-          : Center(
-              child: _session.failure == null
-                  ? const CircularProgressIndicator(color: Colors.white)
-                  : const Text('视频打开失败', style: TextStyle(color: Colors.white)),
-            ),
-    );
-  }
-
-  Widget _buildFailure() {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.error_outline_rounded, color: Colors.redAccent),
-          const SizedBox(height: 8),
-          Text(
-            _session.failure?.message ?? '播放失败，请换源或使用 AI 修复',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            children: [
-              OutlinedButton(
-                onPressed: _openSourceSheet,
-                child: const Text('手动换源'),
-              ),
-              FilledButton.icon(
-                onPressed: _openAiRepair,
-                icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-                label: const Text('AI 修复'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMobilePlayer() {
-    if (_session.hasOpenedMedia) {
-      return BakaPlayer(
-        controller: ctr,
-        canSearchSource: true,
-        danmakuEnabled: true,
-        headerControl: _headerButtons([
-          (Icons.group_rounded, _showWatchParty),
-          (Icons.cast_connected_rounded, _showCast),
-          (Icons.more_horiz_rounded, _showSettings),
-        ]),
-        onPickEpisode: _showEpisodePicker,
-        hasNextEpisode: _session.hasNextEpisode,
-        onNextEpisode: _session.playNext,
-        onFullScreenChanged: (value) => _fullscreen = value,
-        showPlaybackError: _session.failure != null,
-        onAiRepair: _openAiRepair,
+        // 详情面板里改过追番状态的话，侧栏的追番胶囊要跟上。
+        onDetailClosed: _loadFollowState,
       );
     }
-    if (_session.failure != null) return _buildFailure();
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
+    return Material(
+      color: Colors.black,
+      child: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            AspectRatio(aspectRatio: 16 / 9, child: _buildPlayer()),
+            Expanded(
+              // Keep the inline panels below the video.
+              child: DefaultTabController(
+                length: 2,
+                child: Scaffold(
+                  body: Column(
+                    children: [
+                      mobileTabBar,
+                      Expanded(
+                        child: SelectionArea(
+                          child: TabBarView(
+                            physics: const BouncingScrollPhysics(),
+                            children: [
+                              RetainedTab(
+                                child: Builder(builder: _buildEpisodeTab),
+                              ),
+                              comments ??
+                                  const Center(child: Text('此视频没有关联评论')),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showMobilePanel(
+    BuildContext panel,
+    Widget Function(VoidCallback close) buildPanel,
+  ) {
+    late final PersistentBottomSheetController sheet;
+    sheet = Scaffold.of(panel).showBottomSheet(
+      (_) => GestureDetector(
+        onHorizontalDragEnd: (details) {
+          if ((details.primaryVelocity ?? 0) > 300) sheet.close();
+        },
+        child: ListenableBuilder(
+          listenable: _session,
+          builder: (_, _) => buildPanel(sheet.close),
+        ),
+      ),
+      constraints: const BoxConstraints.expand(),
+      shape: const RoundedRectangleBorder(),
+      enableDrag: false,
+      showDragHandle: false,
+      sheetAnimationStyle: MediaQuery.disableAnimationsOf(panel)
+          ? AnimationStyle.noAnimation
+          : null,
+    );
+  }
+
+  Widget _buildDetailPanel(VoidCallback close) {
+    // 贴文 content 中 `>` 之前是站点信息，之后才是简介。
+    final raw = _content.data['content'] as String?;
+    final cut = raw?.indexOf('>') ?? -1;
+    return BgmDetailPage(
+      key: ValueKey(_content.bgmInfo.subjectId),
+      subjectId: _content.bgmInfo.subjectId,
+      title: _content.title,
+      imageUrl: _content.coverImageUrl ?? '',
+      fixedSummary: cut < 0 ? raw : raw!.substring(cut + 1).trim(),
+      initialScore: _content.bgmInfo.score,
+      onClose: close,
+    );
+  }
+
+  Widget _buildDanmakuPanel(VoidCallback close) => DanmakuListSheet(
+    key: ValueKey((_content.request, _content.currPlayIndex)),
+    controller: ctr.danmaku,
+    defaultTitle: _content.title,
+    defaultEpisode: _content.currentEpisodeNumber,
+    onClose: close,
+  );
+
+  Widget _mobileTabBar(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+      child: Row(
         children: [
-          const SizedBox(
-            width: 24,
-            height: 24,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: Colors.white70,
+          Expanded(
+            child: TabBar(
+              tabAlignment: TabAlignment.start,
+              tabs: const [Text('选集'), Text('BAKA')],
+              labelPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 4,
+              ),
+              isScrollable: true,
+              labelStyle: theme.textTheme.titleMedium?.copyWith(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+              unselectedLabelStyle: theme.textTheme.titleMedium?.copyWith(
+                fontSize: 16,
+                fontWeight: FontWeight.normal,
+              ),
+              indicatorColor: primary,
+              dividerColor: Colors.transparent,
             ),
           ),
-          const SizedBox(height: 12),
-          Text(
-            _session.isMatching ? '正在自动匹配源中...' : '正在加载播放器...',
-            style: const TextStyle(color: Colors.white70, fontSize: 13),
+          const SizedBox(width: 8),
+          IconButton(
+            onPressed: () => _showEpisodePicker(downloadMode: true),
+            icon: const Icon(Icons.download_rounded, size: 20),
+            visualDensity: VisualDensity.compact,
+            color: primary,
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildEpisodeTab(BuildContext context) {
+    final content = _content;
+    final wide = MediaQuery.sizeOf(context).width > 600;
+    final header = Column(
+      children: [
+        VideoDetailCard(
+          content: content,
+          onFollowPressed: _showCollectionSheet,
+          onShowDetail: () => _showMobilePanel(context, _buildDetailPanel),
+          onShowDanmaku: () => _showMobilePanel(context, _buildDanmakuPanel),
+          danmakuController: ctr.danmaku,
+          onSourceTap: _openSourceSheet,
+          isSearching: _session.isMatching,
+        ),
+        ActiveDownloadIndicator(
+          taskIdPrefix: content.request.downloadTaskPrefix,
+        ),
+        BtProgressIndicator(torrent: content.torrent),
+        Divider(
+          height: 1,
+          indent: 16,
+          endIndent: 16,
+          color: Theme.of(context).dividerColor.withValues(alpha: 0.08),
+        ),
+      ],
+    );
+    return StatefulBuilder(
+      builder: (context, setSortState) => CustomScrollView(
+        physics: const ClampingScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(child: header),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+            sliver: SliverToBoxAdapter(
+              child: buildEpisodeToolbar(
+                context: context,
+                sortAscending: _sortAscending,
+                onSortDirectionChanged: () =>
+                    setSortState(() => _sortAscending = !_sortAscending),
+                onShowVideoList: _showEpisodePicker,
+                episodeCount: content.videoList.length,
+                updateTime: content.data['time'],
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: buildEpisodeList(
+              content: content,
+              wide: wide,
+              ascending: _sortAscending,
+              onMark: _session.quickMarkGrid
+                  ? (i) => _session.setEpisodeWatched(
+                      i,
+                      !content.isEpisodeWatched(i),
+                    )
+                  : null,
+              onEpisodeChanged: _session.switchEpisode,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlayer() {
+    final local = _content.isLocalSource;
+    if (!_session.hasOpenedMedia) {
+      if (!local) return _buildPlaybackStatus();
+      return Center(
+        child: _session.failure == null
+            ? const CircularProgressIndicator(color: Colors.white)
+            : const Text('视频打开失败', style: TextStyle(color: Colors.white)),
+      );
+    }
+    Widget button(IconData icon, VoidCallback onTap) => ScaleButton(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Icon(icon, color: Colors.white, size: 20),
+      ),
+    );
+    return BakaPlayer(
+      controller: ctr,
+      full: local,
+      canSearchSource: !local,
+      onNextEpisode: _session.nextEpisodeAction,
+      onPickEpisode: local ? null : _showEpisodePicker,
+      showPlaybackError: local || _session.failure != null,
+      onAiRepair: local ? null : _openAiRepair,
+      headerControl: Padding(
+        padding: EdgeInsets.only(right: local ? 16 : 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: local ? 8 : 12,
+          children: [
+            if (!local)
+              button(Icons.group_rounded, _showWatchParty)
+            else if (_content.videoList.length > 1)
+              button(Icons.video_library_rounded, _showEpisodePicker),
+            button(Icons.cast_connected_rounded, _showCast),
+            button(Icons.more_horiz_rounded, _showSettings),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPlaybackStatus() {
+    final failure = _session.failure;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: failure != null
+            ? [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  color: Colors.redAccent,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  failure.message,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _openSourceSheet,
+                      child: const Text('手动换源'),
+                    ),
+                    FilledButton.icon(
+                      onPressed: _openAiRepair,
+                      icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                      label: const Text('AI 修复'),
+                    ),
+                  ],
+                ),
+              ]
+            : [
+                const SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white70,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  _session.isMatching ? '正在自动匹配源中...' : '正在加载播放器...',
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+              ],
       ),
     );
   }
