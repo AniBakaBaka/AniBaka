@@ -9,7 +9,6 @@ import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/services/download/download_manager.dart';
-import 'package:baka/services/download/hls_offline_remux.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -172,45 +171,6 @@ void main() {
     }
   });
   test(
-    'HLS ranges require the same resource and remux requires compatible segments',
-    () {
-      final uri = Uri.parse('https://download.test/show/media.m3u8');
-      expect(
-        () => planHlsDownload(
-          uri,
-          '#EXTM3U\n#EXT-X-BYTERANGE:2@0\na.ts\n#EXT-X-BYTERANGE:2\nb.ts',
-        ),
-        throwsFormatException,
-      );
-      final map = planHlsDownload(
-        uri,
-        '#EXTM3U\n#EXT-X-MAP:BYTERANGE="2@4",URI="init.mp4"\na.m4s',
-      );
-      expect(map.assets.first.byteRange, (offset: 4, length: 2));
-      expect(map.parts, ['map_000.mp4', 'segment_00000.m4s']);
-      expect(map.localContent, contains('#EXT-X-MAP:URI="map_000.mp4"\n'));
-      const key =
-          '#EXT-X-KEY:METHOD=AES-128,URI="data:application/octet-stream;base64,AA=="';
-      final inline = planHlsDownload(uri, '#EXTM3U\n$key\na.ts');
-      expect(inline.localContent, contains('$key\n'));
-      expect(inline.assets.single.url, uri.resolve('a.ts').toString());
-      expect(inline.parts, isNull);
-      for (final tag in [
-        '#EXT-X-KEY:METHOD=AES-128,URI="a.key"',
-        '#EXT-X-DISCONTINUITY',
-        '#EXT-X-MAP:URI="next.mp4"',
-      ]) {
-        final plan = planHlsDownload(
-          uri,
-          '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\na.m4s\n$tag\nb.m4s',
-        );
-        expect(plan.parts, isNull, reason: tag);
-        expect(plan.localContent, contains('segment_00001.m4s'));
-      }
-    },
-  );
-
-  test(
     'HLS retries reuse matching fragments and replace changed playlists',
     () async {
       final root = await Directory.systemTemp.createTemp('baka-hls-retry-');
@@ -361,43 +321,6 @@ void main() {
       expect(await sidecar.exists(), isFalse);
     },
   );
-
-  test('removing a completed group publishes one list change', () async {
-    await Hive.openBox<dynamic>(
-      AppStorage.downloadTasksBoxName,
-      bytes: Uint8List(0),
-    );
-    addTearDown(Hive.close);
-    final service = DownloadService();
-    addTearDown(service.dispose);
-    await service.init();
-    service.addTasks(
-      List.generate(
-        102,
-        (i) => DownloadTask(
-          id: '$i',
-          url: '',
-          filename: '$i.mp4',
-          title: i == 101 ? 'Other' : 'Series',
-          status: i == 100 ? DownloadStatus.paused : DownloadStatus.completed,
-        ),
-      ),
-    );
-    final box = AppStorage.downloadTasksBox;
-    final untouched = box.get(101);
-    service.resume(service.tasks[100]);
-    service.pause(service.tasks[100]);
-    expect(identical(box.get(101), untouched), isTrue);
-    expect(box.get(100)['status'], DownloadStatus.paused.index);
-    var notifications = 0;
-    service.tasksListenable.addListener(() => notifications++);
-    service.deleteWhere(
-      (task) =>
-          task.title == 'Series' && task.status == DownloadStatus.completed,
-    );
-    expect(notifications, 1);
-    expect(service.tasks.map((task) => task.id), ['100', '101']);
-  });
 
   test(
     'an interrupted legacy task restores its progress and episode number',

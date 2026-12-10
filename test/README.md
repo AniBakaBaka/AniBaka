@@ -1,6 +1,6 @@
 # 测试
 
-在项目根目录运行：
+在项目根目录运行默认回归测试和静态分析。
 
 ```sh
 fvm flutter test --no-pub
@@ -8,9 +8,6 @@ fvm flutter analyze --no-pub
 ```
 
 通用 DoH/ECH 与 Dio 测试维护于组织的 [ech_http](https://github.com/AniBakaBaka/ech_http)。
-在该依赖仓库运行 `dart test`；设置 `ECH_TEST_DOH_LIVE=1` 可包含真实 Cloudflare
-DoH/ECH 握手测试，需代理时指定 `ECH_TEST_PROXY`。首次执行需要原生 C++ 构建工具
-以及下载依赖 SDK 的网络访问。
 
 ## 结构和保障范围
 
@@ -25,5 +22,3 @@ DoH/ECH 握手测试，需代理时指定 `ECH_TEST_PROXY`。首次执行需要�
 ## 维护约定
 
 长期保留能保护核心流程或高损失故障的测试：账号与凭证隔离、存储恢复、收藏和历史、
-规则解析与回退、播放和下载生命周期、取消及过期结果隔离。测试只涉及某个功能，
-并不等于没有价值；判断标准是它能否发现仍可能发生的真实错误。

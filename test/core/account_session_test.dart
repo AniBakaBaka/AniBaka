@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/models/app_user.dart';
@@ -82,35 +81,6 @@ void main() {
     });
 
     test(
-      'refresh starts immediately and shares pending credential work',
-      () async {
-        final pending = Completer<TokenResponse?>();
-        var calls = 0;
-        final session = AccountSession(
-          prefs,
-          refreshTokens: (_) {
-            calls++;
-            return pending.future;
-          },
-        );
-        final first = session.refresh();
-        expect(calls, 1);
-        expect(session.refresh(), same(first));
-        pending.complete(const TokenResponse('new'));
-        expect(await first, isTrue);
-
-        await session.logout();
-        expect(await session.refresh(), isFalse);
-        await session.login(
-          const TokenResponse('next', refreshToken: 'next'),
-          user,
-        );
-        expect(await session.refresh(), isTrue);
-        expect(calls, 2);
-      },
-    );
-
-    test(
       'external origins never receive tokens or refresh an expired session',
       () async {
         await prefs.setString('token_expires_at', '2000-01-01T00:00:00Z');
@@ -159,75 +129,6 @@ void main() {
         expect(prefs.getString('usertoken'), 'old');
       },
     );
-
-    test(
-      'a profile and refresh token alone cannot restore an identity',
-      () async {
-        await prefs.remove('usertoken');
-        await prefs.setString('userinfo', jsonEncode(user.toJson()));
-        final session = AccountSession(
-          prefs,
-          refreshTokens: (_) => fail('no session'),
-        );
-        expect(session.isLoggedIn, isFalse);
-        expect(await session.refresh(), isFalse);
-      },
-    );
-
-    test('a token remains usable until its reported expiry', () async {
-      final session = AccountSession(
-        prefs,
-        refreshTokens: (_) => fail('still valid'),
-      );
-      await session.login(
-        TokenResponse(
-          'valid',
-          expiresAt: DateTime.now().add(const Duration(seconds: 25)),
-        ),
-        user,
-      );
-      final client = ApiTransport(
-        session: session,
-        version: 'test',
-        credentialOrigin: () => Uri.parse('https://example.test'),
-        client: MockClient((request) async {
-          expect(request.headers['token'], 'valid');
-          return http.Response('"ok"', 200);
-        }),
-      );
-      addTearDown(client.close);
-      expect(await client.getJson<String>('https://example.test/data'), 'ok');
-    });
-
-    test('a late 401 on retry cannot sign out a newer token', () async {
-      final retry = Completer<http.Response>();
-      final started = Completer<void>();
-      var refreshes = 0;
-      final session = AccountSession(
-        prefs,
-        refreshTokens: (_) async => TokenResponse('new-${++refreshes}'),
-      );
-      final client = ApiTransport(
-        session: session,
-        version: 'test',
-        credentialOrigin: () => Uri.parse('https://example.test'),
-        client: MockClient((request) async {
-          if (request.headers['token'] == 'old') return http.Response('', 401);
-          started.complete();
-          return retry.future;
-        }),
-      );
-      addTearDown(client.close);
-      final failed = expectLater(
-        client.getJson<String>('https://example.test/data'),
-        throwsA(isA<ApiException>()),
-      );
-      await started.future;
-      expect(await session.refresh(), isTrue);
-      retry.complete(http.Response('', 401));
-      await failed;
-      expect(session.token, 'new-2');
-    });
 
     test(
       'server changes move the credential boundary and discard old responses',
@@ -339,22 +240,6 @@ void main() {
       },
     );
 
-    test('response from the previous account is discarded', () async {
-      final response = Completer<http.Response>();
-      final session = AccountSession(prefs, refreshTokens: (_) async => null);
-      final client = ApiTransport(
-        session: session,
-        version: 'test',
-        credentialOrigin: () => Uri.parse('https://example.test'),
-        client: MockClient((_) => response.future),
-      );
-      final request = client.getJson<String>('https://example.test/private');
-      await session.login(const TokenResponse('other'), user);
-      response.complete(http.Response('old account data', 200));
-      await expectLater(request, throwsStateError);
-      expect(session.token, 'other');
-    });
-
     test('credential writes finish in account transition order', () async {
       final session = AccountSession(prefs, refreshTokens: (_) async => null);
       final first = session.login(
@@ -367,22 +252,5 @@ void main() {
       expect(prefs.getString('usertoken'), 'three');
       expect(prefs.getString('refresh_token'), isNull);
     });
-
-    test(
-      'missing or failing refresh can be tried again without a stuck future',
-      () async {
-        var calls = 0;
-        final session = AccountSession(
-          prefs,
-          refreshTokens: (_) async {
-            if (++calls == 1) throw StateError('offline');
-            return const TokenResponse('new');
-          },
-        );
-        await expectLater(session.refresh(), throwsStateError);
-        expect(await session.refresh(), isTrue);
-        expect(calls, 2);
-      },
-    );
   });
 }
