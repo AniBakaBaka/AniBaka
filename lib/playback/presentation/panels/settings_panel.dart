@@ -173,7 +173,7 @@ Future<void> showPlayerSettingsPanel(BuildContext context, Widget child) {
   );
 }
 
-PageRoute<void> _panelRoute(Widget child) => PageRouteBuilder<void>(
+PageRoute<T> _panelRoute<T>(Widget child) => PageRouteBuilder<T>(
   // Keep the previous page alive but offstage, so its translucent surface and
   // controls cannot show through the current page, even during a transition.
   pageBuilder: (_, _, _) => child,
@@ -279,6 +279,18 @@ class PanelContainer extends StatelessWidget {
     this.actions = const [],
     super.key,
   });
+
+  PanelContainer.list({
+    required this.title,
+    required List<Widget> children,
+    this.actions = const [],
+    super.key,
+  }) : child = Builder(
+         builder: (context) => ListView(
+           padding: playerPanelContentPadding(context),
+           children: children,
+         ),
+       );
 
   @override
   Widget build(BuildContext context) {
@@ -442,25 +454,27 @@ class PanelSectionTitle extends StatelessWidget {
   const PanelSectionTitle(this.title, {super.key});
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: isBottomPlayerPanel(context)
-        ? const EdgeInsets.fromLTRB(8, 0, 8, 6)
-        : EdgeInsets.only(bottom: isCompactPlayerPanel(context) ? 4 : 8),
-    child: Text(
-      title,
-      style: TextStyle(
-        color: isBottomPlayerPanel(context)
-            ? Theme.of(context).colorScheme.primary
-            : Colors.white,
-        fontSize: isBottomPlayerPanel(context)
-            ? 15
-            : isCompactPlayerPanel(context)
-            ? 14
-            : 16,
-        fontWeight: FontWeight.w700,
+  Widget build(BuildContext context) {
+    final bottom = isBottomPlayerPanel(context);
+    final compact = isCompactPlayerPanel(context);
+    return Padding(
+      padding: bottom
+          ? const EdgeInsets.fromLTRB(8, 0, 8, 6)
+          : EdgeInsets.only(bottom: compact ? 4 : 8),
+      child: Text(
+        title,
+        style: TextStyle(
+          color: bottom ? Theme.of(context).colorScheme.primary : Colors.white,
+          fontSize: bottom
+              ? 15
+              : compact
+              ? 14
+              : 16,
+          fontWeight: FontWeight.w700,
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class PanelSettingsGroup extends StatelessWidget {
@@ -474,20 +488,66 @@ class PanelSettingsGroup extends StatelessWidget {
     super.key,
   });
 
+  static PanelSettingsGroup options<T>(
+    BuildContext context, {
+    required Map<T, String> options,
+    required T selected,
+    required ValueChanged<T> onSelected,
+    String? Function(T)? subtitle,
+  }) {
+    final compact = isCompactPlayerPanel(context);
+    return PanelSettingsGroup(
+      separated: true,
+      children: options.entries.map((entry) {
+        final checked = selected == entry.key;
+        final description = subtitle?.call(entry.key);
+        return Semantics(
+          selected: checked,
+          inMutuallyExclusiveGroup: true,
+          child: ListTile(
+            selected: checked,
+            dense: compact,
+            minTileHeight: 44,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(Radius.circular(20)),
+            ),
+            title: Text(entry.value),
+            subtitle: description == null ? null : Text(description),
+            trailing: Icon(
+              checked ? Icons.check_circle_rounded : Icons.circle_outlined,
+            ),
+            onTap: () => onSelected(entry.key),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final bottom = isBottomPlayerPanel(context);
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: separated
+      spacing: !bottom && separated
+          ? (isCompactPlayerPanel(context) ? 4 : 8)
+          : 0,
+      children: bottom && separated
           ? [
               for (final (index, child) in children.indexed) ...[
-                if (index > 0) const _PanelDivider(),
+                if (index > 0)
+                  Divider(
+                    height: 12,
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.outlineVariant.withValues(alpha: 0.4),
+                  ),
                 child,
               ],
             ]
           : children,
     );
-    if (!isBottomPlayerPanel(context)) return content;
+    if (!bottom) return content;
     return Material(
       color: Theme.of(context).colorScheme.surfaceContainerHigh,
       borderRadius: BorderRadius.circular(borderRadius),
@@ -498,136 +558,6 @@ class PanelSettingsGroup extends StatelessWidget {
       ),
     );
   }
-}
-
-class _PanelDivider extends StatelessWidget {
-  const _PanelDivider();
-
-  @override
-  Widget build(BuildContext context) => isBottomPlayerPanel(context)
-      ? Divider(
-          height: 12,
-          color: Theme.of(
-            context,
-          ).colorScheme.outlineVariant.withValues(alpha: 0.4),
-        )
-      : SizedBox(height: isCompactPlayerPanel(context) ? 4 : 8);
-}
-
-/// 面板里的下拉选择行，窄屏和长选项也能保持在面板内。
-class PanelSelectTile<T> extends StatelessWidget {
-  final String title;
-  final T value;
-  final Map<T, String> options;
-  final ValueChanged<T>? onChanged;
-  const PanelSelectTile({
-    required this.title,
-    required this.value,
-    required this.options,
-    this.onChanged,
-    super.key,
-  });
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 4),
-    child: Row(
-      children: [
-        Expanded(
-          flex: 2,
-          child: Text(
-            title,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          flex: 3,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: ShapeDecoration(
-              color: Theme.of(
-                context,
-              ).colorScheme.secondaryContainer.withValues(alpha: 0.66),
-              shape: const StadiumBorder(),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<T>(
-                value: value,
-                isExpanded: true,
-                dropdownColor: const Color(0xFF202833),
-                borderRadius: BorderRadius.circular(20),
-                icon: const Icon(
-                  Icons.expand_more_rounded,
-                  color: Colors.white70,
-                  size: 20,
-                ),
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Colors.white,
-                  fontSize: 14,
-                ),
-                items: [
-                  for (final option in options.entries)
-                    DropdownMenuItem<T>(
-                      value: option.key,
-                      child: Text(
-                        option.value,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: onChanged == null
-                    ? null
-                    : (next) {
-                        if (next != null) onChanged!(next);
-                      },
-              ),
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-/// 面板内的单选项行：点下去立刻生效，右侧标记当前值。
-class PanelOptionTile extends StatelessWidget {
-  final String title;
-  final String? subtitle;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const PanelOptionTile({
-    required this.title,
-    required this.selected,
-    required this.onTap,
-    this.subtitle,
-    super.key,
-  });
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-    selected: selected,
-    inMutuallyExclusiveGroup: true,
-    child: ListTile(
-      selected: selected,
-      dense: isCompactPlayerPanel(context),
-      minTileHeight: 44,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: Text(title),
-      subtitle: subtitle == null ? null : Text(subtitle!),
-      trailing: Icon(
-        selected ? Icons.check_circle_rounded : Icons.circle_outlined,
-      ),
-      onTap: onTap,
-    ),
-  );
 }
 
 class PanelSwitchTile extends StatelessWidget {
@@ -653,5 +583,85 @@ class PanelSwitchTile extends StatelessWidget {
     minTileHeight: 44,
     contentPadding: EdgeInsets.zero,
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+  );
+}
+
+class PanelNavigationTile extends StatelessWidget {
+  const PanelNavigationTile({
+    required this.title,
+    required this.onTap,
+    this.value,
+    super.key,
+  });
+
+  final String title;
+  final String? value;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    title: Text(title),
+    subtitle: value == null ? null : Text(value!),
+    trailing: const Icon(Icons.chevron_right_rounded),
+    enabled: onTap != null,
+    onTap: onTap,
+    dense: isCompactPlayerPanel(context),
+    minTileHeight: 44,
+    contentPadding: EdgeInsets.zero,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+  );
+}
+
+class PanelSelectTile<T> extends StatefulWidget {
+  const PanelSelectTile({
+    required this.title,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+    super.key,
+  });
+
+  final String title;
+  final T value;
+  final Map<T, String> options;
+  final ValueChanged<T>? onChanged;
+
+  @override
+  State<PanelSelectTile<T>> createState() => _PanelSelectTileState<T>();
+}
+
+class _PanelSelectTileState<T> extends State<PanelSelectTile<T>> {
+  Future<void> _pick() async {
+    final tile = widget;
+    final selected = await Navigator.of(context).push<T>(
+      _panelRoute<T>(
+        Builder(
+          builder: (context) => PanelContainer.list(
+            title: tile.title,
+            children: [
+              PanelSettingsGroup.options(
+                context,
+                options: tile.options,
+                selected: tile.value,
+                onSelected: Navigator.of(context).pop<T>,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (mounted &&
+        selected != null &&
+        selected != widget.value &&
+        widget.options.containsKey(selected)) {
+      widget.onChanged?.call(selected);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PanelNavigationTile(
+    title: widget.title,
+    value: widget.options[widget.value] ?? '${widget.value}',
+    onTap: widget.onChanged == null ? null : _pick,
   );
 }

@@ -14,24 +14,26 @@ Future<void> showPlaybackEffects(
   required Future<Uint8List?> Function() captureFrame,
 }) => showPlayerSettingsPanel(
   context,
-  PanelContainer(
+  PanelContainer.list(
     title: '画质增强',
-    child: Builder(
-      builder: (context) => ListView(
-        padding: playerPanelContentPadding(context),
-        children: [
-          VideoEnhancementSettings(
-            playback: playback,
-            captureFrame: captureFrame,
-          ),
-        ],
+    children: [
+      VideoEnhancementSettings(
+        inPlayerPanel: true,
+        playback: playback,
+        captureFrame: captureFrame,
       ),
-    ),
+    ],
   ),
 );
 
 class VideoEnhancementSettings extends StatelessWidget {
-  const VideoEnhancementSettings({super.key, this.playback, this.captureFrame});
+  const VideoEnhancementSettings({
+    super.key,
+    this.inPlayerPanel = false,
+    this.playback,
+    this.captureFrame,
+  });
+  final bool inPlayerPanel;
   final AnimeJaNaiPlayback? playback;
   final Future<Uint8List?> Function()? captureFrame;
 
@@ -54,8 +56,23 @@ class VideoEnhancementSettings extends StatelessWidget {
     for (final v in AnimeJaNaiInterpolationMode.values) v: v.label,
   };
 
-  Widget _toggle(String title, bool value, ValueChanged<bool>? changed) =>
-      SwitchListTile(title: Text(title), value: value, onChanged: changed);
+  Widget _section(
+    BuildContext context, {
+    required String title,
+    required List<Widget> children,
+  }) {
+    if (!inPlayerPanel) {
+      return SettingsSection(title: title, children: children);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PanelSectionTitle(title),
+        PanelSettingsGroup(separated: true, children: children),
+        SizedBox(height: isCompactPlayerPanel(context) ? 12 : 24),
+      ],
+    );
+  }
 
   Widget _select<T>({
     required IconData icon,
@@ -63,23 +80,25 @@ class VideoEnhancementSettings extends StatelessWidget {
     required T value,
     required Map<T, String> options,
     required ValueChanged<T>? onChanged,
-  }) => playback != null
-      ? Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: PanelSelectTile<T>(
-            title: title,
-            value: value,
-            options: options,
-            onChanged: onChanged,
-          ),
+  }) => inPlayerPanel
+      ? PanelSelectTile(
+          title: title,
+          value: value,
+          options: options,
+          onChanged: onChanged,
         )
-      : SettingsSelectTile<T>(
+      : SettingsSelectTile(
           icon: icon,
           title: title,
           value: value,
           options: options,
           onChanged: onChanged,
         );
+
+  Widget _toggle(String title, bool value, ValueChanged<bool>? changed) =>
+      inPlayerPanel
+      ? PanelSwitchTile(title: title, value: value, onChanged: changed)
+      : SwitchListTile(title: Text(title), value: value, onChanged: changed);
 
   @override
   Widget build(BuildContext context) {
@@ -123,7 +142,8 @@ class VideoEnhancementSettings extends StatelessWidget {
 
   Widget _animeSection(BuildContext context) {
     final playback = this.playback;
-    return SettingsSection(
+    return _section(
+      context,
       title: 'AnimeJaNai',
       children: [
         _toggle('启用', _anime.enabled, _anime.busy ? null : _anime.setEnabled),
@@ -183,7 +203,7 @@ class VideoEnhancementSettings extends StatelessWidget {
         ),
         for (final adjustment in AnimeJaNaiAdjustment.values)
           SettingsSliderTile(
-            icon: Icons.tune_rounded,
+            icon: inPlayerPanel ? null : Icons.tune_rounded,
             title: adjustment.label,
             value: _anime.picture[adjustment],
             min: adjustment.min,
@@ -195,10 +215,8 @@ class VideoEnhancementSettings extends StatelessWidget {
                 : (v) => _anime.adjustPicture(adjustment, v),
           ),
         if (playback != null && captureFrame != null)
-          ListTile(
-            leading: const Icon(Icons.compare_rounded),
-            title: const Text('同帧对比'),
-            enabled: playback.status.active,
+          PanelNavigationTile(
+            title: '同帧对比',
             onTap: playback.status.active
                 ? () => _compare(context, playback)
                 : null,

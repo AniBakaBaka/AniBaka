@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'package:baka/api/bgm.dart';
@@ -15,11 +17,15 @@ class DanmakuListSheet extends StatefulWidget {
   final int? defaultEpisode;
   final bool initialShowSearch;
 
+  /// Closes the inline player panel when opened below the video.
+  final VoidCallback? onClose;
+
   const DanmakuListSheet({
     required this.controller,
     this.defaultTitle,
     this.defaultEpisode,
     this.initialShowSearch = false,
+    this.onClose,
     super.key,
   });
 
@@ -48,15 +54,12 @@ class DanmakuListSheet extends StatefulWidget {
 class _DanmakuListSheetState extends State<DanmakuListSheet> {
   final _searchController = TextEditingController();
   late bool _showSearch;
-  bool _isSearching = false;
-  String? _searchError;
-  List<BgmInfo> _searchResults = const [];
+  Future<List<BgmInfo>>? _search;
   BgmInfo? _selectedSubject;
   Future<List<int>>? _episodes;
   ({int subject, int episode, SourceOperation token})? _loading;
   BgmInfo? _matchedSubject;
   int? _matchedEpisode;
-  int _searchRequest = 0;
 
   @override
   void initState() {
@@ -73,46 +76,13 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
     super.dispose();
   }
 
-  Future<void> _doSearch(String keyword) async {
+  void _doSearch(String keyword) {
     final clean = keyword.trim();
     if (clean.isEmpty) return;
-    final request = ++_searchRequest;
     setState(() {
-      _isSearching = true;
-      _searchError = null;
-      _searchResults = const [];
       _selectedSubject = null;
       _episodes = null;
-    });
-    try {
-      final results = await searchBgmSubjects(clean);
-      if (!mounted || request != _searchRequest) return;
-      setState(() {
-        _searchResults = results;
-        _isSearching = false;
-        _searchError = results.isEmpty ? '未找到相关番剧' : null;
-      });
-      if (results.isNotEmpty) _selectSubject(results.first);
-    } catch (e) {
-      if (!mounted || request != _searchRequest) return;
-      setState(() {
-        _isSearching = false;
-        _searchError = '搜索失败: $e';
-      });
-    }
-  }
-
-  void _selectSubject(BgmInfo subject) {
-    if (_selectedSubject?.subjectId == subject.subjectId) return;
-    setState(() {
-      _selectedSubject = subject;
-      // The API already caches and deduplicates episode requests.
-      _episodes = getBgmEpisodes(subject.subjectId!).then(
-        (episodes) => [
-          for (final sort in episodes.map((ep) => ep['sort'] as num))
-            if (sort > 0 && sort == sort.truncate()) sort.toInt(),
-        ],
-      );
+      _search = searchBgmSubjects(clean)..ignore();
     });
   }
 
@@ -151,16 +121,18 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
     }
   }
 
-  void _toggleSearch() {
+  void _toggleSearch(AsyncSnapshot<List<BgmInfo>> search) {
     setState(() => _showSearch = !_showSearch);
-    if (_showSearch && _searchResults.isEmpty && !_isSearching) {
+    if (_showSearch &&
+        search.connectionState != ConnectionState.waiting &&
+        (search.data?.isEmpty ?? true)) {
       _doSearch(_searchController.text);
     }
   }
 
-  static const _muted = Color(0xFFB9C3CE);
-  static const _sectionStyle = TextStyle(
-    color: Colors.white,
+  Color get _muted => Theme.of(context).colorScheme.onSurfaceVariant;
+  TextStyle get _sectionStyle => TextStyle(
+    color: Theme.of(context).colorScheme.onSurface,
     fontSize: 16,
     fontWeight: FontWeight.w700,
   );
@@ -186,134 +158,141 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => FutureBuilder<List<BgmInfo>>(
+    future: _search,
+    builder: (context, search) => _buildPanel(search),
+  );
+
+  Widget _buildPanel(AsyncSnapshot<List<BgmInfo>> search) {
     final matchedTitle =
         _matchedSubject?.nameCn ??
         _matchedSubject?.name ??
         widget.defaultTitle ??
         '未指定番剧';
     final matchedEpisode = _matchedEpisode ?? widget.defaultEpisode;
-    return PanelContainer(
-      title: '弹幕管理',
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('当前匹配', style: TextStyle(color: _muted, fontSize: 14)),
-            const SizedBox(height: 8),
-            Text(
-              '$matchedTitle · ${matchedEpisode == null ? "未指定集数" : "第 ${matchedEpisode.toString().padLeft(2, '0')} 话"}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: _sectionStyle.copyWith(height: 1.5),
+    final colors = Theme.of(context).colorScheme;
+    final header = SliverToBoxAdapter(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('当前匹配', style: TextStyle(color: _muted, fontSize: 14)),
+          const SizedBox(height: 8),
+          Text(
+            '$matchedTitle · ${matchedEpisode == null ? "未指定集数" : "第 ${matchedEpisode.toString().padLeft(2, '0')} 话"}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: _sectionStyle.copyWith(height: 1.5),
+          ),
+          const SizedBox(height: 8),
+          ListenableBuilder(
+            listenable: widget.controller,
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.controller.loadStatus,
+                  style: TextStyle(color: _muted, fontSize: 14),
+                ),
+                if (widget.controller.loading)
+                  const LinearProgressIndicator(semanticsLabel: '正在加载弹幕'),
+              ],
             ),
-            const SizedBox(height: 8),
-            ListenableBuilder(
-              listenable: widget.controller,
-              builder: (context, _) => Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    widget.controller.loadStatus,
-                    style: const TextStyle(color: _muted, fontSize: 14),
-                  ),
-                  if (widget.controller.loading)
-                    const LinearProgressIndicator(semanticsLabel: '正在加载弹幕'),
-                ],
-              ),
-            ),
-            const Divider(height: 40, color: Color(0xFF384452)),
-            ListenableBuilder(
-              listenable: widget.controller,
-              builder: (context, _) => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      const Expanded(child: Text('时间偏移', style: _sectionStyle)),
-                      TextButton(
-                        onPressed: () => widget.controller.setTimeOffset(0),
-                        child: const Text('重置'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      _buildOffsetButton(-0.5),
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              '${widget.controller.timeOffset.toStringAsFixed(1)}s',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.w700,
-                                fontFeatures: [FontFeature.tabularFigures()],
-                              ),
+          ),
+          Divider(height: 40, color: colors.outlineVariant),
+          ListenableBuilder(
+            listenable: widget.controller,
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: Text('时间偏移', style: _sectionStyle)),
+                    TextButton(
+                      onPressed: () => widget.controller.setTimeOffset(0),
+                      child: const Text('重置'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    _buildOffsetButton(-0.5),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '${widget.controller.timeOffset.toStringAsFixed(1)}s',
+                            style: TextStyle(
+                              color: colors.onSurface,
+                              fontSize: 24,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ),
                       ),
-                      _buildOffsetButton(0.5),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    '负值提前，正值延后',
-                    style: TextStyle(color: _muted, fontSize: 13),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 40, color: Color(0xFF384452)),
-            Semantics(
-              expanded: _showSearch,
-              child: InkWell(
-                onTap: _toggleSearch,
-                borderRadius: BorderRadius.circular(12),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('手动检索', style: _sectionStyle),
-                            SizedBox(height: 8),
-                            Text(
-                              '匹配不正确时，重新选择番剧与集数',
-                              style: TextStyle(color: _muted, fontSize: 13),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Icon(
-                        _showSearch
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        color: Colors.white,
-                      ),
-                    ],
-                  ),
+                    ),
+                    _buildOffsetButton(0.5),
+                  ],
                 ),
+                const SizedBox(height: 12),
+                Text(
+                  '负值提前，正值延后',
+                  style: TextStyle(color: _muted, fontSize: 13),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 40, color: colors.outlineVariant),
+          Semantics(
+            expanded: _showSearch,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              onTap: () => _toggleSearch(search),
+              title: Text('手动检索', style: _sectionStyle),
+              subtitle: Text(
+                '匹配不正确时，重新选择番剧与集数',
+                style: TextStyle(color: _muted, fontSize: 13),
+              ),
+              trailing: Icon(
+                _showSearch
+                    ? Icons.expand_less_rounded
+                    : Icons.expand_more_rounded,
               ),
             ),
-            if (_showSearch) ...[
-              const SizedBox(height: 8),
-              _buildSearchPanel(),
-            ],
-          ],
-        ),
+          ),
+          if (_showSearch) const SizedBox(height: 8),
+        ],
       ),
+    );
+    final body = CustomScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+          sliver: SliverMainAxisGroup(
+            slivers: [header, if (_showSearch) ..._searchSlivers(search)],
+          ),
+        ),
+      ],
+    );
+    final close = widget.onClose;
+    if (close == null) return PanelContainer(title: '弹幕管理', child: body);
+    return Scaffold(
+      primary: false,
+      resizeToAvoidBottomInset: false,
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        primary: false,
+        title: const Text('弹幕管理'),
+        actions: [CloseButton(onPressed: close)],
+      ),
+      body: SafeArea(top: false, child: body),
     );
   }
 
@@ -327,20 +306,33 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
     ),
   );
 
-  Widget _buildSearchPanel() {
-    final subject = _selectedSubject;
+  List<Widget> _searchSlivers(AsyncSnapshot<List<BgmInfo>> search) {
+    final done = search.connectionState == ConnectionState.done;
+    final results = done ? search.data ?? const <BgmInfo>[] : const <BgmInfo>[];
+    final searching = search.connectionState == ConnectionState.waiting;
+    final subject = _selectedSubject ?? results.firstOrNull;
+    if (subject != null) {
+      _episodes ??= getBgmEpisodes(subject.subjectId!).then(
+        (episodes) => [
+          for (final ep in episodes)
+            if (ep['sort'] case final num sort
+                when sort > 0 && sort == sort.truncate())
+              sort.toInt(),
+        ],
+      )..ignore();
+    }
     final colors = Theme.of(context).colorScheme;
-    return Column(
+    final form = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         TextField(
           controller: _searchController,
           textInputAction: TextInputAction.search,
           onSubmitted: _doSearch,
-          style: const TextStyle(color: Colors.white, fontSize: 15),
+          style: TextStyle(color: colors.onSurface, fontSize: 15),
           decoration: InputDecoration(
             hintText: '输入番剧名称搜索...',
-            hintStyle: const TextStyle(color: _muted),
+            hintStyle: TextStyle(color: _muted),
             filled: true,
             fillColor: colors.secondaryContainer.withValues(alpha: 0.66),
             contentPadding: const EdgeInsets.symmetric(
@@ -369,7 +361,7 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
                 ),
                 IconButton(
                   tooltip: '检索',
-                  onPressed: _isSearching
+                  onPressed: searching
                       ? null
                       : () => _doSearch(_searchController.text),
                   icon: const Icon(Icons.search),
@@ -378,41 +370,47 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
             ),
           ),
         ),
-        if (_isSearching)
+        if (searching)
           const Padding(
             padding: EdgeInsets.only(top: 12),
             child: LinearProgressIndicator(semanticsLabel: '正在检索番剧'),
           ),
-        if (_searchError != null)
+        if (done && results.isEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              _searchError!,
+              search.hasError ? '搜索失败: ${search.error}' : '未找到相关番剧',
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ),
-        if (_searchResults.isNotEmpty) ...[
+        if (results.isNotEmpty) ...[
           const SizedBox(height: 12),
           ClipRRect(
             borderRadius: BorderRadius.circular(12),
             child: Material(
-              color: Colors.white.withValues(alpha: 0.025),
+              color: colors.onSurface.withValues(alpha: 0.025),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 224),
                 child: ListView.separated(
                   primary: false,
                   shrinkWrap: true,
                   padding: EdgeInsets.zero,
-                  itemCount: _searchResults.length,
+                  itemCount: results.length,
                   separatorBuilder: (_, _) =>
-                      const Divider(height: 1, color: Color(0xFF384452)),
+                      Divider(height: 1, color: colors.outlineVariant),
                   itemBuilder: (context, index) {
-                    final item = _searchResults[index];
+                    final item = results[index];
                     final selected = subject?.subjectId == item.subjectId;
                     return Semantics(
                       selected: selected,
                       child: ListTile(
-                        onTap: () => _selectSubject(item),
+                        onTap: () {
+                          if (selected) return;
+                          setState(() {
+                            _selectedSubject = item;
+                            _episodes = null;
+                          });
+                        },
                         selected: selected,
                         selectedTileColor: colors.primary.withValues(
                           alpha: 0.16,
@@ -434,8 +432,8 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
                           item.nameCn ?? item.name ?? '未知',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: colors.onSurface,
                             fontSize: 15,
                           ),
                         ),
@@ -449,90 +447,107 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
         ],
         if (subject != null) ...[
           const SizedBox(height: 20),
-          const Text(
+          Text(
             '选择集数',
             style: TextStyle(
-              color: Colors.white,
+              color: colors.onSurface,
               fontSize: 14,
               fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 12),
-          FutureBuilder<List<int>>(
-            future: _episodes,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return const LinearProgressIndicator(semanticsLabel: '正在加载集数');
-              }
-              if (snapshot.hasError) return const Text('剧集加载失败');
-              final episodes = snapshot.data ?? const [];
-              if (episodes.isEmpty) return const Text('暂无集数信息');
-              final matchesSubject = _matchedSubject != null
-                  ? _matchedSubject!.subjectId == subject.subjectId
-                  : subject.searchTitles.contains(widget.defaultTitle?.trim());
-              final selected = matchesSubject
-                  ? _matchedEpisode ?? widget.defaultEpisode
-                  : null;
-              return LayoutBuilder(
-                builder: (context, constraints) {
-                  final minWidth =
-                      64 * MediaQuery.textScalerOf(context).scale(14) / 14;
-                  final columns = ((constraints.maxWidth + 8) / (minWidth + 8))
-                      .floor()
-                      .clamp(1, 6);
-                  final width =
-                      (constraints.maxWidth - (columns - 1) * 8) / columns;
-                  return Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final episode in episodes)
-                        _buildEpisodeButton(
-                          subject,
-                          episode,
-                          width,
-                          selected == episode,
-                        ),
-                    ],
-                  );
-                },
-              );
-            },
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            '点击集数即可重新关联弹幕',
-            style: TextStyle(color: _muted, fontSize: 13),
-          ),
         ],
       ],
     );
+    return [
+      SliverToBoxAdapter(child: form),
+      if (subject != null) ...[
+        FutureBuilder<List<int>>(
+          future: _episodes,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const SliverToBoxAdapter(
+                child: LinearProgressIndicator(semanticsLabel: '正在加载集数'),
+              );
+            }
+            if (snapshot.hasError) {
+              return const SliverToBoxAdapter(child: Text('剧集加载失败'));
+            }
+            final episodes = snapshot.requireData;
+            if (episodes.isEmpty) {
+              return const SliverToBoxAdapter(child: Text('暂无集数信息'));
+            }
+            final matchesSubject = _matchedSubject != null
+                ? _matchedSubject!.subjectId == subject.subjectId
+                : subject.searchTitles.contains(widget.defaultTitle?.trim());
+            final selected = matchesSubject
+                ? _matchedEpisode ?? widget.defaultEpisode
+                : null;
+            return SliverLayoutBuilder(
+              builder: (context, constraints) {
+                final label = Theme.of(context).textTheme.labelLarge;
+                final fontSize = label?.fontSize ?? 14;
+                final textSize = MediaQuery.textScalerOf(
+                  context,
+                ).scale(fontSize);
+                final minWidth = 64 * textSize / fontSize;
+                final columns =
+                    ((constraints.crossAxisExtent + 8) / (minWidth + 8))
+                        .floor()
+                        .clamp(1, 6);
+                return SliverGrid.builder(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 8,
+                    mainAxisExtent: math.max(
+                      kMinInteractiveDimension,
+                      textSize * (label?.height ?? 1) + 24,
+                    ),
+                  ),
+                  itemCount: episodes.length,
+                  itemBuilder: (_, index) {
+                    final episode = episodes[index];
+                    return _buildEpisodeButton(
+                      subject,
+                      episode,
+                      selected == episode,
+                    );
+                  },
+                );
+              },
+            );
+          },
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(
+              '点击集数即可重新关联弹幕',
+              style: TextStyle(color: _muted, fontSize: 13),
+            ),
+          ),
+        ),
+      ],
+    ];
   }
 
-  Widget _buildEpisodeButton(
-    BgmInfo subject,
-    int episode,
-    double width,
-    bool selected,
-  ) {
+  Widget _buildEpisodeButton(BgmInfo subject, int episode, bool selected) {
     final loading =
         _loading?.subject == subject.subjectId && _loading?.episode == episode;
-    return SizedBox(
-      width: width,
-      child: Semantics(
-        selected: selected,
-        label: '第 $episode 话${loading ? "，正在关联" : ""}',
-        child: FilledButton(
-          style: _buttonStyle(context, selected: selected),
-          onPressed: loading ? null : () => _loadDanmaku(subject, episode),
-          child: loading
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Text(episode.toString().padLeft(2, '0')),
-        ),
+    return Semantics(
+      selected: selected,
+      label: '第 $episode 话${loading ? "，正在关联" : ""}',
+      child: FilledButton(
+        style: _buttonStyle(context, selected: selected),
+        onPressed: loading ? null : () => _loadDanmaku(subject, episode),
+        child: loading
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Text(episode.toString().padLeft(2, '0')),
       ),
     );
   }

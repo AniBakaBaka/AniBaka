@@ -2,6 +2,8 @@ const int _kb = 1024;
 const int _mb = 1024 * 1024;
 const int _gb = 1024 * 1024 * 1024;
 
+String formatPercent(double fraction) => '${(fraction * 100).round()}%';
+
 String formatBytes(int bytes) {
   if (bytes < _kb) return '$bytes B';
   if (bytes < _mb) return '${(bytes / _kb).toStringAsFixed(1)} KB';

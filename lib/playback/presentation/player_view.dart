@@ -21,6 +21,7 @@ import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/presentation/controls/skip_selection_controls.dart';
 import 'package:baka/playback/presentation/danmaku_view.dart';
 import 'package:baka/playback/presentation/panels/danmaku_settings_page.dart';
+import 'package:baka/playback/presentation/panels/player_settings_page.dart';
 import 'package:baka/playback/presentation/panels/subtitle_settings_page.dart';
 import 'package:baka/playback/presentation/panels/video_enhancement_settings.dart';
 import 'package:baka/playback/presentation/player_video_surface.dart';
@@ -30,7 +31,6 @@ import 'package:baka/widgets/common/value_selector.dart';
 
 import 'controls/bottom_control.dart';
 import 'controls/danmaku_input_overlay.dart';
-import 'controls/player_dialogs.dart';
 import 'controls/player_indicators.dart';
 import 'controls/player_info_hud.dart';
 import 'controls/player_prompts.dart';
@@ -873,12 +873,12 @@ class _BakaPlayerState extends State<BakaPlayer> {
                   ),
                 TextButton(
                   style: textStyle,
-                  onPressed: () => showVideoSettingsPanel(context, controller),
+                  onPressed: () => PlayerSettingsPage.showVideo(context, controller),
                   child: Text(preferences.videoFitDescription),
                 ),
                 TextButton(
                   style: textStyle,
-                  onPressed: () => showSpeedDialog(context, controller),
+                  onPressed: () => PlayerSettingsPage.showSpeed(context, controller),
                   child: Text('${core.playbackRate}x'),
                 ),
               ],
@@ -1067,7 +1067,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
           label: enabled ? 'Anime4K · ${mode.label}' : 'Anime4K',
           active: enabled,
           onTap: _toggleVideoEnhancement,
-          onLongPress: () => showVideoSettingsPanel(
+          onLongPress: () => PlayerSettingsPage.showVideo(
             context,
             controller,
             enhancementOnly: true,

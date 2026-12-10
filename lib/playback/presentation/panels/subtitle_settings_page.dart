@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
 
 import 'package:baka/playback/domain/playback_state.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
-import 'package:baka/playback/engine/playback_video_output.dart';
 import 'package:baka/playback/presentation/panels/settings_panel.dart';
+import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/toast_utils.dart';
+import 'package:baka/widgets/common/value_selector.dart';
 import 'package:baka/widgets/settings/settings_widgets.dart';
 
 const _palette = <Color>[
@@ -43,149 +45,123 @@ class SubtitleSettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final gap = SizedBox(height: isCompactPlayerPanel(context) ? 12 : 24);
-    return PanelContainer(
-      title: '字幕设置',
-      child: ValueListenableBuilder<PlaybackPreferences>(
-        valueListenable: controller.preferences,
-        builder: (context, preferences, _) {
-          final c = preferences.subtitleConfig;
-          Widget slider(
-            String title,
-            double value,
-            String Function(double) formatLabel,
-            double min,
-            double max,
-            int divisions,
-            SubtitleConfig Function(double value) change,
-          ) => SettingsSliderTile(
-            title: title,
-            value: value,
-            formatLabel: formatLabel,
-            min: min,
-            max: max,
-            divisions: divisions,
-            onChanged: (v) => controller.updateSubtitleConfig(change(v)),
-          );
+    return ValueSelector<PlaybackPreferences, SubtitleConfig>(
+      valueListenable: controller.preferences,
+      select: (p) => p.subtitleConfig,
+      builder: (context, c) {
+        final update = controller.updateSubtitleConfig;
 
-          return ListView(
-            padding: playerPanelContentPadding(context),
-            children: [
-              const PanelSectionTitle('字幕轨道'),
-              ValueListenableBuilder(
-                valueListenable: controller.videoOutput,
-                builder: (context, video, _) {
-                  if (video == null) return const SizedBox.shrink();
-                  return StreamBuilder(
-                    key: ObjectKey(video),
-                    stream: video.trackChanges,
-                    initialData: video.subtitleTracks,
-                    builder: (context, snapshot) => RadioGroup<String>(
-                      groupValue: snapshot.requireData.selected,
-                      onChanged: controller.selectSubtitleTrack,
-                      child: PanelSettingsGroup(
-                        children: [
-                          for (final track in snapshot.requireData.available)
-                            RadioListTile<String>(
-                              contentPadding: EdgeInsets.zero,
-                              value: track.id,
-                              title: Text(_label(track)),
-                            ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-              gap,
-              const PanelSectionTitle('字幕外观'),
-              PanelSettingsGroup(
-                separated: true,
-                children: [
-                  PanelSelectTile(
-                    title: '字体',
-                    value: c.fontFamily,
-                    options: subtitleFonts,
-                    onChanged: (v) => controller.updateSubtitleConfig(
-                      c.copyWith(fontFamily: v),
+        return PanelContainer.list(
+          title: '字幕设置',
+          children: [
+            const PanelSectionTitle('字幕轨道'),
+            ValueListenableBuilder(
+              valueListenable: controller.videoOutput,
+              builder: (context, video, _) {
+                if (video == null) return const SizedBox.shrink();
+                final player = video.video.player;
+                return StreamBuilder(
+                  key: ObjectKey(video),
+                  stream: player.stream.tracks,
+                  initialData: player.state.tracks,
+                  builder: (context, tracks) => StreamBuilder(
+                    stream: player.stream.track,
+                    initialData: player.state.track,
+                    builder: (context, selected) => PanelSettingsGroup.options(
+                      context,
+                      options: {
+                        for (final track in tracks.requireData.subtitle)
+                          track: _label(track),
+                      },
+                      selected: selected.requireData.subtitle,
+                      onSelected: (track) {
+                        if (video == controller.videoOutput.value &&
+                            track != selected.requireData.subtitle) {
+                          player.setSubtitleTrack(track);
+                        }
+                      },
                     ),
                   ),
-                  slider(
-                    '字体大小',
-                    c.fontSize,
-                    (v) => '${v.round()}',
-                    12,
-                    60,
-                    24,
-                    (v) => c.copyWith(fontSize: v),
-                  ),
-                  slider(
-                    '字幕位置',
-                    c.position,
-                    (v) => '${v.round()}%',
-                    0,
-                    100,
-                    20,
-                    (v) => c.copyWith(position: v),
-                  ),
-                  slider(
-                    '透明度',
-                    c.opacity,
-                    (v) => '${(v * 100).round()}%',
-                    .1,
-                    1,
-                    9,
-                    (v) => c.copyWith(opacity: v),
-                  ),
-                  slider(
-                    '描边宽度',
-                    c.borderWidth,
-                    (v) => v.toStringAsFixed(1),
-                    0,
-                    6,
-                    12,
-                    (v) => c.copyWith(borderWidth: v),
-                  ),
-                  PanelSwitchTile(
-                    title: '粗体',
-                    value: c.bold,
-                    onChanged: (v) =>
-                        controller.updateSubtitleConfig(c.copyWith(bold: v)),
-                  ),
-                  _ColorRow(
-                    title: '字体颜色',
-                    value: c.fontColor,
-                    onChanged: (v) => controller.updateSubtitleConfig(
-                      c.copyWith(fontColor: v),
-                    ),
-                  ),
-                  _ColorRow(
-                    title: '描边颜色',
-                    value: c.borderColor,
-                    onChanged: (v) => controller.updateSubtitleConfig(
-                      c.copyWith(borderColor: v),
-                    ),
-                  ),
-                  _ColorRow(
-                    title: '背景颜色',
-                    value: c.backgroundColor,
-                    transparent: true,
-                    onChanged: (v) => controller.updateSubtitleConfig(
-                      c.copyWith(backgroundColor: v),
-                    ),
-                  ),
-                ],
-              ),
-              gap,
-              PanelResetButton(
-                onPressed: () {
-                  controller.updateSubtitleConfig(defaultSubtitleConfig);
-                  showSnackBar('已恢复默认字幕设置');
-                },
-              ),
-            ],
-          );
-        },
-      ),
+                );
+              },
+            ),
+            gap,
+            const PanelSectionTitle('字幕外观'),
+            PanelSettingsGroup(
+              separated: true,
+              children: [
+                PanelSelectTile(
+                  title: '字体',
+                  value: c.fontFamily,
+                  options: subtitleFonts,
+                  onChanged: (v) => update(c.copyWith(fontFamily: v)),
+                ),
+                SettingsSliderTile(
+                  title: '字体大小',
+                  value: c.fontSize,
+                  formatLabel: (v) => '${v.round()}',
+                  min: 12,
+                  max: 60,
+                  divisions: 24,
+                  onChanged: (v) => update(c.copyWith(fontSize: v)),
+                ),
+                SettingsSliderTile(
+                  title: '字幕位置',
+                  value: c.position,
+                  formatLabel: (v) => '${v.round()}%',
+                  max: 100,
+                  divisions: 20,
+                  onChanged: (v) => update(c.copyWith(position: v)),
+                ),
+                SettingsSliderTile(
+                  title: '透明度',
+                  value: c.opacity,
+                  formatLabel: formatPercent,
+                  min: .1,
+                  divisions: 9,
+                  onChanged: (v) => update(c.copyWith(opacity: v)),
+                ),
+                SettingsSliderTile(
+                  title: '描边宽度',
+                  value: c.borderWidth,
+                  formatLabel: (v) => v.toStringAsFixed(1),
+                  max: 6,
+                  divisions: 12,
+                  onChanged: (v) => update(c.copyWith(borderWidth: v)),
+                ),
+                PanelSwitchTile(
+                  title: '粗体',
+                  value: c.bold,
+                  onChanged: (v) => update(c.copyWith(bold: v)),
+                ),
+                _ColorRow(
+                  title: '字体颜色',
+                  value: c.fontColor,
+                  onChanged: (v) => update(c.copyWith(fontColor: v)),
+                ),
+                _ColorRow(
+                  title: '描边颜色',
+                  value: c.borderColor,
+                  onChanged: (v) => update(c.copyWith(borderColor: v)),
+                ),
+                _ColorRow(
+                  title: '背景颜色',
+                  value: c.backgroundColor,
+                  transparent: true,
+                  onChanged: (v) => update(c.copyWith(backgroundColor: v)),
+                ),
+              ],
+            ),
+            gap,
+            PanelResetButton(
+              onPressed: () {
+                update(defaultSubtitleConfig);
+                showSnackBar('已恢复默认字幕设置');
+              },
+            ),
+          ],
+        );
+      },
     );
   }
 }
