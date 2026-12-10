@@ -146,8 +146,8 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
   int get _selectedCount => _selectByDefault
       ? _availableCount - _exceptions.length
       : _exceptions.length;
-  bool get _isAllSelected =>
-      _availableCount > 0 && _selectedCount == _availableCount;
+  bool _isSelected(int index) =>
+      _selectByDefault != _exceptions.contains(index);
 
   bool get _canSwitchLine =>
       !_downloadMode && widget.onLineChanged != null && _lineIndexes.length > 1;
@@ -163,10 +163,16 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
     if (_downloadMode) _loadQueuedEpisodes();
   }
 
-  void _toggleSelectAll() {
+  void _selectAll(Iterable<int>? filtered, bool selected) {
     setState(() {
-      _selectByDefault = !_isAllSelected;
-      _exceptions.clear();
+      if (filtered == null) {
+        _selectByDefault = selected;
+        _exceptions.clear();
+      } else if (selected == _selectByDefault) {
+        _exceptions.removeAll(filtered);
+      } else {
+        _exceptions.addAll(filtered);
+      }
     });
   }
 
@@ -267,9 +273,8 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
   }
 
   Widget _buildBody(Color? textColor) {
-    final showSearch =
-        widget.request.episodes.length > _kSearchThreshold && !_downloadMode;
-    final visible = _downloadMode ? null : _visibleIndexes;
+    final showSearch = widget.request.episodes.length > _kSearchThreshold;
+    final visible = _visibleIndexes;
     final count = visible?.length ?? widget.request.episodes.length;
 
     return Column(
@@ -282,7 +287,7 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
             request: widget.request,
             indexes: _lineIndexes,
             onChanged: _selectLine,
-            textColor: textColor,
+            onDarkSurface: widget.isFullScreen,
           ),
           const SizedBox(height: 10),
         ],
@@ -298,8 +303,8 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
                 shrinkWrap: true,
                 padding: const EdgeInsets.only(bottom: 16),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: _downloadMode ? 3 : columns,
-                  childAspectRatio: _downloadMode ? 1.5 : 16 / 9,
+                  crossAxisCount: columns,
+                  childAspectRatio: 16 / 9,
                   crossAxisSpacing: 8,
                   mainAxisSpacing: 8,
                 ),
@@ -307,9 +312,7 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
                 itemBuilder: (_, i) {
                   final position = _sortAscending ? i : count - 1 - i;
                   final index = visible?[position] ?? position;
-                  return _downloadMode
-                      ? _buildDownloadItem(index, textColor)
-                      : _buildCardItem(index, textColor);
+                  return _buildCardItem(index, textColor);
                 },
               );
             },
@@ -318,30 +321,23 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
         if (_downloadMode)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: SizedBox(
-              width: double.infinity,
-              height: 44,
-              child: FilledButton(
-                onPressed: _selectedCount == 0 ? null : _submitDownload,
-                child: Text(
-                  _selectedCount == 0 ? '请选择要缓存的集数' : '开始缓存 ($_selectedCount)',
-                ),
-              ),
-            ),
+            child: _buildDownloadActions(textColor),
           ),
       ],
     );
   }
 
   Widget _buildHeader(Color? textColor) {
-    final muted = (textColor ?? Theme.of(context).colorScheme.onSurface)
-        .withValues(alpha: 0.5);
+    final theme = Theme.of(context);
+    final muted = (textColor ?? theme.colorScheme.onSurface).withValues(
+      alpha: 0.5,
+    );
 
     return Row(
       children: [
         Text(
           _downloadMode ? '缓存' : '选集',
-          style: TextStyle(
+          style: theme.textTheme.titleMedium?.copyWith(
             fontSize: 17,
             fontWeight: FontWeight.bold,
             color: textColor,
@@ -350,28 +346,22 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
         const SizedBox(width: 8),
         Text(
           '${widget.request.episodes.isEmpty ? 0 : widget.currentIndex + 1} / ${widget.request.episodes.length}',
-          style: TextStyle(fontSize: 12, color: muted),
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 12,
+            color: muted,
+          ),
         ),
         const Spacer(),
-        if (_downloadMode)
-          TextButton(
-            onPressed: _availableCount == 0 ? null : _toggleSelectAll,
-            style: textColor == null
-                ? null
-                : TextButton.styleFrom(foregroundColor: textColor),
-            child: Text(_isAllSelected ? '取消全选' : '全选'),
-          )
-        else
-          IconButton(
-            onPressed: () => setState(() {
-              _sortAscending = !_sortAscending;
-            }),
-            icon: Icon(
-              _sortAscending ? Icons.arrow_upward : Icons.arrow_downward,
-              size: 20,
-              color: textColor,
-            ),
+        IconButton(
+          onPressed: () => setState(() {
+            _sortAscending = !_sortAscending;
+          }),
+          icon: Icon(
+            _sortAscending ? Icons.arrow_upward : Icons.arrow_downward,
+            size: 20,
+            color: textColor,
           ),
+        ),
         IconButton(
           onPressed: _toggleDownloadMode,
           icon: Icon(
@@ -390,19 +380,18 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
   }
 
   Widget _buildSearchField(Color? textColor) {
-    final base = textColor ?? Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final base = textColor ?? theme.colorScheme.onSurface;
+    final style = theme.textTheme.bodyMedium?.copyWith(fontSize: 13);
 
     return SizedBox(
       height: 36,
       child: TextField(
         controller: _searchController,
-        style: TextStyle(color: textColor, fontSize: 13),
+        style: style?.copyWith(color: textColor),
         decoration: InputDecoration(
           hintText: '搜索剧集',
-          hintStyle: TextStyle(
-            color: base.withValues(alpha: 0.4),
-            fontSize: 13,
-          ),
+          hintStyle: style?.copyWith(color: base.withValues(alpha: 0.4)),
           prefixIcon: Icon(
             Icons.search,
             size: 18,
@@ -431,36 +420,74 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
     );
   }
 
-  Widget _buildCardItem(int index, Color? textColor) => EpisodeStillCard(
-    content: widget.content,
-    rawTitle: widget.request.episodes[index].title,
-    number: _numbering.numberAt(index),
-    watched: widget.content.isEpisodeWatched(index),
-    selected: index == widget.currentIndex,
-    textColor: textColor,
-    onTap: () => Navigator.pop(context, index),
-    onLongPress: widget.onSetEpisodeWatched == null
-        ? null
-        : () => _toggleWatched(index),
-  );
+  Widget _buildDownloadActions(Color? textColor) {
+    final filtered = _visibleIndexes?.where(
+      (i) => !_queuedIndexes!.contains(i),
+    );
+    final canSelect = _availableCount > 0 && (filtered?.isNotEmpty ?? true);
+    final allSelected =
+        canSelect &&
+        (filtered?.every(_isSelected) ?? (_selectedCount == _availableCount));
+    return Row(
+      children: [
+        TextButton(
+          onPressed: canSelect
+              ? () => _selectAll(filtered, !allSelected)
+              : null,
+          style: TextButton.styleFrom(foregroundColor: textColor),
+          child: Text(allSelected ? '取消全选' : '全选'),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SizedBox(
+            height: 44,
+            child: FilledButton(
+              onPressed: _selectedCount == 0 ? null : _submitDownload,
+              child: Text(
+                _selectedCount == 0 ? '请选择要缓存的集数' : '开始缓存 ($_selectedCount)',
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
-  Widget _buildDownloadItem(int index, Color? textColor) {
-    final queued = _queuedIndexes?.contains(index) ?? false;
-    return EpisodeItem(
+  Widget _buildCardItem(int index, Color? textColor) {
+    EpisodeDownloadState? downloadState;
+    VoidCallback? onTap, onLongPress;
+    if (_downloadMode) {
+      if (_queuedIndexes?.contains(index) == true) {
+        downloadState = EpisodeDownloadState.queued;
+      } else {
+        downloadState = _isSelected(index)
+            ? EpisodeDownloadState.selected
+            : EpisodeDownloadState.available;
+        if (_queuedIndexes != null) {
+          onTap = () {
+            HapticFeedback.selectionClick();
+            setState(() {
+              if (!_exceptions.remove(index)) _exceptions.add(index);
+            });
+          };
+        }
+      }
+    } else {
+      onTap = () => Navigator.pop(context, index);
+      if (widget.onSetEpisodeWatched != null) {
+        onLongPress = () => _toggleWatched(index);
+      }
+    }
+    return EpisodeStillCard(
+      content: widget.content,
       rawTitle: widget.request.episodes[index].title,
-      number: _numbering.numberAt(index) ?? index + 1,
-      isDownloadMode: true,
-      isQueued: queued,
-      isSelected: _selectByDefault != _exceptions.contains(index),
+      number: _numbering.numberAt(index),
+      watched: widget.content.isEpisodeWatched(index),
+      playing: index == widget.currentIndex,
+      downloadState: downloadState,
       textColor: textColor,
-      onTap: _queuedIndexes == null || queued
-          ? null
-          : () {
-              HapticFeedback.selectionClick();
-              setState(() {
-                if (!_exceptions.remove(index)) _exceptions.add(index);
-              });
-            },
+      onTap: onTap,
+      onLongPress: onLongPress,
     );
   }
 }

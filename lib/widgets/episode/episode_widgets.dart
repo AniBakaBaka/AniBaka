@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/api/api_config.dart';
+import 'package:baka/instance.dart';
+import 'package:baka/playback/presentation/desktop_player_colors.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/utils/json_values.dart';
@@ -57,26 +59,38 @@ class _EpisodeStillBuilderState extends State<EpisodeStillBuilder> {
         );
 }
 
-/// The episode strip and expanded picker share the same still and playback state.
+enum EpisodeDownloadState {
+  available(Icons.radio_button_unchecked, '未选择缓存'),
+  selected(Icons.check_circle_rounded, '已选择缓存'),
+  queued(Icons.download_done_rounded, '已在缓存列表');
+
+  const EpisodeDownloadState(this.icon, this.label);
+  final IconData icon;
+  final String label;
+}
+
+/// 播放页、选集面板和缓存面板共用剧照与播放状态。
 class EpisodeStillCard extends StatelessWidget {
   const EpisodeStillCard({
     required this.content,
     required this.rawTitle,
     required this.number,
-    required this.selected,
+    required this.playing,
     required this.watched,
     required this.onTap,
     this.onLongPress,
     this.textColor,
+    this.downloadState,
     super.key,
   });
 
   final PlaybackContent content;
   final String rawTitle;
   final int? number;
-  final bool selected, watched;
+  final bool playing, watched;
   final Color? textColor;
-  final VoidCallback onTap;
+  final EpisodeDownloadState? downloadState;
+  final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
   @override
@@ -88,7 +102,10 @@ class EpisodeStillCard extends StatelessWidget {
         ? '${number.toString().padLeft(2, '0')}  $name'
         : trimmed(rawTitle) ?? '未命名分集';
     final base = textColor ?? theme.colorScheme.onSurface;
-    final dimmed = watched && !selected;
+    final dimmed = watched && !playing;
+    final highlighted = downloadState == null
+        ? playing
+        : downloadState == EpisodeDownloadState.selected;
     final radius = BorderRadius.circular(10);
     return Material(
       color: base.withValues(alpha: 0.07),
@@ -135,7 +152,7 @@ class EpisodeStillCard extends StatelessWidget {
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
+                style: theme.textTheme.labelMedium?.copyWith(
                   fontSize: 11.5,
                   height: 1.2,
                   fontWeight: FontWeight.w500,
@@ -143,26 +160,50 @@ class EpisodeStillCard extends StatelessWidget {
                 ),
               ),
             ),
-            if (selected || watched)
+            if (downloadState case final state?)
+              Positioned(
+                top: 6,
+                left: 6,
+                child: CircleAvatar(
+                  radius: 10,
+                  backgroundColor: Colors.black54,
+                  child: Icon(
+                    state.icon,
+                    semanticLabel: state.label,
+                    color: Colors.white,
+                    size: 16,
+                  ),
+                ),
+              ),
+            if (playing || watched)
               Positioned(
                 top: 6,
                 right: 6,
                 child: Container(
-                  width: 18,
-                  height: 18,
+                  padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.55),
-                    shape: BoxShape.circle,
+                    borderRadius: BorderRadius.circular(9),
                   ),
-                  child: Icon(
-                    selected ? Icons.play_arrow_rounded : Icons.check_rounded,
-                    semanticLabel: selected ? '正在播放' : '已看',
-                    size: 12,
-                    color: Colors.white,
+                  child: IconTheme(
+                    data: const IconThemeData(size: 12, color: Colors.white),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 2,
+                      children: [
+                        if (playing)
+                          const Icon(
+                            Icons.play_arrow_rounded,
+                            semanticLabel: '正在播放',
+                          ),
+                        if (watched)
+                          const Icon(Icons.check_rounded, semanticLabel: '已看'),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            if (selected)
+            if (highlighted)
               IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -227,19 +268,36 @@ class EpisodeLineSelector extends StatelessWidget {
     required this.request,
     required this.indexes,
     required this.onChanged,
-    this.textColor,
+    this.onDarkSurface = false,
     super.key,
   });
 
   final PlaybackRequest request;
   final List<int> indexes;
   final ValueChanged<int> onChanged;
-  final Color? textColor;
+  final bool onDarkSurface;
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final base = textColor ?? colors.onSurface;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final desktop = onDarkSurface && Instances.isDesktopPlatform;
+    final foreground = desktop
+        ? DesktopPlayerColors.playing
+        : onDarkSurface
+        ? Colors.white
+        : colors.onSurface;
+    final background = desktop
+        ? DesktopPlayerColors.idleLine
+        : onDarkSurface
+        ? const Color(0xFF303034)
+        : colors.surfaceContainerHigh;
+    final selectedForeground = desktop
+        ? DesktopPlayerColors.accent
+        : colors.onPrimary;
+    final selectedBackground = desktop
+        ? DesktopPlayerColors.selectedLine
+        : colors.primary;
     return SizedBox(
       height: 32,
       child: ListView.separated(
@@ -250,19 +308,27 @@ class EpisodeLineSelector extends StatelessWidget {
         itemBuilder: (context, i) {
           final line = indexes[i];
           final selected = line == (request.lineIndex ?? 1);
-          return Semantics(
+          return ChoiceChip(
             selected: selected,
-            child: ActionChip(
-              label: Text(request.lineNameAt(line) ?? '线路 $line'),
-              labelStyle: TextStyle(
-                color: selected ? colors.onPrimary : base,
-                fontSize: 12,
-              ),
-              backgroundColor: base.withValues(alpha: 0.06),
-              disabledColor: colors.primary,
-              onPressed: selected ? null : () => onChanged(line),
-              visualDensity: VisualDensity.compact,
+            showCheckmark: false,
+            label: Text(request.lineNameAt(line) ?? '线路 $line'),
+            labelStyle: theme.textTheme.labelLarge?.copyWith(
+              color: selected ? selectedForeground : foreground,
+              fontSize: 12,
             ),
+            selectedColor: selectedBackground,
+            backgroundColor: background,
+            side: BorderSide(
+              color: selected
+                  ? (desktop
+                        ? DesktopPlayerColors.selectedBorder
+                        : colors.primary)
+                  : foreground.withValues(alpha: 0.22),
+            ),
+            onSelected: (select) {
+              if (select) onChanged(line);
+            },
+            visualDensity: VisualDensity.compact,
           );
         },
       ),
@@ -276,8 +342,7 @@ class EpisodeItem extends StatelessWidget {
   final String rawTitle;
   final bool isSelected;
   final bool isWatched;
-  final bool isDownloadMode;
-  final bool isQueued;
+  final Color? selectedColor;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final Color? textColor;
@@ -288,8 +353,7 @@ class EpisodeItem extends StatelessWidget {
     super.key,
     this.isSelected = false,
     this.isWatched = false,
-    this.isDownloadMode = false,
-    this.isQueued = false,
+    this.selectedColor,
     this.onTap,
     this.onLongPress,
     this.textColor,
@@ -299,22 +363,19 @@ class EpisodeItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final base = textColor ?? theme.colorScheme.onSurface;
-    final highlighted = isSelected || isQueued;
-    final accent = isQueued ? Colors.green : theme.colorScheme.primary;
-    final ordinal = isDownloadMode
-        ? null
-        : _ordinalTitle.firstMatch(rawTitle.trim());
+    final accent = selectedColor ?? theme.colorScheme.primary;
+    final ordinal = _ordinalTitle.firstMatch(rawTitle.trim());
     final title =
         number != null && ordinal != null && int.tryParse(ordinal[1]!) == number
         ? ''
         : rawTitle;
 
-    final foreground = highlighted
+    final foreground = isSelected
         ? accent
         : base.withValues(alpha: isWatched ? 0.35 : 0.85);
 
     return Material(
-      color: highlighted
+      color: isSelected
           ? accent.withValues(alpha: 0.12)
           : base.withValues(alpha: 0.06),
       borderRadius: BorderRadius.circular(8),
@@ -327,34 +388,35 @@ class EpisodeItem extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              if (number != null || highlighted || isWatched)
+              if (number != null || isSelected || isWatched)
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (number != null)
                       Text(
                         number.toString().padLeft(2, '0'),
-                        style: TextStyle(
+                        style: theme.textTheme.bodyMedium?.copyWith(
                           color: foreground,
                           fontSize: title.isEmpty ? 15 : 12,
-                          fontWeight: highlighted
+                          fontWeight: isSelected
                               ? FontWeight.w700
                               : FontWeight.w500,
                         ),
                       ),
-                    if (highlighted) ...[
+                    if (isSelected) ...[
                       const SizedBox(width: 3),
                       Icon(
-                        isDownloadMode
-                            ? Icons.check_rounded
-                            : Icons.play_arrow_rounded,
+                        Icons.play_arrow_rounded,
+                        semanticLabel: '正在播放',
                         size: 13,
                         color: foreground,
                       ),
-                    ] else if (isWatched) ...[
+                    ],
+                    if (isWatched) ...[
                       const SizedBox(width: 3),
                       Icon(
                         Icons.done_rounded,
+                        semanticLabel: '已看',
                         size: 12,
                         color: base.withValues(alpha: 0.45),
                       ),
@@ -367,7 +429,7 @@ class EpisodeItem extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: theme.textTheme.bodySmall?.copyWith(
                     color: foreground.withValues(alpha: 0.7),
                     fontSize: 10,
                   ),
@@ -395,20 +457,30 @@ Widget buildEpisodeToolbar({
       : '$episodeCount 集 · ${formatDate(updateTime)}';
 
   return Row(
-    mainAxisSize: MainAxisSize.min,
     children: [
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: primary.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(
-          info,
-          style: TextStyle(
-            fontSize: 10,
-            color: primary,
-            fontWeight: FontWeight.w500,
+      const Text(
+        '选集',
+        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      ),
+      const SizedBox(width: 6),
+      Expanded(
+        child: Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: primary.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              info,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: 10,
+                color: primary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
           ),
         ),
       ),
@@ -447,7 +519,7 @@ Widget buildEpisodeList({
       content: content,
       rawTitle: episodes[index].title,
       number: numbering.numberAt(index),
-      selected: index == current,
+      playing: index == current,
       watched: content.isEpisodeWatched(index),
       onTap: () => onEpisodeChanged(index),
       onLongPress: onMark == null ? null : () => onMark(index),

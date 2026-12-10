@@ -1,4 +1,6 @@
 import 'package:baka/playback/application/playback_content.dart';
+import 'package:baka/instance.dart';
+import 'package:baka/playback/presentation/desktop_player_colors.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:flutter/material.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
@@ -80,6 +82,34 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     }
     final matches = _filter?.matches;
     final itemCount = matches?.length ?? videoList.length;
+    final desktop = Instances.isDesktopPlatform;
+    final actions = [
+      _buildActionTile(
+        label: desktop ? '播放源' : '切换播放源',
+        value: widget.isSearching
+            ? '正在自动匹配源中...'
+            : line == null
+            ? source
+            : '$source · $line',
+        action: desktop ? '切换源' : null,
+        accent: desktop ? DesktopPlayerColors.accent : primaryColor,
+        onTap: widget.onSourceTap,
+      ),
+      ListenableBuilder(
+        listenable: danmaku,
+        builder: (context, _) => _buildActionTile(
+          label: desktop ? '弹幕库' : '弹幕管理',
+          value: danmaku.loadStatus,
+          action: desktop ? '匹配管理' : null,
+          onTap: () => DanmakuListSheet.show(
+            context,
+            danmaku,
+            defaultTitle: content.title,
+            defaultEpisode: content.currentEpisodeNumber,
+          ),
+        ),
+      ),
+    ];
     return CustomScrollView(
       primary: false,
       physics: const ClampingScrollPhysics(),
@@ -90,41 +120,22 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
             children: [
               _buildAnimeHeader(),
               const SizedBox(height: 8),
-              IntrinsicHeight(
-                child: Row(
+              if (desktop)
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 6,
-                  children: [
-                    Expanded(
-                      child: _buildActionTile(
-                        label: '切换播放源',
-                        value: widget.isSearching
-                            ? '正在自动匹配源中...'
-                            : line == null
-                            ? source
-                            : '$source · $line',
-                        accent: primaryColor,
-                        onTap: widget.onSourceTap,
-                      ),
-                    ),
-                    Expanded(
-                      child: ListenableBuilder(
-                        listenable: danmaku,
-                        builder: (context, _) => _buildActionTile(
-                          label: '弹幕管理',
-                          value: danmaku.loadStatus,
-                          onTap: () => DanmakuListSheet.show(
-                            context,
-                            danmaku,
-                            defaultTitle: content.title,
-                            defaultEpisode: content.currentEpisodeNumber,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  spacing: 8,
+                  children: actions,
+                )
+              else
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 6,
+                    children: [
+                      for (final action in actions) Expanded(child: action),
+                    ],
+                  ),
                 ),
-              ),
               const SizedBox(height: 12),
               BtProgressIndicator(
                 torrent: content.torrent,
@@ -172,6 +183,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                           rawTitle: item.title,
                           number: content.episodeNumbering.numberAt(i),
                           isSelected: isPlaying,
+                          selectedColor: DesktopPlayerColors.accent,
                           isWatched: watched,
                           textColor: Colors.white,
                           onTap: () => widget.onEpisodeSelected(i),
@@ -268,55 +280,106 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     required String label,
     required String value,
     required VoidCallback onTap,
+    String? action,
     Color? accent,
   }) {
     return Material(
-      color: const Color(0xFF1B1B1F),
+      color: DesktopPlayerColors.actionRow,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
-        side: const BorderSide(color: Colors.white10, width: 0.8),
+        side: const BorderSide(color: DesktopPlayerColors.border, width: 0.8),
       ),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            spacing: 3,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      label,
+          padding: EdgeInsets.symmetric(
+            horizontal: action == null ? 10 : 12,
+            vertical: 8,
+          ),
+          child: action != null
+              ? ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 26),
+                  child: Row(
+                    spacing: 10,
+                    children: [
+                      Text(
+                        label,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.white54,
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          value,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (accent ?? Colors.white).withValues(
+                            alpha: accent == null ? 0.06 : 0.08,
+                          ),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          action,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: accent ?? Colors.white70,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  spacing: 3,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.white70,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 16,
+                          color: accent ?? Colors.white54,
+                        ),
+                      ],
+                    ),
+                    Text(
+                      value,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.white70,
+                        fontSize: 13,
+                        color: Colors.white,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 16,
-                    color: accent ?? Colors.white54,
-                  ),
-                ],
-              ),
-              Text(
-                value,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
+                  ],
                 ),
-              ),
-            ],
-          ),
         ),
       ),
     );
@@ -359,80 +422,93 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
         ),
         if (_isEpisodesExpanded) ...[
           const SizedBox(height: 4),
-          Row(
-            children: [
-              Expanded(
-                child: Container(
-                  height: 32,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(6),
-                    color: Colors.white.withValues(alpha: 0.06),
-                  ),
-                  child: TextField(
-                    controller: _searchController,
-                    onChanged: (_) => setState(() {}),
-                    textAlignVertical: TextAlignVertical.center,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: '搜索剧集...',
-                      hintStyle: const TextStyle(
-                        color: Colors.white30,
-                        fontSize: 12.0,
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: DesktopPlayerColors.episode,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: DesktopPlayerColors.border, width: 0.8),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(3),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      height: 32,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(6),
+                        color: DesktopPlayerColors.sidebar,
                       ),
-                      prefixIcon: const Icon(
-                        Icons.search,
-                        color: Colors.white38,
-                        size: 16,
+                      child: TextField(
+                        controller: _searchController,
+                        onChanged: (_) => setState(() {}),
+                        textAlignVertical: TextAlignVertical.center,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: '搜索剧集...',
+                          hintStyle: const TextStyle(
+                            color: Colors.white30,
+                            fontSize: 12.0,
+                          ),
+                          prefixIcon: const Icon(
+                            Icons.search,
+                            color: Colors.white38,
+                            size: 16,
+                          ),
+                          prefixIconConstraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 32,
+                          ),
+                          suffixIcon: hasQuery
+                              ? IconButton(
+                                  icon: const Icon(
+                                    Icons.clear,
+                                    color: Colors.white54,
+                                    size: 14,
+                                  ),
+                                  onPressed: () {
+                                    setState(_searchController.clear);
+                                  },
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 28,
+                                    minHeight: 32,
+                                  ),
+                                )
+                              : null,
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                        style: const TextStyle(
+                          fontSize: 12.0,
+                          color: Colors.white,
+                        ),
                       ),
-                      prefixIconConstraints: const BoxConstraints(
-                        minWidth: 30,
-                        minHeight: 32,
-                      ),
-                      suffixIcon: hasQuery
-                          ? IconButton(
-                              icon: const Icon(
-                                Icons.clear,
-                                color: Colors.white54,
-                                size: 14,
-                              ),
-                              onPressed: () {
-                                setState(_searchController.clear);
-                              },
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 28,
-                                minHeight: 32,
-                              ),
-                            )
-                          : null,
-                      border: InputBorder.none,
-                      contentPadding: EdgeInsets.zero,
                     ),
-                    style: const TextStyle(fontSize: 12.0, color: Colors.white),
                   ),
-                ),
+                  const SizedBox(width: 4),
+                  _buildIconButton(
+                    icon: _isGridView
+                        ? Icons.view_list_rounded
+                        : Icons.grid_view_rounded,
+                    onPressed: () => setState(() => _isGridView = !_isGridView),
+                    tooltip: _isGridView ? '列表视图' : '网格视图',
+                  ),
+                  _buildIconButton(
+                    icon: _ascending
+                        ? Icons.arrow_upward_rounded
+                        : Icons.arrow_downward_rounded,
+                    onPressed: () => setState(() => _ascending = !_ascending),
+                    tooltip: _ascending ? '升序' : '降序',
+                  ),
+                  _buildIconButton(
+                    icon: Icons.download_rounded,
+                    onPressed: widget.onDownloadPressed,
+                    tooltip: '下载全部',
+                  ),
+                ],
               ),
-              const SizedBox(width: 4),
-              _buildIconButton(
-                icon: _isGridView
-                    ? Icons.view_list_rounded
-                    : Icons.grid_view_rounded,
-                onPressed: () => setState(() => _isGridView = !_isGridView),
-                tooltip: _isGridView ? '列表视图' : '网格视图',
-              ),
-              _buildIconButton(
-                icon: _ascending
-                    ? Icons.arrow_upward_rounded
-                    : Icons.arrow_downward_rounded,
-                onPressed: () => setState(() => _ascending = !_ascending),
-                tooltip: _ascending ? '升序' : '降序',
-              ),
-              _buildIconButton(
-                icon: Icons.download_rounded,
-                onPressed: widget.onDownloadPressed,
-                tooltip: '下载全部',
-              ),
-            ],
+            ),
           ),
         ],
       ],
@@ -484,7 +560,8 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     final content = widget.content;
     final item = content.videoList[index];
     final isPlaying = index == content.currPlayIndex;
-    final primaryColor = Theme.of(context).colorScheme.primary;
+    final theme = Theme.of(context);
+    const primaryColor = DesktopPlayerColors.accent;
     final number = content.episodeNumbering.numberAt(index);
     final episode = content.bgmEpisodeForSource(index);
     final name =
@@ -510,7 +587,11 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     final lineCount = lines?.length ?? item.availableLineIndexes.length;
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(8),
-      side: BorderSide(color: isPlaying ? primaryColor : Colors.white10),
+      side: BorderSide(
+        color: isPlaying
+            ? DesktopPlayerColors.selectedBorder
+            : DesktopPlayerColors.border,
+      ),
     );
     final thumbnail = ClipRRect(
       borderRadius: BorderRadius.circular(6),
@@ -534,9 +615,23 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
             if (isPlaying)
               ColoredBox(
                 color: Colors.black45,
-                child: Icon(
-                  Icons.play_circle_fill_rounded,
-                  color: primaryColor,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  spacing: 2,
+                  children: [
+                    const Icon(
+                      Icons.play_circle_fill_rounded,
+                      semanticLabel: '正在播放',
+                      color: primaryColor,
+                    ),
+                    if (watched)
+                      const Icon(
+                        Icons.check_rounded,
+                        semanticLabel: '已看',
+                        size: 14,
+                        color: Colors.white,
+                      ),
+                  ],
                 ),
               ),
             if (watched && !isPlaying)
@@ -548,6 +643,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                   backgroundColor: Colors.black54,
                   child: Icon(
                     Icons.check_rounded,
+                    semanticLabel: '已看',
                     size: 12,
                     color: Colors.white,
                   ),
@@ -558,7 +654,9 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
       ),
     );
     return Material(
-      color: isPlaying ? const Color(0xFF222226) : const Color(0xFF18181B),
+      color: isPlaying
+          ? DesktopPlayerColors.playing
+          : DesktopPlayerColors.episode,
       shape: shape,
       child: InkWell(
         customBorder: shape,
@@ -583,7 +681,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                           title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
+                          style: theme.textTheme.bodyMedium?.copyWith(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                             color: isPlaying
@@ -599,7 +697,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                               if (airDate.isNotEmpty) airDate,
                               if (lineCount > 1) '$lineCount 线路',
                             ].join(' · '),
-                            style: const TextStyle(
+                            style: theme.textTheme.bodySmall?.copyWith(
                               fontSize: 11,
                               color: Colors.white54,
                             ),
@@ -614,7 +712,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                                 overview,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
+                                style: theme.textTheme.bodySmall?.copyWith(
                                   fontSize: 11.5,
                                   color: Colors.white60,
                                 ),
@@ -632,7 +730,7 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
                   request: content.request,
                   indexes: lines,
                   onChanged: widget.onUrlChanged,
-                  textColor: Colors.white,
+                  onDarkSurface: true,
                 ),
               ],
             ],
