@@ -25,10 +25,6 @@ class PlayerSettingsPage extends StatelessWidget {
     PlayerSettingsPage(controller: controller),
   );
 
-  static final _speedOptions = {
-    for (final speed in PlaybackSettingsService.playerSpeedOptions)
-      speed: '${speed}x',
-  };
   static final _enhancementOptions = {
     for (final mode in VideoEnhancementMode.values) mode: mode.label,
   };
@@ -47,7 +43,7 @@ class PlayerSettingsPage extends StatelessWidget {
           const PanelSectionTitle('倍速'),
           PanelSettingsGroup.options(
             context,
-            options: _speedOptions,
+            options: PlaybackSettingsService.playerSpeedOptionLabels,
             selected: rate,
             subtitle: (speed) => speed == 1 ? '正常速度' : null,
             onSelected: (speed) {

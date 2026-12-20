@@ -72,8 +72,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
     );
     if (!confirmed) return;
     await _run('清理缓存', () async {
-      final ok = await AppStorage.clearAllCache();
-      showSnackBar(ok ? '缓存已清理' : '清理缓存失败', isError: !ok);
+      await clearAppCacheWithNotice();
       await _loadCacheSize();
     });
   }
@@ -133,12 +132,9 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
   );
 
   Future<void> _logout() async {
-    final confirmed = await showAppConfirmDialog(
+    final confirmed = await showLogoutConfirmDialog(
       context,
-      title: '退出登录',
-      content: '确定退出 AniBaka 账号？',
-      confirmText: '退出',
-      isDestructive: true,
+      barrierDismissible: false,
     );
     if (!confirmed) return;
     await _session.logout();
@@ -301,7 +297,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                 min: AppState.minFontScale,
                 max: AppState.maxFontScale,
                 divisions: 12,
-                formatLabel: (v) => '${(v * 100).round()}%',
+                formatLabel: formatPercent,
                 onChanged: _appState.setFontScale,
               ),
               SwitchListTile(
@@ -385,16 +381,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
             SettingsTile(
               icon: Icons.gavel_outlined,
               title: '免责声明',
-              onTap: () => showAppInfoDialog(
-                context,
-                title: '免责声明',
-                content:
-                    '本软件仅供学习与交流使用，所有资源均来源于互联网。\n\n'
-                    '1. 本软件不提供任何视频内容的存储或上传服务。\n'
-                    '2. 视频版权均归原作者所有，如有侵权请联系我们删除。\n'
-                    '3. 请勿将本软件用于任何商业目的。',
-                buttonText: '我知道啦',
-              ),
+              onTap: () => showDisclaimerDialog(context),
             ),
             SettingsTile(
               icon: Icons.code_rounded,

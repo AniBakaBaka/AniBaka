@@ -1,7 +1,10 @@
 import 'dart:io';
 
 import 'package:baka/utils/gallery_permission.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:baka/utils/url_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
+import 'package:cached_network_image/cached_network_image.dart'
+    show CachedNetworkImageProvider;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:saver_gallery/saver_gallery.dart';
@@ -16,13 +19,13 @@ Future<void> previewImage(BuildContext context, String imagePath) async {
     color: Colors.white70,
     size: 48,
   );
-  final image = _isNetworkPath(imagePath)
-      ? CachedNetworkImage(
+  final image = hasHttpScheme(imagePath)
+      ? AppNetworkImage(
           imageUrl: imagePath,
           fit: BoxFit.contain,
-          placeholder: (_, _) =>
-              const Center(child: CircularProgressIndicator()),
-          errorWidget: (_, _, _) => errorImage,
+          filterQuality: FilterQuality.medium,
+          placeholder: const Center(child: CircularProgressIndicator()),
+          errorWidget: errorImage,
         )
       : Image.file(
           File(imagePath),
@@ -83,7 +86,7 @@ Future<String?> saveImage(String imagePath) async {
     throw StateError('没有写入相册的权限');
   }
 
-  final network = _isNetworkPath(imagePath);
+  final network = hasHttpScheme(imagePath);
   final source = network
       ? await CachedNetworkImageProvider.defaultCacheManager.getSingleFile(
           imagePath,
@@ -140,6 +143,3 @@ Future<String?> saveImage(String imagePath) async {
   }
   return path;
 }
-
-bool _isNetworkPath(String path) =>
-    path.startsWith('http://') || path.startsWith('https://');

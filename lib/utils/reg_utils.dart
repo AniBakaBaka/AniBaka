@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:baka/utils/url_utils.dart';
 import 'package:crypto/crypto.dart';
 
 const kDefaultImage =
@@ -11,9 +12,7 @@ final _qqNumber = RegExp(r'^[0-9]+$');
 /// 从帖子内容提取图片 URL：直链原样返回，`suo(...)` 格式解码返回，否则返回默认占位图。
 String getSuo(String? content) {
   if (content == null || content.isEmpty) return kDefaultImage;
-  if (content.startsWith('http://') || content.startsWith('https://')) {
-    return content;
-  }
+  if (hasHttpScheme(content)) return content;
   final src = _suoRe.firstMatch(content)?.group(1);
   return src == null ? kDefaultImage : Uri.decodeComponent(src);
 }

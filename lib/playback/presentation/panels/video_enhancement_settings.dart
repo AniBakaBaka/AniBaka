@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'package:baka/playback/engine/enhancement/animejanai_playback.dart';
 import 'package:baka/playback/presentation/panels/settings_panel.dart';
+import 'package:baka/utils/toast_utils.dart';
 
 import '../../../widgets/settings/settings_widgets.dart';
 
@@ -259,9 +260,7 @@ class VideoEnhancementSettings extends StatelessWidget {
       );
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('$e')));
+        showSnackBar('$e', isError: true);
       }
     } finally {
       await comparison?.close();

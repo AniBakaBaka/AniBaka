@@ -8,7 +8,6 @@ import 'package:baka/models/collection.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 import 'package:baka/widgets/anime/collection_poster.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
 
 class TvFavoritesPage extends StatefulWidget {
   const TvFavoritesPage({super.key});
@@ -175,7 +174,7 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
 
           Expanded(
             child: _isLoading && _page == 0
-                ? _buildSkeletonGrid()
+                ? const Center(child: CircularProgressIndicator())
                 : items.isEmpty && !_hasMore
                 ? _buildEmptyView()
                 : FocusTraversalGroup(
@@ -214,27 +213,6 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
                   ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildSkeletonGrid() {
-    return AppSkeletonizer(
-      enabled: true,
-      child: GridView.builder(
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 6,
-          childAspectRatio: 0.55,
-          crossAxisSpacing: 16,
-          mainAxisSpacing: 24,
-        ),
-        itemCount: 12,
-        itemBuilder: (context, index) => Container(
-          decoration: BoxDecoration(
-            color: Colors.white10,
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
       ),
     );
   }

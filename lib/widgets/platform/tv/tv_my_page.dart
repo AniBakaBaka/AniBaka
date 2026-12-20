@@ -5,7 +5,6 @@ import 'package:baka/widgets/settings/settings_widgets.dart';
 import 'package:baka/core/account_session.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'package:baka/instance.dart';
@@ -18,6 +17,8 @@ import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 import 'package:baka/widgets/platform/tv/tv_log_export_dialog.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/utils/toast_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
 
 class TvMyPage extends StatelessWidget {
   const TvMyPage({super.key});
@@ -105,41 +106,27 @@ class TvMyPage extends StatelessWidget {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Container(
-          width: 120,
-          height: 120,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: Theme.of(context).colorScheme.primary,
-              width: 3,
+        UserAvatar(
+          url: profile.avatarUrl,
+          size: 114,
+          memCacheWidth: 240,
+          backgroundColor: context.tvHighlightColor(0.1),
+          fallbackIcon: Icons.person_rounded,
+          iconSize: 60,
+          iconColor: context.tvTextSecondaryColor,
+          border: Border.all(
+            color: Theme.of(context).colorScheme.primary,
+            width: 3,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Theme.of(
+                context,
+              ).colorScheme.primary.withValues(alpha: 0.2),
+              blurRadius: 20,
+              spreadRadius: 2,
             ),
-            boxShadow: [
-              BoxShadow(
-                color: Theme.of(
-                  context,
-                ).colorScheme.primary.withValues(alpha: 0.2),
-                blurRadius: 20,
-                spreadRadius: 2,
-              ),
-            ],
-          ),
-          child: ClipOval(
-            child: profile.avatarUrl.isNotEmpty
-                ? CachedNetworkImage(
-                    imageUrl: profile.avatarUrl,
-                    memCacheWidth: 240,
-                    fit: BoxFit.cover,
-                  )
-                : Container(
-                    color: context.tvHighlightColor(0.1),
-                    child: Icon(
-                      Icons.person_rounded,
-                      size: 60,
-                      color: context.tvTextSecondaryColor,
-                    ),
-                  ),
-          ),
+          ],
         ),
         const SizedBox(height: 20),
         Text(
@@ -193,53 +180,13 @@ class TvMyPage extends StatelessWidget {
   Future<void> _logout(BuildContext context, AccountSession account) async {
     final generation = account.generation;
     HapticFeedback.mediumImpact();
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.tvPanelBgColor,
-        title: Text(
-          '确认退出登录？',
-          style: TextStyle(
-            color: context.tvTextColor,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        content: Text(
-          '退出后，播放历史将不再保存至 AniBaka 云端。',
-          style: TextStyle(color: context.tvTextSecondaryColor),
-        ),
-        actions: [
-          TvFocusable(
-            onPressed: () => Navigator.of(context).pop(false),
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text('取消', style: TextStyle(color: context.tvTextColor)),
-            ),
-          ),
-          const SizedBox(width: 8),
-          TvFocusable(
-            onPressed: () => Navigator.of(context).pop(true),
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: Colors.redAccent.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Text(
-                '退出',
-                style: TextStyle(color: Colors.redAccent),
-              ),
-            ),
-          ),
-        ],
-      ),
+    final confirm = await showLogoutConfirmDialog(
+      context,
+      title: '确认退出登录？',
+      content: '退出后，播放历史将不再保存至 AniBaka 云端。',
     );
 
-    if (confirm == true &&
-        context.mounted &&
-        generation == account.generation) {
+    if (confirm && context.mounted && generation == account.generation) {
       await account.logout();
       showSnackBar('已退出登录');
     }

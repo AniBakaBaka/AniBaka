@@ -12,11 +12,6 @@ class PlaybackSettingsPage extends StatefulWidget {
 }
 
 class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
-  static final _speeds = {
-    for (final speed in PlaybackSettingsService.playbackSpeedOptions)
-      speed: PlaybackSettingsService.formatPlaybackSpeed(speed),
-  };
-
   var _preferences = PlaybackSettingsService.loadAll();
 
   void _set(PlaybackPreferences next) {
@@ -37,7 +32,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
               icon: Icons.speed_rounded,
               title: '播放速度',
               value: p.defaultPlaybackSpeed,
-              options: _speeds,
+              options: PlaybackSettingsService.playbackSpeedOptionLabels,
               onChanged: (v) => _set(p.copyWith(defaultPlaybackSpeed: v)),
             ),
             SwitchListTile(

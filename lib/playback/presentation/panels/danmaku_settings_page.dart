@@ -61,13 +61,8 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
   }
 
   void _reset() {
-    _edit(
-      () => _controller
-        ..updateOption(DanmakuOption(fontSize: DanmakuOption.defaultFontSize))
-        ..blockWords = const []
-        ..blockRepeat = false
-        ..blockColor = false,
-    );
+    _controller.resetSettings();
+    setState(() {});
     showSnackBar('已恢复默认设置');
   }
 
@@ -130,7 +125,8 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               title: '显示区域',
               value: o.area,
               formatLabel: formatPercent,
-              min: .1,
+              min: DanmakuSettingBounds.minArea,
+              max: DanmakuSettingBounds.maxArea,
               divisions: 9,
               onChanged: (v) => update(o.copyWith(area: v)),
             ),
@@ -138,7 +134,8 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               title: '透明度',
               value: o.opacity,
               formatLabel: formatPercent,
-              min: .1,
+              min: DanmakuSettingBounds.minOpacity,
+              max: DanmakuSettingBounds.maxOpacity,
               divisions: 9,
               onChanged: (v) => update(o.copyWith(opacity: v)),
             ),
@@ -147,7 +144,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               value: o.fontSize,
               formatLabel: (v) => '${v.round()}',
               min: 12,
-              max: 36,
+              max: DanmakuSettingBounds.maxFontSize,
               divisions: 12,
               onChanged: (v) => update(o.copyWith(fontSize: v)),
             ),
@@ -155,8 +152,8 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               title: '弹幕速度',
               value: 20 - o.duration,
               formatLabel: (v) => '${(20 - v).toStringAsFixed(1)}s',
-              min: 5,
-              max: 15,
+              min: DanmakuSettingBounds.minDuration,
+              max: DanmakuSettingBounds.maxDuration,
               divisions: 10,
               onChanged: (v) => update(o.copyWith(duration: 20 - v)),
             ),
@@ -164,7 +161,8 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
               title: '描边宽度',
               value: o.strokeWidth,
               formatLabel: (v) => v.toStringAsFixed(1),
-              max: 5,
+              min: DanmakuSettingBounds.minStrokeWidth,
+              max: DanmakuSettingBounds.maxStrokeWidth,
               divisions: 10,
               onChanged: (v) => update(o.copyWith(strokeWidth: v)),
             ),

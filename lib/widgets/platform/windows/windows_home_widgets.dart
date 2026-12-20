@@ -1,12 +1,9 @@
-import 'dart:async';
-
 import 'package:baka/app/navigation.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/home/swiper_banner.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderSliver;
 
 const double windowsPosterRadius = 10;
 
@@ -33,16 +30,28 @@ class WindowsHeroBanner extends StatefulWidget {
   State<WindowsHeroBanner> createState() => _WindowsHeroBannerState();
 }
 
-class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
-  Timer? _autoplay;
+class _WindowsHeroBannerState extends State<WindowsHeroBanner>
+    with HomeBannerMixin {
   int _index = 0;
   final _hovered = ValueNotifier(false);
-  bool _hidden = BannerVisibility.isHidden;
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _syncAutoplay();
+  int get bannerItemCount => widget.items.length;
+
+  @override
+  Duration get bannerInterval => const Duration(seconds: 7);
+
+  @override
+  bool get bannerAutoplayPaused => _hovered.value;
+
+  @override
+  void onBannerAutoAdvance() {
+    setState(() => _index = (_index + 1) % widget.items.length);
+  }
+
+  @override
+  void onBannerVisibilityChanged(bool hidden) {
+    _hovered.value = false;
   }
 
   @override
@@ -51,65 +60,31 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
     final count = widget.items.length;
     if (oldWidget.items.length == count) return;
     _index = count == 0 ? 0 : _index.clamp(0, count - 1);
-    _syncAutoplay();
+    syncBannerAutoplay();
   }
 
   @override
   void dispose() {
-    _autoplay?.cancel();
     _hovered.dispose();
     super.dispose();
-  }
-
-  void _syncAutoplay() {
-    if (!TickerMode.valuesOf(context).enabled ||
-        MediaQuery.disableAnimationsOf(context) ||
-        _hidden ||
-        _hovered.value ||
-        widget.items.length < 2) {
-      _autoplay?.cancel();
-      _autoplay = null;
-      return;
-    }
-    _autoplay ??= Timer.periodic(const Duration(seconds: 7), (_) {
-      final scroll = Scrollable.maybeOf(context, axis: Axis.vertical);
-      if (scroll?.position.isScrollingNotifier.value ?? false) return;
-      final sliver = context.findAncestorRenderObjectOfType<RenderSliver>();
-      if (sliver?.geometry?.visible == false) return;
-      setState(() => _index = (_index + 1) % widget.items.length);
-    });
   }
 
   void _goTo(int index) {
     final count = widget.items.length;
     if (count == 0) return;
     setState(() => _index = index % count);
-    _autoplay?.cancel();
-    _autoplay = null;
-    _syncAutoplay();
+    resetBannerAutoplay();
   }
 
   void _setHovered(bool hovered) {
     if (_hovered.value == hovered) return;
     _hovered.value = hovered;
-    _syncAutoplay();
-  }
-
-  Future<void> _toggleHidden() async {
-    final confirmed = await BannerVisibility.confirmToggle(
-      context,
-      hidden: _hidden,
-    );
-    if (!confirmed || !mounted) return;
-    setState(() => _hidden = !_hidden);
-    _hovered.value = false;
-    BannerVisibility.setHidden(_hidden);
-    _syncAutoplay();
+    syncBannerAutoplay();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_hidden) return _buildHiddenBar(context);
+    if (bannerHidden) return _buildHiddenBar(context);
     if (widget.items.isEmpty) return const SizedBox.shrink();
 
     final item = widget.items[_index];
@@ -127,8 +102,8 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
           onEnter: (_) => _setHovered(true),
           onExit: (_) => _setHovered(false),
           child: GestureDetector(
-            onSecondaryTap: _toggleHidden,
-            onLongPress: _toggleHidden,
+            onSecondaryTap: toggleBannerVisibility,
+            onLongPress: toggleBannerVisibility,
             child: SizedBox(
               height: height,
               child: Stack(
@@ -198,7 +173,10 @@ class _WindowsHeroBannerState extends State<WindowsHeroBanner> {
               style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
             ),
           ),
-          TextButton(onPressed: _toggleHidden, child: const Text('管理')),
+          TextButton(
+            onPressed: toggleBannerVisibility,
+            child: const Text('管理'),
+          ),
         ],
       ),
     );
@@ -925,14 +903,14 @@ class _PosterFrame extends StatelessWidget {
               right: score == null ? 8 : 64,
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: _Badge(child: Text(tagText, maxLines: 1)),
+                child: PosterBadge(child: Text(tagText, maxLines: 1)),
               ),
             ),
           if (score != null)
             Positioned(
               right: 8,
               top: 8,
-              child: _Badge(
+              child: PosterBadge(
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -948,35 +926,6 @@ class _PosterFrame extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _Badge extends StatelessWidget {
-  final Widget child;
-
-  const _Badge({required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-        child: DefaultTextStyle.merge(
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 11,
-            height: 1.2,
-            fontWeight: FontWeight.w700,
-          ),
-          child: child,
-        ),
       ),
     );
   }

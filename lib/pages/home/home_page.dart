@@ -6,15 +6,15 @@ import 'package:baka/models/anime_filter.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/home/miniapp_page.dart';
 import 'package:baka/pages/home/home_controller.dart';
-import 'package:baka/utils/reg_utils.dart';
 import 'package:baka/widgets/anime/post_card.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/common/refresh.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/widgets/home/rank_section.dart';
 import 'package:baka/widgets/home/swiper_banner.dart';
 import 'package:baka/widgets/search/tag_filter_sheet.dart';
 import 'package:baka/widgets/platform/tv/tv_home_page.dart';
 import 'package:baka/widgets/platform/windows/windows_home_page.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/svg.dart';
@@ -267,25 +267,15 @@ class _HomePageState extends State<HomePage> {
             if (!isLoggedIn) NavigationService.toLogin(context);
           },
           borderRadius: BorderRadius.circular(100),
-          child: Container(
-            padding: const EdgeInsets.all(2),
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: theme.colorScheme.primary.withValues(alpha: 0.5),
-                width: 1.5,
-              ),
-            ),
-            child: ClipOval(
-              child: CachedNetworkImage(
-                memCacheWidth: 80,
-                imageUrl: getAvatar(avatar: avatar),
-                width: 32,
-                height: 32,
-                fit: BoxFit.cover,
-                placeholder: (_, _) => Container(color: Colors.grey[800]),
-                errorWidget: (_, _, _) => Container(color: Colors.grey[800]),
-              ),
+          child: UserAvatar(
+            account: avatar,
+            size: 32,
+            memCacheWidth: 80,
+            backgroundColor: Colors.grey[800],
+            borderPadding: const EdgeInsets.all(2),
+            border: Border.all(
+              color: theme.colorScheme.primary.withValues(alpha: 0.5),
+              width: 1.5,
             ),
           ),
         );
@@ -295,24 +285,8 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _confirmLogout() async {
     HapticFeedback.mediumImpact();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('退出登录'),
-        content: const Text('确定要退出当前账号吗？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('确定', style: TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true && mounted) AppScope.of(context).account.logout();
+    final confirmed = await showLogoutConfirmDialog(context);
+    if (confirmed && mounted) AppScope.of(context).account.logout();
   }
 
   Widget _buildBanner() {

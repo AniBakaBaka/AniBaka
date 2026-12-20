@@ -2,8 +2,8 @@ import 'package:baka/core/network_service.dart';
 import 'dart:io';
 
 import 'package:baka/instance.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
@@ -35,19 +35,15 @@ Widget _buildRichText(BuildContext context, String text) {
       children.add(
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8.0),
-          child: ClipRRect(
+          child: AppNetworkImage(
+            imageUrl: url,
             borderRadius: BorderRadius.circular(8),
-            child: CachedNetworkImage(
-              imageUrl: url,
-              fit: BoxFit.cover,
-              placeholder: (context, url) => Container(
-                width: double.infinity,
-                height: 160,
-                color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              ),
-              errorWidget: (context, url, error) =>
-                  const Icon(Icons.broken_image),
+            placeholder: Container(
+              width: double.infinity,
+              height: 160,
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
             ),
+            errorWidget: const Icon(Icons.broken_image),
           ),
         ),
       );

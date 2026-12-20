@@ -68,7 +68,7 @@ class AppDialog extends StatelessWidget {
 /// 一个确认按钮，可选取消按钮；取消和关闭均不返回结果。
 class AppDialogActions extends StatelessWidget {
   final String confirmText;
-  final VoidCallback onConfirm;
+  final VoidCallback? onConfirm;
   final String? cancelText;
   final bool isDestructive;
 
@@ -211,18 +211,58 @@ Future<void> showAppInfoDialog(
   required String content,
   String buttonText = '我知道了',
   bool barrierDismissible = true,
+  bool selectable = false,
 }) => showDialog<void>(
   context: context,
   barrierDismissible: barrierDismissible,
   builder: (context) => AppDialog(
     title: title,
-    content: _formattedContent(context, content),
+    content: selectable
+        ? _formattedSelectableContent(context, content)
+        : _formattedContent(context, content),
     actions: AppDialogActions(
       confirmText: buttonText,
       onConfirm: () => Navigator.pop(context),
     ),
   ),
 );
+
+Future<bool> showLogoutConfirmDialog(
+  BuildContext context, {
+  String title = '退出登录',
+  String content = '确定退出 AniBaka 账号？',
+  String confirmText = '退出',
+  bool barrierDismissible = true,
+}) => showAppConfirmDialog(
+  context,
+  title: title,
+  content: content,
+  confirmText: confirmText,
+  isDestructive: true,
+  barrierDismissible: barrierDismissible,
+);
+
+Future<void> showDisclaimerDialog(BuildContext context) => showAppInfoDialog(
+  context,
+  title: '免责声明',
+  content:
+      '本软件仅供学习与交流使用，所有资源均来源于互联网。\n\n'
+      '1. 本软件不提供任何视频内容的存储或上传服务。\n'
+      '2. 视频版权均归原作者所有，如有侵权请联系我们删除。\n'
+      '3. 请勿将本软件用于任何商业目的。',
+  buttonText: '我知道啦',
+);
+
+Widget _formattedSelectableContent(BuildContext context, String content) {
+  final theme = Theme.of(context);
+  return SelectableText(
+    content,
+    style: theme.textTheme.bodyMedium?.copyWith(
+      height: 1.6,
+      color: theme.colorScheme.onSurfaceVariant,
+    ),
+  );
+}
 
 Widget _formattedContent(BuildContext context, String content) {
   final theme = Theme.of(context);

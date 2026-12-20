@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -9,6 +8,7 @@ import 'package:baka/playback/domain/watch_party.dart';
 import 'package:baka/playback/integrations/watch_party.dart';
 import 'package:baka/playback/presentation/panels/settings_panel.dart';
 import 'package:baka/utils/toast_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 
 class _MembersView extends StatelessWidget {
   const _MembersView(this.service);
@@ -238,21 +238,15 @@ class _MediaCard extends StatelessWidget {
         child: Row(
           children: [
             if (MediaQuery.sizeOf(context).width >= 360) ...[
-              ClipRRect(
+              AppNetworkImage(
+                imageUrl: coverUrl ?? '',
+                width: 64,
+                height: 52,
                 borderRadius: BorderRadius.circular(16),
-                child: coverUrl?.isNotEmpty == true
-                    ? CachedNetworkImage(
-                        imageUrl: coverUrl!,
-                        width: 64,
-                        height: 52,
-                        memCacheWidth:
-                            (64 * MediaQuery.devicePixelRatioOf(context))
-                                .ceil(),
-                        fit: BoxFit.cover,
-                        placeholder: (_, _) => cover,
-                        errorWidget: (_, _, _) => cover,
-                      )
-                    : cover,
+                memCacheWidth:
+                    (64 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                placeholder: cover,
+                errorWidget: cover,
               ),
               const SizedBox(width: 12),
             ],
@@ -304,23 +298,17 @@ class _Avatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final trimmed = name.trim();
-    final url = imageUrl;
-    final image = url == null || url.isEmpty
-        ? null
-        : ResizeImage.resizeIfNeeded(
-            (radius * 2 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-            null,
-            CachedNetworkImageProvider(url),
-          );
-    return CircleAvatar(
-      radius: radius,
+    return UserAvatar(
+      url: imageUrl,
+      size: radius * 2,
       backgroundColor: colors.secondaryContainer,
-      foregroundColor: colors.onSecondaryContainer,
-      foregroundImage: image,
-      onForegroundImageError: image == null ? null : (_, _) {},
-      child: Text(
+      fallbackChild: Text(
         trimmed.isEmpty ? '?' : trimmed.characters.first,
-        style: TextStyle(fontSize: radius, fontWeight: FontWeight.w500),
+        style: TextStyle(
+          fontSize: radius,
+          fontWeight: FontWeight.w500,
+          color: colors.onSecondaryContainer,
+        ),
       ),
     );
   }

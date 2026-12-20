@@ -10,10 +10,10 @@ import 'package:baka/pages/media_library/media_library_page.dart';
 import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/pages/setting/app_settings_page.dart';
 import 'package:baka/utils/toast_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/common/scale_button.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/widgets/settings/settings_widgets.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -123,25 +123,15 @@ class MinePage extends StatelessWidget {
             children: [
               ScaleButton(
                 onTap: () => NavigationService.toLogin(context),
-                child: CircleAvatar(
-                  radius: 30,
+                child: UserAvatar(
+                  url: avatarUrl,
+                  size: 60,
                   backgroundColor: isDark
                       ? Colors.white10
                       : Colors.black.withValues(alpha: 0.05),
-                  backgroundImage: avatarUrl.isNotEmpty
-                      ? ResizeImage.resizeIfNeeded(
-                          (60 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                          null,
-                          CachedNetworkImageProvider(avatarUrl),
-                        )
-                      : null,
-                  child: avatarUrl.isEmpty
-                      ? Icon(
-                          Icons.person_outline,
-                          size: 30,
-                          color: isDark ? Colors.white70 : Colors.black54,
-                        )
-                      : null,
+                  fallbackIcon: Icons.person_outline,
+                  iconSize: 30,
+                  iconColor: isDark ? Colors.white70 : Colors.black54,
                 ),
               ),
               const SizedBox(width: 14),
@@ -391,16 +381,7 @@ class MinePage extends StatelessWidget {
   }
 
   void _showDisclaimerDialog(BuildContext context) {
-    showAppInfoDialog(
-      context,
-      title: '免责声明',
-      content:
-          '本软件仅供学习与交流使用，所有资源均来源于互联网。\n\n'
-          '1. 本软件不提供任何视频内容的存储或上传服务。\n'
-          '2. 视频版权均归原作者所有，如有侵权请联系我们删除。\n'
-          '3. 请勿将本软件用于任何商业目的。',
-      buttonText: '我知道啦',
-    );
+    showDisclaimerDialog(context);
   }
 }
 

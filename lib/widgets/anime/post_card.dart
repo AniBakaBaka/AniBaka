@@ -1,11 +1,12 @@
 import 'package:baka/models/bgm.dart';
 import 'package:baka/source/source_registry.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
+import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/reg_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/platform/windows/windows_post_card.dart';
 import 'package:flutter/material.dart';
 
@@ -74,21 +75,13 @@ String _episodeTag(String? info) {
 String _formatWatchTime(Object? watchTimeMs) {
   final watchTimeValue = toDouble(watchTimeMs)?.toInt() ?? 0;
   if (watchTimeValue <= 0) return '';
-
-  final diff = DateTime.now().millisecondsSinceEpoch - watchTimeValue;
-  if (diff < 0) return '刚刚';
-
-  if (diff >= 86400000) return '${diff ~/ 86400000}天前';
-  if (diff >= 3600000) return '${diff ~/ 3600000}小时前';
-  if (diff >= 60000) return '${diff ~/ 60000}分钟前';
-  return '刚刚';
+  return DateTime.fromMillisecondsSinceEpoch(watchTimeValue).toRelativeTime();
 }
 
 String _formatPosition(Object? positionMs) {
   final position = toDouble(positionMs) ?? 0.0;
   if (position <= 0) return '';
-  final secs = (position / 1000).round();
-  return '${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}';
+  return Duration(milliseconds: position.round()).toTimeString();
 }
 
 double _resolveProgress(Object? position, Object? duration) {
@@ -118,48 +111,51 @@ Widget buildNetworkImage(
   BoxFit fit = BoxFit.cover,
   int cacheWidth = 300,
   Alignment alignment = Alignment.center,
-}) {
-  // 原生 Image 保留快速滚动时延迟解码的行为；缓存仍交给同一个 provider。
-  // 不走零时长的淡入淡出组件，避免每张新封面创建两套动画状态和叠层。
-  return Image(
-    image: ResizeImage.resizeIfNeeded(
-      cacheWidth,
-      null,
-      CachedNetworkImageProvider(imageUrl),
+}) => AppNetworkImage(
+  imageUrl: imageUrl,
+  width: width,
+  height: height,
+  fit: fit,
+  memCacheWidth: cacheWidth,
+  alignment: alignment,
+);
+
+/// 海报角标容器，供移动端/桌面端海报卡片共用。
+class PosterBadge extends StatelessWidget {
+  final Widget child;
+  final Color? backgroundColor;
+  final double borderRadius;
+  final EdgeInsetsGeometry padding;
+  final double fontSize;
+
+  const PosterBadge({
+    required this.child,
+    this.backgroundColor,
+    this.borderRadius = 6,
+    this.padding = const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+    this.fontSize = 11,
+    super.key,
+  });
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: backgroundColor ?? Colors.black.withValues(alpha: 0.6),
+      borderRadius: BorderRadius.circular(borderRadius),
     ),
-    width: width,
-    height: height,
-    fit: fit,
-    gaplessPlayback: true,
-    alignment: alignment,
-    filterQuality: FilterQuality.low,
-    frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-      if (wasSynchronouslyLoaded || frame != null) return child;
-      return SizedBox(
-        width: width,
-        height: height,
-        child: ColoredBox(
-          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+    child: Padding(
+      padding: padding,
+      child: DefaultTextStyle.merge(
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: fontSize,
+          height: 1.2,
+          fontWeight: FontWeight.w600,
         ),
-      );
-    },
-    errorBuilder: (context, error, stackTrace) {
-      final theme = Theme.of(context);
-      return SizedBox(
-        width: width,
-        height: height,
-        child: ColoredBox(
-          color: theme.cardColor.withValues(alpha: 0.5),
-          child: Center(
-            child: Icon(
-              Icons.broken_image_outlined,
-              color: theme.disabledColor,
-              size: 24,
-            ),
-          ),
-        ),
-      );
-    },
+        child: child,
+      ),
+    ),
   );
 }
 

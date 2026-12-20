@@ -4,12 +4,10 @@ import 'package:baka/app/app_scope.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/app_user.dart';
 import 'package:baka/utils/format_utils.dart';
-import 'package:baka/utils/reg_utils.dart';
 import 'package:baka/utils/toast_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/common/image_actions.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -108,18 +106,15 @@ class _Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final pixels = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
-    final url = isAccount
-        ? getAvatar(avatar: source, size: pixels <= 40 ? 40 : 100)
-        : source;
-    return CircleAvatar(
-      radius: size / 2,
-      backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-      backgroundImage: url.isEmpty
-          ? null
-          : ResizeImage(CachedNetworkImageProvider(url), width: pixels),
-      onBackgroundImageError: url.isEmpty ? null : (_, _) {},
-      child: url.isEmpty ? Icon(Icons.person_rounded, size: size * 0.6) : null,
+    final colors = Theme.of(context).colorScheme;
+    return UserAvatar(
+      url: isAccount ? null : source,
+      account: isAccount ? source : null,
+      size: size,
+      backgroundColor: colors.primaryContainer,
+      iconColor: colors.onPrimaryContainer,
+      fallbackIcon: Icons.person_rounded,
+      iconSize: size * 0.6,
     );
   }
 }
@@ -293,20 +288,16 @@ class _CommentImage extends StatelessWidget {
         constraints: constraints,
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          color: AppSkeletonizer.baseColor(Theme.of(context)),
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(12),
         ),
-        child: Image(
-          image: ResizeImage(
-            CachedNetworkImageProvider(url),
-            width: (constraints.maxWidth * density).ceil(),
-            height: (constraints.maxHeight * density).ceil(),
-            policy: ResizeImagePolicy.fit,
-          ),
-          fit: BoxFit.cover,
-          frameBuilder: (_, child, frame, _) =>
-              frame == null ? const SizedBox(width: 240, height: 160) : child,
-          errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
+        child: AppNetworkImage(
+          imageUrl: url,
+          memCacheWidth: (constraints.maxWidth * density).ceil(),
+          memCacheHeight: (constraints.maxHeight * density).ceil(),
+          resizePolicy: ResizeImagePolicy.fit,
+          placeholder: const SizedBox(width: 240, height: 160),
+          errorWidget: const Icon(Icons.broken_image_outlined),
         ),
       ),
     );

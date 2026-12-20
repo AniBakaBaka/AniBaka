@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:baka/core/api_transport.dart';
-import 'package:http/http.dart' as http;
+import 'package:baka/utils/url_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:fluttertoast/fluttertoast.dart';
 
@@ -65,15 +65,8 @@ class NetworkNotices {
   bool _disposed = false;
 
   static bool isNetworkError(Object error) =>
-      error is SocketException ||
-      error is TimeoutException ||
-      error is HandshakeException ||
-      (error is http.ClientException &&
-          error is! http.RequestAbortedException) ||
-      (error is ApiException &&
-          (error.statusCode == 408 ||
-              error.statusCode == 429 ||
-              (error.statusCode != null && error.statusCode! >= 500)));
+      isTransientApiFailure(error) ||
+      (error is ApiException && error.statusCode == 429);
 
   void reportNetworkError(Object error) {
     if (_disposed || !isNetworkError(error)) return;
@@ -90,12 +83,8 @@ class NetworkNotices {
 
   void _recordImage(String url, bool? succeeded) {
     if (_disposed) return;
-    final uri = Uri.tryParse(url);
-    if (uri == null ||
-        (uri.scheme != 'http' && uri.scheme != 'https') ||
-        uri.host.isEmpty) {
-      return;
-    }
+    final uri = tryParseHttpUri(url);
+    if (uri == null) return;
     final now = _now();
     _pruneImages(now);
     // Rebuilds, retries and different widgets showing one URL count only once.

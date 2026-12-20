@@ -13,6 +13,20 @@ import 'package:baka/theme.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/substring_matcher.dart';
 
+/// 弹幕设置项的统一取值范围（持久化校验、移动端/桌面端面板及 TV 面板共用）。
+abstract final class DanmakuSettingBounds {
+  static const double minFontSize = 10;
+  static const double maxFontSize = 36;
+  static const double minOpacity = 0.1;
+  static const double maxOpacity = 1.0;
+  static const double minArea = 0.1;
+  static const double maxArea = 1.0;
+  static const double minDuration = 5;
+  static const double maxDuration = 15;
+  static const double minStrokeWidth = 0;
+  static const double maxStrokeWidth = 5;
+}
+
 /// 当前播放器的弹幕时间轴、显示选项和视图订阅。
 class DanmakuController extends ChangeNotifier {
   DanmakuController({Stopwatch? clock}) : _elapsed = clock ?? Stopwatch();
@@ -53,6 +67,13 @@ class DanmakuController extends ChangeNotifier {
     ]);
   }
 
+  Future<void> resetSettings() => editSettings(() {
+    updateOption(DanmakuOption(fontSize: DanmakuOption.defaultFontSize));
+    blockWords = const [];
+    blockRepeat = false;
+    blockColor = false;
+  });
+
   void loadSettings() {
     final preferences = Instances.sp;
     T read<T>(String key, T fallback) {
@@ -78,15 +99,30 @@ class DanmakuController extends ChangeNotifier {
     final font = settings['fontFamily'];
     updateOption(
       DanmakuOption(
-        fontSize: number('fontSize', DanmakuOption.defaultFontSize, 10, 36),
+        fontSize: number(
+          'fontSize',
+          DanmakuOption.defaultFontSize,
+          DanmakuSettingBounds.minFontSize,
+          DanmakuSettingBounds.maxFontSize,
+        ),
         fontFamily: AppFonts.normalizeFont(font is String ? font : null),
-        area: number('area', 1, 0, 1),
-        opacity: number('opacity', 1, 0, 1),
-        duration: number('duration', 8, 5, 15),
+        area: number('area', 1, 0, DanmakuSettingBounds.maxArea),
+        opacity: number('opacity', 1, 0, DanmakuSettingBounds.maxOpacity),
+        duration: number(
+          'duration',
+          8,
+          DanmakuSettingBounds.minDuration,
+          DanmakuSettingBounds.maxDuration,
+        ),
         hideTop: settings['hideTop'] == true,
         hideBottom: settings['hideBottom'] == true,
         hideScroll: settings['hideScroll'] == true,
-        strokeWidth: number('strokeWidth', 2, 0, 5),
+        strokeWidth: number(
+          'strokeWidth',
+          2,
+          DanmakuSettingBounds.minStrokeWidth,
+          DanmakuSettingBounds.maxStrokeWidth,
+        ),
       ),
     );
   }

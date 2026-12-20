@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -25,6 +24,7 @@ import 'package:baka/playback/presentation/panels/subtitle_settings_page.dart';
 import 'package:baka/playback/presentation/panels/video_enhancement_settings.dart';
 import 'package:baka/playback/presentation/player_video_surface.dart';
 import 'package:baka/utils/toast_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/common/value_selector.dart';
 
@@ -885,33 +885,22 @@ class _BakaPlayerState extends State<BakaPlayer> {
   }
 
   Widget _buildPlayerTitleOrLogo(String title, String logoUrl, bool isWide) {
-    final titleWidget = Text(
-      title,
+    return AnimeTitleLogo(
+      title: title,
+      logoUrl: logoUrl,
       maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
+      logoConstraints: BoxConstraints(
+        maxHeight: isWide ? 58 : 46,
+        maxWidth: 280,
+      ),
+      memCacheHeight: 170,
+      textStyle: TextStyle(
         color: Colors.white,
         fontSize: isWide ? 20 : 16,
         fontWeight: FontWeight.bold,
         letterSpacing: 0.3,
       ),
     );
-    if (logoUrl.isNotEmpty) {
-      return Container(
-        constraints: BoxConstraints(maxHeight: isWide ? 58 : 46, maxWidth: 280),
-        alignment: Alignment.centerLeft,
-        child: CachedNetworkImage(
-          key: ValueKey(logoUrl),
-          imageUrl: logoUrl,
-          memCacheHeight: 170,
-          fit: BoxFit.contain,
-          alignment: Alignment.centerLeft,
-          errorWidget: (context, url, error) => titleWidget,
-        ),
-      );
-    }
-
-    return titleWidget;
   }
 
   /// 构建底部视频增强按钮。

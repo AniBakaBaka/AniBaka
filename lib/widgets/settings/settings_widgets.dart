@@ -1,6 +1,7 @@
 import 'package:baka/api/api_config.dart';
 import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/update_presenter.dart';
+import 'package:baka/core/app_storage.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/dialog/update_dialog.dart';
@@ -420,6 +421,29 @@ class ApiHostTile extends StatelessWidget {
   );
 }
 
+/// 清理应用图片与临时缓存并统一弹出结果提示（移动端/桌面端/TV 共用）。
+Future<bool> clearAppCacheWithNotice() async {
+  final ok = await AppStorage.clearAllCache();
+  showSnackBar(ok ? '缓存已清理' : '清理缓存失败', isError: !ok);
+  return ok;
+}
+
+/// 在线检查版本更新并弹出更新公告或提示（移动端/桌面端/TV 共用）。
+Future<void> checkAppUpdate(BuildContext context) async {
+  final api = AppScope.of(context).api;
+  try {
+    final info = await VersionService.checkUpdateInfo(api);
+    if (!context.mounted) return;
+    if (info != null) {
+      await showAnnouncementDialog(content: '', updateInfo: info);
+    } else {
+      showSnackBar('当前已是最新版本 (v${Instances.appVersion})');
+    }
+  } catch (error) {
+    if (context.mounted) showSnackBar('检查更新失败：$error', isError: true);
+  }
+}
+
 class AppUpdateTile extends StatefulWidget {
   const AppUpdateTile({super.key, this.title = '检查更新'});
   final String title;
@@ -435,17 +459,7 @@ class _AppUpdateTileState extends State<AppUpdateTile> {
     if (_checking) return;
     setState(() => _checking = true);
     try {
-      final info = await VersionService.checkUpdateInfo(
-        AppScope.of(context).api,
-      );
-      if (!mounted) return;
-      if (info != null) {
-        await showAnnouncementDialog(content: '', updateInfo: info);
-      } else {
-        showSnackBar('当前已是最新版本 (v${Instances.appVersion})');
-      }
-    } catch (error) {
-      if (mounted) showSnackBar('检查更新失败：$error', isError: true);
+      await checkAppUpdate(context);
     } finally {
       if (mounted) setState(() => _checking = false);
     }

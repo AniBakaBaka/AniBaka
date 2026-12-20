@@ -215,50 +215,42 @@ class _LibraryPageState extends State<LibraryPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('选择要删除的观看历史'),
-          content: SizedBox(
-            width: 360,
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: groups.length,
-              itemBuilder: (_, index) {
-                final group = groups[index];
-                final record = group.records.first;
-                final episode = _historyEpisodeNumber(record);
-                return CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(trimmed(record['title']) ?? '未知番剧'),
-                  subtitle: episode == null ? null : Text('看到第$episode集'),
-                  value: selected.contains(group),
-                  onChanged: (checked) => setDialogState(() {
-                    if (checked == true) {
-                      selected.add(group);
-                    } else {
-                      selected.remove(group);
-                    }
-                  }),
-                );
-              },
-            ),
+        builder: (context, setDialogState) => AppDialog(
+          title: '选择要删除的观看历史',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final group in groups)
+                Builder(
+                  builder: (_) {
+                    final record = group.records.first;
+                    final episode = _historyEpisodeNumber(record);
+                    return CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(trimmed(record['title']) ?? '未知番剧'),
+                      subtitle: episode == null ? null : Text('看到第$episode集'),
+                      value: selected.contains(group),
+                      onChanged: (checked) => setDialogState(() {
+                        if (checked == true) {
+                          selected.add(group);
+                        } else {
+                          selected.remove(group);
+                        }
+                      }),
+                    );
+                  },
+                ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(context).colorScheme.error,
-              ),
-              onPressed: selected.isEmpty
-                  ? null
-                  : () => Navigator.pop(context, true),
-              child: Text(
+          actions: AppDialogActions(
+            cancelText: '取消',
+            confirmText:
                 selected.isEmpty ? '删除所选' : '删除所选（${selected.length} 部）',
-              ),
-            ),
-          ],
+            isDestructive: true,
+            onConfirm: selected.isEmpty
+                ? null
+                : () => Navigator.pop(context, true),
+          ),
         ),
       ),
     );

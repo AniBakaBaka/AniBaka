@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import 'package:baka/api/anibaka_api.dart';
@@ -10,6 +9,7 @@ import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/utils/format_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 
 final _ordinalTitle = RegExp(
   r'^(?:第\s*|(?:episode|ep|e)\.?\s*)?(\d+)\s*[集话話章回]?$',
@@ -97,7 +97,7 @@ class EpisodeStillCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final detail = findBgmEpisode(content.bgmEpisodes, number);
-    final name = trimmed(detail?['name_cn']) ?? trimmed(detail?['name']);
+    final name = resolveEpisodeDisplayMeta(bgmEpisode: detail).name;
     final title = number != null && name != null
         ? '${number.toString().padLeft(2, '0')}  $name'
         : trimmed(rawTitle) ?? '未命名分集';
@@ -222,6 +222,97 @@ class EpisodeStillCard extends StatelessWidget {
   }
 }
 
+typedef EpisodeDisplayMeta = ({
+  String? name,
+  String airDate,
+  String? overview,
+});
+
+EpisodeDisplayMeta resolveEpisodeDisplayMeta({
+  Map<String, dynamic>? bgmEpisode,
+  Map<String, dynamic>? still,
+  bool preferStillName = false,
+}) => (
+  name: preferStillName
+      ? (trimmed(still?['name']) ??
+            trimmed(bgmEpisode?['name_cn']) ??
+            trimmed(bgmEpisode?['name']))
+      : (trimmed(bgmEpisode?['name_cn']) ??
+            trimmed(bgmEpisode?['name']) ??
+            trimmed(still?['name'])),
+  airDate:
+      trimmed(bgmEpisode?['airdate']) ?? trimmed(still?['air_date']) ?? '',
+  overview: trimmed(still?['overview']) ?? trimmed(bgmEpisode?['desc']),
+);
+
+String? resolveEpisodeStillUrl(
+  Map<String, dynamic>? still, {
+  bool preferFull = false,
+}) => preferFull
+    ? (trimmed(still?['still_url']) ?? trimmed(still?['still_thumb']))
+    : (trimmed(still?['still_thumb']) ?? trimmed(still?['still_url']));
+
+/// 统一的剧集剧照组件：支持主剧照 -> 封面图 -> 占位图标的多级回退。
+class EpisodeStillImage extends StatelessWidget {
+  const EpisodeStillImage({
+    this.still,
+    this.url,
+    this.fallbackUrl,
+    this.preferFull = false,
+    this.memCacheWidth = 320,
+    this.placeholderColor,
+    this.fallbackIcon = Icons.movie_outlined,
+    this.fallbackIconSize = 20,
+    this.fallbackIconColor,
+    this.fadeInDuration,
+    super.key,
+  });
+
+  final Map<String, dynamic>? still;
+  final String? url;
+  final String? fallbackUrl;
+  final bool preferFull;
+  final int memCacheWidth;
+  final Color? placeholderColor;
+  final IconData fallbackIcon;
+  final double fallbackIconSize;
+  final Color? fallbackIconColor;
+  final Duration? fadeInDuration;
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final bg = placeholderColor ?? onSurface.withValues(alpha: 0.08);
+    final placeholder = ColoredBox(
+      color: bg,
+      child: Center(
+        child: Icon(
+          fallbackIcon,
+          size: fallbackIconSize,
+          color: fallbackIconColor ?? onSurface.withValues(alpha: 0.28),
+        ),
+      ),
+    );
+    Widget buildImage(String? targetUrl, Widget fallback) {
+      if (targetUrl == null || targetUrl.isEmpty) return fallback;
+      return AppNetworkImage(
+        imageUrl: targetUrl,
+        fit: BoxFit.cover,
+        memCacheWidth: memCacheWidth,
+        fadeInDuration: fadeInDuration,
+        placeholder: fallback,
+        errorWidget: fallback,
+      );
+    }
+
+    final primary = url ?? resolveEpisodeStillUrl(still, preferFull: preferFull);
+    final secondary = (fallbackUrl != null && fallbackUrl != primary)
+        ? fallbackUrl
+        : null;
+    return buildImage(primary, buildImage(secondary, placeholder));
+  }
+}
+
 class _EpisodeStill extends StatelessWidget {
   const _EpisodeStill({
     required this.still,
@@ -234,33 +325,13 @@ class _EpisodeStill extends StatelessWidget {
   final Color base;
 
   @override
-  Widget build(BuildContext context) {
-    final placeholder = Container(
-      color: base.withValues(alpha: 0.08),
-      alignment: Alignment.center,
-      child: Icon(
-        Icons.movie_outlined,
-        size: 20,
-        color: base.withValues(alpha: 0.28),
-      ),
-    );
-    Widget image(String? url, Widget fallback) {
-      if (url == null || url.isEmpty) return fallback;
-      return CachedNetworkImage(
-        imageUrl: url,
-        fit: BoxFit.cover,
-        memCacheWidth: 320,
-        fadeInDuration: const Duration(milliseconds: 150),
-        placeholder: (_, _) => fallback,
-        errorWidget: (_, _, _) => fallback,
-      );
-    }
-
-    return image(
-      trimmed(still?['still_thumb']) ?? trimmed(still?['still_url']),
-      image(cover, placeholder),
-    );
-  }
+  Widget build(BuildContext context) => EpisodeStillImage(
+    still: still,
+    fallbackUrl: cover,
+    placeholderColor: base.withValues(alpha: 0.08),
+    fallbackIconColor: base.withValues(alpha: 0.28),
+    fadeInDuration: const Duration(milliseconds: 150),
+  );
 }
 
 class EpisodeLineSelector extends StatelessWidget {

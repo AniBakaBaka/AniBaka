@@ -2,6 +2,7 @@ import 'package:baka/app/navigation.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/models/source_search_result.dart';
+import 'package:baka/utils/toast_utils.dart';
 import 'package:flutter/material.dart';
 
 final _openingSeries = <(BuildContext, SourceSearchResult)>{};
@@ -30,8 +31,6 @@ Future<void> openSearchSeries(
     _openingSeries.remove(selection);
   }
   if (context.mounted && route?.isCurrent != false) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    showSnackBar(message);
   }
 }

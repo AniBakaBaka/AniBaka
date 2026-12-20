@@ -13,6 +13,7 @@ import 'package:baka/models/rule_hub.dart';
 import 'package:baka/services/source/source_codec.dart';
 import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/source/source_registry.dart';
+import 'package:baka/utils/url_utils.dart';
 
 enum RuleInstallResult { added, updated, failed }
 
@@ -126,7 +127,7 @@ class RuleRepositoryService extends ChangeNotifier {
 
   Future<bool> addSubscription(String url) async {
     final value = _subscriptionUrl(url);
-    if (!_isHttpUrl(value) || subscriptions.contains(value)) return false;
+    if (!isHttpUrl(value) || subscriptions.contains(value)) return false;
     _subscriptions = UnmodifiableSetView({...subscriptions, value});
     _lastCheck = null;
     final saved = catalog.preferences.setStringList(
@@ -329,7 +330,7 @@ class RuleRepositoryService extends ChangeNotifier {
   }
 
   static String resolveRuleUrl(String indexUrl, String relative) {
-    if (_isHttpUrl(relative)) return relative;
+    if (isHttpUrl(relative)) return relative;
     if (indexUrl.startsWith(assetScheme)) {
       final slash = indexUrl.lastIndexOf('/');
       return '${indexUrl.substring(0, slash + 1)}$relative';
@@ -345,13 +346,6 @@ class RuleRepositoryService extends ChangeNotifier {
       url.startsWith(githubMirrorPrefix)
       ? url.substring(githubMirrorPrefix.length)
       : null;
-
-  static bool _isHttpUrl(String url) {
-    final uri = Uri.tryParse(url);
-    return uri != null &&
-        uri.host.isNotEmpty &&
-        (uri.scheme == 'http' || uri.scheme == 'https');
-  }
 }
 
 class RuleHubCatalog {

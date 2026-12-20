@@ -140,8 +140,8 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
                     _danmaku.options,
                     (o) => o.fontSize,
                     label: (n) => n.toInt().toString(),
-                    min: 10,
-                    max: 36,
+                    min: DanmakuSettingBounds.minFontSize,
+                    max: DanmakuSettingBounds.maxFontSize,
                     step: 2,
                     onChanged: (o, next) =>
                         _setDanmakuOption(o.copyWith(fontSize: next)),
@@ -152,8 +152,8 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
                     _danmaku.options,
                     (o) => o.opacity,
                     label: formatPercent,
-                    min: 0.1,
-                    max: 1,
+                    min: DanmakuSettingBounds.minOpacity,
+                    max: DanmakuSettingBounds.maxOpacity,
                     step: 0.1,
                     onChanged: (o, next) => _setDanmakuOption(
                       o.copyWith(opacity: (next * 10).round() / 10),
@@ -166,7 +166,7 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
                     (o) => o.area,
                     label: formatPercent,
                     min: 0.25,
-                    max: 1,
+                    max: DanmakuSettingBounds.maxArea,
                     step: 0.25,
                     onChanged: (o, next) =>
                         _setDanmakuOption(o.copyWith(area: next)),

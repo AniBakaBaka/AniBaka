@@ -108,6 +108,74 @@ class _HomeBannerImageState extends State<HomeBannerImage> {
   );
 }
 
+/// 移动端与桌面端首页横幅共用的自动轮播、可见性检测与隐藏偏好逻辑。
+mixin HomeBannerMixin<T extends StatefulWidget> on State<T> {
+  Timer? _autoplayTimer;
+  bool bannerHidden = BannerVisibility.isHidden;
+
+  int get bannerItemCount;
+  Duration get bannerInterval;
+  bool get bannerAutoplayPaused => false;
+
+  void onBannerAutoAdvance();
+  void onBannerVisibilityChanged(bool hidden) {}
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    syncBannerAutoplay();
+  }
+
+  @override
+  void dispose() {
+    _autoplayTimer?.cancel();
+    super.dispose();
+  }
+
+  void syncBannerAutoplay() {
+    if (!TickerMode.valuesOf(context).enabled ||
+        MediaQuery.disableAnimationsOf(context) ||
+        bannerHidden ||
+        bannerAutoplayPaused ||
+        bannerItemCount < 2) {
+      _autoplayTimer?.cancel();
+      _autoplayTimer = null;
+      return;
+    }
+
+    _autoplayTimer ??= Timer.periodic(bannerInterval, (_) {
+      if (bannerAutoplayPaused) return;
+      // 外层首页滚动或横幅离屏时，不再发起轮播布局和图片切换。
+      // 只在定时器触发时读取现有状态，避免为每一帧增加滚动监听。
+      final pageScroll = Scrollable.maybeOf(context, axis: Axis.vertical);
+      if (pageScroll?.position.isScrollingNotifier.value ?? false) return;
+      final sliver = context.findAncestorRenderObjectOfType<RenderSliver>();
+      if (sliver?.geometry?.visible == false) return;
+      onBannerAutoAdvance();
+    });
+  }
+
+  void resetBannerAutoplay() {
+    _autoplayTimer?.cancel();
+    _autoplayTimer = null;
+    syncBannerAutoplay();
+  }
+
+  Future<void> toggleBannerVisibility() async {
+    final confirmed = await BannerVisibility.confirmToggle(
+      context,
+      hidden: bannerHidden,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() {
+      bannerHidden = !bannerHidden;
+      onBannerVisibilityChanged(bannerHidden);
+    });
+    BannerVisibility.setHidden(bannerHidden);
+    syncBannerAutoplay();
+  }
+}
+
 class SwiperBanner extends StatefulWidget {
   final List<Map> swiperData;
 
@@ -117,12 +185,38 @@ class SwiperBanner extends StatefulWidget {
   State<SwiperBanner> createState() => _SwiperBannerState();
 }
 
-class _SwiperBannerState extends State<SwiperBanner> {
+class _SwiperBannerState extends State<SwiperBanner> with HomeBannerMixin {
   CarouselController _carouselController = CarouselController();
   final ValueNotifier<int> _currentIndexNotifier = ValueNotifier<int>(0);
-  Timer? _timer;
-  bool _showSwiper = !BannerVisibility.isHidden;
   bool _isInteracting = false;
+
+  @override
+  int get bannerItemCount => widget.swiperData.length;
+
+  @override
+  Duration get bannerInterval => const Duration(seconds: 6);
+
+  @override
+  bool get bannerAutoplayPaused =>
+      _isInteracting ||
+      !_carouselController.hasClients ||
+      _carouselController.position.isScrollingNotifier.value;
+
+  @override
+  void onBannerAutoAdvance() {
+    unawaited(
+      _carouselController.animateToItem(
+        (_currentIndexNotifier.value + 1) % widget.swiperData.length,
+        duration: const Duration(milliseconds: 600),
+        curve: Curves.fastOutSlowIn,
+      ),
+    );
+  }
+
+  @override
+  void onBannerVisibilityChanged(bool hidden) {
+    _resetCarousel(_currentIndexNotifier.value);
+  }
 
   @override
   void didUpdateWidget(covariant SwiperBanner oldWidget) {
@@ -133,53 +227,14 @@ class _SwiperBannerState extends State<SwiperBanner> {
         ? 0
         : _currentIndexNotifier.value.clamp(0, widget.swiperData.length - 1);
     _resetCarousel(index);
-    _syncAutoPlay();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _syncAutoPlay();
+    syncBannerAutoplay();
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
     _carouselController.dispose();
     _currentIndexNotifier.dispose();
     super.dispose();
-  }
-
-  void _syncAutoPlay() {
-    if (MediaQuery.disableAnimationsOf(context) ||
-        !TickerMode.valuesOf(context).enabled ||
-        !_showSwiper ||
-        widget.swiperData.length < 2) {
-      _timer?.cancel();
-      _timer = null;
-      return;
-    }
-
-    _timer ??= Timer.periodic(const Duration(seconds: 6), (_) {
-      if (_isInteracting ||
-          !_carouselController.hasClients ||
-          _carouselController.position.isScrollingNotifier.value) {
-        return;
-      }
-      // 外层首页滚动或横幅离屏时，不再发起轮播布局和图片切换。
-      // 只在定时器触发时读取现有状态，避免为每一帧增加滚动监听。
-      final pageScroll = Scrollable.maybeOf(context, axis: Axis.vertical);
-      if (pageScroll?.position.isScrollingNotifier.value ?? false) return;
-      final sliver = context.findAncestorRenderObjectOfType<RenderSliver>();
-      if (sliver?.geometry?.visible == false) return;
-      unawaited(
-        _carouselController.animateToItem(
-          (_currentIndexNotifier.value + 1) % widget.swiperData.length,
-          duration: const Duration(milliseconds: 600),
-          curve: Curves.fastOutSlowIn,
-        ),
-      );
-    });
   }
 
   void _resetCarousel(int index) {
@@ -189,26 +244,12 @@ class _SwiperBannerState extends State<SwiperBanner> {
     _isInteracting = false;
   }
 
-  Future<void> _showSettingsDialog() async {
-    final confirmed = await BannerVisibility.confirmToggle(
-      context,
-      hidden: !_showSwiper,
-    );
-    if (!confirmed || !mounted) return;
-    setState(() {
-      _showSwiper = !_showSwiper;
-      _resetCarousel(_currentIndexNotifier.value);
-    });
-    BannerVisibility.setHidden(!_showSwiper);
-    _syncAutoPlay();
-  }
-
   @override
   Widget build(BuildContext context) {
-    if (!_showSwiper) {
+    if (bannerHidden) {
       return InkWell(
-        onTap: _showSettingsDialog,
-        onLongPress: _showSettingsDialog,
+        onTap: toggleBannerVisibility,
+        onLongPress: toggleBannerVisibility,
         borderRadius: BorderRadius.circular(12),
         child: Container(
           decoration: BoxDecoration(
@@ -244,7 +285,7 @@ class _SwiperBannerState extends State<SwiperBanner> {
     final theme = Theme.of(context);
     final primaryColor = theme.colorScheme.primary;
     return GestureDetector(
-      onLongPress: _showSettingsDialog,
+      onLongPress: toggleBannerVisibility,
       child: Stack(
         fit: StackFit.expand,
         children: [

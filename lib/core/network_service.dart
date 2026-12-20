@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:baka/core/app_logger.dart';
+import 'package:baka/utils/url_utils.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:ech_http/dio.dart';
@@ -205,9 +206,7 @@ abstract final class NetworkService {
     if (route == null) return 'DIRECT';
     final host = uri.host;
     final bypassed =
-        host == 'localhost' ||
-        host == '::1' ||
-        host.startsWith('127.') ||
+        isLoopbackHost(host) ||
         (_bypassPlainHosts && !host.contains('.')) ||
         (_bypass?.hasMatch(host) ?? false);
     return bypassed ? 'DIRECT' : route;

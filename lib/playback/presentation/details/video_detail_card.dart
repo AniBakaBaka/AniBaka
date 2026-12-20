@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import 'package:baka/app/navigation.dart';
@@ -7,7 +6,7 @@ import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/playback/engine/danmaku_controller.dart';
 import 'package:baka/playback/presentation/details/bgm_follow_pill.dart';
 import 'package:baka/utils/format_utils.dart';
-import 'package:baka/utils/reg_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 
 /// 播放页视频详情卡片
 class VideoDetailCard extends StatelessWidget {
@@ -150,14 +149,7 @@ class VideoDetailCard extends StatelessWidget {
                       ],
                     ),
                     if (avatar != null && avatar.isNotEmpty)
-                      ClipOval(
-                        child: CachedNetworkImage(
-                          memCacheWidth: 80,
-                          imageUrl: getAvatar(avatar: avatar),
-                          width: 18,
-                          height: 18,
-                        ),
-                      ),
+                      UserAvatar(account: avatar, size: 18, memCacheWidth: 80),
                     if (postId != null) Text('gv$postId', style: mutedStyle),
                   ],
                 ),

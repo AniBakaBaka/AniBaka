@@ -31,11 +31,9 @@ class _MediaLibraryPageState extends State<MediaLibraryPage> {
     final permission = sdk >= 33 ? Permission.videos : Permission.storage;
     if ((await permission.request()).isGranted) return true;
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('需要视频访问权限才能读取本地媒体文件'),
-          action: SnackBarAction(label: '去开启', onPressed: openAppSettings),
-        ),
+      showSnackBar(
+        '需要视频访问权限才能读取本地媒体文件',
+        action: const SnackBarAction(label: '去开启', onPressed: openAppSettings),
       );
     }
     return false;

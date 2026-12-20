@@ -6,6 +6,7 @@ import 'package:baka/app/app_scope.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/playback/domain/playback_episode.dart';
+import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 
 const _kSearchThreshold = 12;
@@ -192,9 +193,7 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
     final count = _selectedCount;
     if (count == 0) return;
     if (!_currentRequest) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('播放源已切换，请重新选择缓存剧集')));
+      showSnackBar('播放源已切换，请重新选择缓存剧集');
       Navigator.pop(context);
       return;
     }
@@ -209,9 +208,7 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
       indices = _exceptions.toList()..sort();
     }
     HapticFeedback.mediumImpact();
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('开始在后台解析 $count 集')));
+    showSnackBar('开始在后台解析 $count 集');
     final content = widget.content;
     final downloads = AppScope.of(context).downloads;
     unawaited(

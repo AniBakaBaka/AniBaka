@@ -1,5 +1,6 @@
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/widgets/anime/post_card.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:flutter/material.dart';
 
@@ -330,7 +331,7 @@ class _TaskCard extends StatelessWidget {
                                         ? '$statusText · ${formatBytes(progress.bytes)} / ${formatBytes(progress.total)}'
                                         : task.kind == DownloadTaskKind.file
                                         ? '$statusText · ${formatBytes(progress.bytes)}'
-                                        : '$statusText · ${(progress.fraction * 100).toStringAsFixed(0)}%',
+                                        : '$statusText · ${formatPercent(progress.fraction)}',
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       color: statusColor,
                                     ),
@@ -371,28 +372,14 @@ class _AnimeGroupCard extends StatelessWidget {
   const _AnimeGroupCard({required this.group, super.key});
   final _DownloadGroup group;
 
-  Future<bool?> _confirmDelete(BuildContext context) {
-    return showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('删除合集'),
-        content: Text('确定要删除《${group.title}》的所有已下载剧集吗？这会清除本地文件且无法恢复。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              '删除',
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Future<bool> _confirmDelete(BuildContext context) => showAppConfirmDialog(
+    context,
+    title: '删除合集',
+    content: '确定要删除《${group.title}》的所有已下载剧集吗？这会清除本地文件且无法恢复。',
+    confirmText: '删除',
+    isDestructive: true,
+    barrierDismissible: true,
+  );
 
   @override
   Widget build(BuildContext context) {

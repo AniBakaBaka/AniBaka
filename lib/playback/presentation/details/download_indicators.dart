@@ -83,7 +83,7 @@ class _ActiveDownloadIndicatorState extends State<ActiveDownloadIndicator> {
                         task.kind == DownloadTaskKind.file &&
                                 progress.total == 0
                             ? formatBytes(progress.bytes)
-                            : '${(progress.fraction * 100).toStringAsFixed(0)}%',
+                            : formatPercent(progress.fraction),
                       ),
                     ],
                   ),

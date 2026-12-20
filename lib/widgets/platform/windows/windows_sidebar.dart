@@ -4,15 +4,14 @@ import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/mine/mine_profile.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 const double _expandedWidth = 240;
 const double _collapsedWidth = 72;
 
-// 图标左侧留白 = 条目外边距 + 图标内边距，折叠与展开时图标位置一致。
 const double _itemMargin = 12;
 const double _iconInset = 14;
 const double _itemHeight = 40;
@@ -59,7 +58,6 @@ class _WindowsSidebarState extends State<WindowsSidebar> {
     super.dispose();
   }
 
-  // 主界面不在最上层时不响应搜索快捷键。
   bool _handleKey(KeyEvent event) {
     if (event is! KeyDownEvent ||
         event.logicalKey != LogicalKeyboardKey.keyK ||
@@ -113,7 +111,6 @@ class _WindowsSidebarState extends State<WindowsSidebar> {
               children: _buildNavigation(showLabels),
             ),
           ),
-          // Bangumi 登录也通过同一个账号通知刷新，无需另存一份展示状态。
           ValueListenableBuilder(
             valueListenable: AppScope.of(context).account.user,
             builder: (_, _, _) => _AccountCard(showLabels: showLabels),
@@ -574,39 +571,10 @@ class _Avatar extends StatelessWidget {
   const _Avatar({required this.url, required this.size});
 
   @override
-  Widget build(BuildContext context) {
-    final fallback = _fallback(context);
-    if (url.isEmpty) return fallback;
-    return ClipOval(
-      child: CachedNetworkImage(
-        memCacheWidth: 96,
-        imageUrl: url,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        fadeInDuration: const Duration(milliseconds: 150),
-        fadeOutDuration: const Duration(milliseconds: 150),
-        placeholder: (_, _) => fallback,
-        errorWidget: (_, _, _) => fallback,
-      ),
-    );
-  }
-
-  Widget _fallback(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: colors.primary.withValues(alpha: 0.12),
-        shape: BoxShape.circle,
-      ),
-      alignment: Alignment.center,
-      child: Icon(
-        Icons.person_outline_rounded,
-        size: size * 0.55,
-        color: colors.primary,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => UserAvatar(
+    url: url,
+    size: size,
+    memCacheWidth: 96,
+    fadeInDuration: const Duration(milliseconds: 150),
+  );
 }

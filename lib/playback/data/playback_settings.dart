@@ -71,6 +71,14 @@ class PlaybackSettingsService {
   ];
   static const playbackSpeedOptions = [...playerSpeedOptions, 4.0];
 
+  static final playerSpeedOptionLabels = Map<double, String>.unmodifiable({
+    for (final speed in playerSpeedOptions) speed: formatPlaybackSpeed(speed),
+  });
+
+  static final playbackSpeedOptionLabels = Map<double, String>.unmodifiable({
+    for (final speed in playbackSpeedOptions) speed: formatPlaybackSpeed(speed),
+  });
+
   static final _speedLabelTrim = RegExp(r'\.?0+$');
 
   static String normalizeHwdecMode(String? mode) {

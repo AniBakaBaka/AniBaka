@@ -1,10 +1,9 @@
 import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/playback/presentation/desktop_player_colors.dart';
-import 'package:baka/utils/json_values.dart';
 import 'package:flutter/material.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
-import 'package:baka/widgets/anime/post_card.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 import 'package:baka/playback/engine/danmaku_controller.dart';
@@ -530,18 +529,12 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     BuildContext context,
     String title,
     String overview,
-  ) => showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: SingleChildScrollView(child: SelectableText(overview)),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('关闭'),
-        ),
-      ],
-    ),
+  ) => showAppInfoDialog(
+    context,
+    title: title,
+    content: overview,
+    buttonText: '关闭',
+    selectable: true,
   );
 
   Widget _buildEpisodeRow(
@@ -557,23 +550,15 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
     const primaryColor = DesktopPlayerColors.accent;
     final number = content.episodeNumbering.numberAt(index);
     final episode = content.bgmEpisodeForSource(index);
-    final name =
-        trimmed(episode?['name_cn']) ??
-        trimmed(episode?['name']) ??
-        trimmed(still?['name']);
+    final meta = resolveEpisodeDisplayMeta(bgmEpisode: episode, still: still);
+    final name = meta.name;
     final title = name == null
         ? item.title
         : number == null
         ? name
         : '第$number集 · $name';
-    final airDate =
-        trimmed(episode?['airdate']) ?? trimmed(still?['air_date']) ?? '';
-    final overview = trimmed(still?['overview']) ?? trimmed(episode?['desc']);
-    final stillUrl =
-        trimmed(still?['still_thumb']) ??
-        trimmed(still?['still_url']) ??
-        content.coverImageUrl ??
-        '';
+    final airDate = meta.airDate;
+    final overview = meta.overview;
     final lines = isPlaying
         ? item.availableLineIndexes.toList(growable: false)
         : null;
@@ -594,17 +579,14 @@ class _WindowsEpisodeListState extends State<WindowsEpisodeList> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (stillUrl.isNotEmpty)
-              buildNetworkImage(stillUrl, 126, 71, cacheWidth: 260)
-            else
-              const ColoredBox(
-                color: Color(0xFF1E1E22),
-                child: Icon(
-                  Icons.movie_outlined,
-                  size: 22,
-                  color: Colors.white24,
-                ),
-              ),
+            EpisodeStillImage(
+              still: still,
+              fallbackUrl: content.coverImageUrl,
+              memCacheWidth: 260,
+              placeholderColor: const Color(0xFF1E1E22),
+              fallbackIconSize: 22,
+              fallbackIconColor: Colors.white24,
+            ),
             if (isPlaying)
               ColoredBox(
                 color: Colors.black45,

@@ -1,9 +1,10 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/theme.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/utils/toast_utils.dart';
+import 'package:baka/utils/url_utils.dart';
 
 class SourceIcon extends StatelessWidget {
   final String name;
@@ -27,19 +28,11 @@ class SourceIcon extends StatelessWidget {
     super.key,
   });
 
-  static Uri? _website(String? address) {
-    if (address == null || address.isEmpty) return null;
-    final uri = Uri.tryParse(address.trim());
-    return uri != null &&
-            uri.host.isNotEmpty &&
-            (uri.isScheme('http') || uri.isScheme('https'))
-        ? uri
-        : null;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final url = _website(iconUrl) ?? _website(baseUrl)?.resolve('/favicon.ico');
+    final url =
+        tryParseHttpUri(iconUrl) ??
+        tryParseHttpUri(baseUrl)?.resolve('/favicon.ico');
     final fallback = fallbackBuilder ?? _buildFallback;
     if (url != null) {
       final pixels = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
@@ -50,17 +43,14 @@ class SourceIcon extends StatelessWidget {
             imageDecoration ??
             BoxDecoration(borderRadius: BorderRadius.circular(radius)),
         clipBehavior: Clip.antiAlias,
-        child: CachedNetworkImage(
+        child: AppNetworkImage(
           imageUrl: url.toString(),
           memCacheWidth: pixels,
           memCacheHeight: pixels,
-          fadeInDuration: Duration.zero,
-          fadeOutDuration: Duration.zero,
           width: size,
           height: size,
-          fit: BoxFit.cover,
-          placeholder: (context, _) => fallback(context),
-          errorWidget: (context, _, _) => fallback(context),
+          placeholder: fallback(context),
+          errorWidget: fallback(context),
         ),
       );
     }

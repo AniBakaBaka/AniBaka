@@ -9,7 +9,7 @@ import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/domain/watch_party.dart';
 import 'package:baka/playback/integrations/watch_party.dart';
 import 'package:baka/playback/presentation/panels/watch_party_sheet.dart';
-import 'package:flutter/material.dart';
+import 'package:baka/utils/toast_utils.dart';
 import 'package:win32_registry/win32_registry.dart';
 
 class WatchPartyLinks {
@@ -78,14 +78,10 @@ class WatchPartyLinks {
     } catch (error, stackTrace) {
       if (revision != _revision) return;
       Log.w('WatchParty', 'Unable to join watch party', error, stackTrace);
-      final context = Instances.navigatorKey.currentContext;
-      if (context != null && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(error.toString().replaceFirst('Bad state: ', '')),
-          ),
-        );
-      }
+      showSnackBar(
+        error.toString().replaceFirst('Bad state: ', ''),
+        isError: true,
+      );
     } finally {
       if (revision == _revision) _joiningCode = null;
     }

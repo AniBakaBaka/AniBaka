@@ -1,5 +1,6 @@
 import 'package:baka/app/app_scope.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
+import 'package:baka/widgets/platform/desktop_title_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:bitsdojo_window/bitsdojo_window.dart';
 
@@ -17,50 +18,40 @@ class WindowsTitleBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final bgColor =
-        backgroundColor ??
-        theme.appBarTheme.backgroundColor ??
-        (isDark ? const Color(0xFF202020) : const Color(0xFFF5F5F5));
-    final fgColor =
-        foregroundColor ??
-        theme.appBarTheme.foregroundColor ??
-        (isDark ? Colors.white70 : Colors.black87);
-
+    final fgColor = DesktopTitleBarShell.resolveForeground(
+      context,
+      foregroundColor,
+    );
     final maximized = appWindow.isMaximized;
-    return Container(
-      width: MediaQuery.sizeOf(context).width,
+    return DesktopTitleBarShell(
       height: height,
-      color: bgColor,
-      child: WindowTitleBarBox(
-        child: Row(
-          children: [
-            Expanded(child: MoveWindow()),
-            _WindowButton(
-              tooltip: '最小化',
-              icon: Icons.remove,
-              onPressed: () => appWindow.minimize(),
-              color: fgColor,
-            ),
-            _WindowButton(
-              tooltip: maximized ? '还原' : '最大化',
-              icon: maximized ? Icons.filter_none : Icons.crop_square,
-              onPressed: () => appWindow.maximizeOrRestore(),
-              color: fgColor,
-            ),
-            _WindowButton(
-              tooltip: '关闭',
-              icon: Icons.close,
-              onPressed: () async {
-                await AppScope.of(context).close();
-                appWindow.close();
-              },
-              color: fgColor,
-              isCloseButton: true,
-            ),
-          ],
-        ),
+      backgroundColor: backgroundColor,
+      child: Row(
+        children: [
+          Expanded(child: MoveWindow()),
+          _WindowButton(
+            tooltip: '最小化',
+            icon: Icons.remove,
+            onPressed: () => appWindow.minimize(),
+            color: fgColor,
+          ),
+          _WindowButton(
+            tooltip: maximized ? '还原' : '最大化',
+            icon: maximized ? Icons.filter_none : Icons.crop_square,
+            onPressed: () => appWindow.maximizeOrRestore(),
+            color: fgColor,
+          ),
+          _WindowButton(
+            tooltip: '关闭',
+            icon: Icons.close,
+            onPressed: () async {
+              await AppScope.of(context).close();
+              appWindow.close();
+            },
+            color: fgColor,
+            isCloseButton: true,
+          ),
+        ],
       ),
     );
   }

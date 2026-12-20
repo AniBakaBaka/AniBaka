@@ -8,11 +8,9 @@ import 'package:baka/widgets/settings/settings_widgets.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/app/navigation.dart';
-import 'package:baka/app/update_presenter.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 import 'package:baka/widgets/platform/tv/tv_log_export_dialog.dart';
-import 'package:baka/widgets/dialog/update_dialog.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/utils/format_utils.dart';
 
@@ -35,33 +33,19 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
     if (_isClearingCache) return;
     HapticFeedback.mediumImpact();
     setState(() => _isClearingCache = true);
-    final success = await AppStorage.clearAllCache();
+    final success = await clearAppCacheWithNotice();
     if (!mounted) return;
     setState(() {
       _isClearingCache = false;
       if (success) _cacheSize = AppStorage.getCacheSize();
     });
-    showSnackBar(success ? '缓存清理成功' : '清理失败，请重试', isError: !success);
   }
 
   Future<void> _checkUpdate() async {
     if (_isCheckingUpdate) return;
     setState(() => _isCheckingUpdate = true);
     try {
-      final info = await VersionService.checkUpdateInfo(
-        AppScope.of(context).api,
-      );
-      if (!mounted) return;
-      if (info != null) {
-        showAnnouncementDialog(
-          content: '发现新版本 ${info.latestVersion}\n\n更新日志:\n${info.changelog}',
-          updateInfo: info,
-        );
-      } else {
-        showSnackBar('当前已是最新版本 v${Instances.appVersion}');
-      }
-    } catch (e) {
-      if (mounted) showSnackBar('检查更新失败: $e', isError: true);
+      await checkAppUpdate(context);
     } finally {
       if (mounted) setState(() => _isCheckingUpdate = false);
     }

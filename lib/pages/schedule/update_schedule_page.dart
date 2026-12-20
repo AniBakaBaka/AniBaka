@@ -7,6 +7,7 @@ import 'package:baka/models/anime_schedule.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/pages/schedule/schedule_service.dart';
 import 'package:baka/utils/bgm_utils.dart';
+import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -611,9 +612,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
       opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {}
     if (!opened && mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('暂时无法打开链接')));
+      showSnackBar('暂时无法打开链接');
     }
   }
 
