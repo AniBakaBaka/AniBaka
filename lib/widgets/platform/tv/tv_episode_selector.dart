@@ -1,5 +1,3 @@
-import 'package:baka/utils/json_values.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -80,26 +78,17 @@ class _TvEpisodeSelectorState extends State<TvEpisodeSelector> {
   );
 
   static String _stillUrl(Map<String, dynamic>? data) =>
-      trimmed(data?['still_url']) ?? trimmed(data?['still_thumb']) ?? '';
+      resolveEpisodeStillUrl(data, preferFull: true) ?? '';
 
-  Widget _buildStill(String url, IconData icon, double size) {
-    final fallback = Center(
-      child: Icon(icon, color: context.tvTextHintColor, size: size),
-    );
-    return ColoredBox(
-      color: context.tvHighlightColor(0.08),
-      child: url.isEmpty
-          ? fallback
-          : CachedNetworkImage(
-              imageUrl: url,
-              memCacheWidth: (210 * MediaQuery.devicePixelRatioOf(context))
-                  .ceil(),
-              fit: BoxFit.cover,
-              placeholder: (context, url) => const SizedBox.expand(),
-              errorWidget: (context, url, error) => fallback,
-            ),
-    );
-  }
+  Widget _buildStill(String url, IconData icon, double size) =>
+      EpisodeStillImage(
+        url: url,
+        memCacheWidth: (240 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+        placeholderColor: context.tvHighlightColor(0.08),
+        fallbackIcon: icon,
+        fallbackIconSize: size,
+        fallbackIconColor: context.tvTextHintColor,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -181,10 +170,14 @@ class _TvEpisodeSelectorState extends State<TvEpisodeSelector> {
     final epItem = index < 0 ? null : _episodes[index];
     final number = _numbering.numberAt(index);
     final stillUrl = _stillUrl(stillData);
+    final meta = resolveEpisodeDisplayMeta(
+      still: stillData,
+      preferStillName: true,
+    );
 
-    final name = trimmed(stillData?['name']) ?? epItem?.title ?? '剧集详情';
-    final overview = trimmed(stillData?['overview']) ?? '';
-    final airDate = trimmed(stillData?['air_date']);
+    final name = meta.name ?? epItem?.title ?? '剧集详情';
+    final overview = meta.overview ?? '';
+    final airDate = meta.airDate.isEmpty ? null : meta.airDate;
     final isPlaying =
         index >= 0 &&
         index == widget.currentIndex &&
@@ -425,131 +418,25 @@ class _TvEpisodeSelectorState extends State<TvEpisodeSelector> {
         final isPlaying = episodeIndex == widget.currentIndex;
         return KeyedSubtree(
           key: ValueKey(episodeIndex),
-          child: _episodeStill(episodeIndex, (context, data) {
-            final stillUrl = _stillUrl(data);
-            final epName = trimmed(data?['name']) ?? item.title;
-            return Padding(
-              padding: const EdgeInsets.only(right: 14),
-              child: Center(
-                child: TvFocusable(
-                  autofocus: episodeIndex == _focusedEpisode.value,
-                  onFocusChange: (focused) {
-                    if (focused) _focusedEpisode.value = episodeIndex;
-                  },
-                  onPressed: () => widget.onEpisodeSelected(episodeIndex),
-                  borderRadius: BorderRadius.circular(12),
-                  focusScale: 1.06,
-                  enableGlow: true,
-                  focusBorderWidth: 2.5,
-                  child: SizedBox(
-                    height: 110,
-                    child: AspectRatio(
-                      aspectRatio: 16 / 9,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: context.tvHighlightColor(0.06),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: isPlaying
-                                ? primaryColor
-                                : context.tvHighlightColor(0.12),
-                            width: isPlaying ? 1.5 : 0.8,
-                          ),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(11),
-                          child: Stack(
-                            children: [
-                              Positioned.fill(
-                                child: _buildStill(
-                                  stillUrl,
-                                  Icons.play_circle_outline,
-                                  32,
-                                ),
-                              ),
-
-                              Positioned.fill(
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [
-                                        Colors.transparent,
-                                        Colors.black.withValues(alpha: 0.85),
-                                      ],
-                                      stops: const [0.4, 1.0],
-                                    ),
-                                  ),
-                                ),
-                              ),
-
-                              if (isPlaying && widget.onUrlChanged != null)
-                                Positioned(
-                                  top: 8,
-                                  left: 8,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 3,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: primaryColor,
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: const Icon(
-                                      Icons.play_arrow_rounded,
-                                      color: Colors.black,
-                                      size: 14,
-                                    ),
-                                  ),
-                                ),
-
-                              Positioned(
-                                left: 10,
-                                right: 10,
-                                bottom: 8,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (number != null)
-                                      Text(
-                                        'EP $number',
-                                        style: TextStyle(
-                                          color: isPlaying
-                                              ? primaryColor
-                                              : Colors.white.withValues(
-                                                  alpha: 0.7,
-                                                ),
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    const SizedBox(height: 1),
-                                    Text(
-                                      epName,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+          child: Padding(
+            padding: const EdgeInsets.only(right: 14),
+            child: Center(
+              child: TvEpisodeCard(
+                number: number,
+                rawTitle: item.title,
+                bgmId: widget.bgmId,
+                tmdbId: widget.tmdbId,
+                tvdbId: widget.tvdbId,
+                isCurrent: isPlaying,
+                showPlayingBadge: isPlaying && widget.onUrlChanged != null,
+                autofocus: episodeIndex == _focusedEpisode.value,
+                onFocusChange: (focused) {
+                  if (focused) _focusedEpisode.value = episodeIndex;
+                },
+                onPressed: () => widget.onEpisodeSelected(episodeIndex),
               ),
-            );
-          }),
+            ),
+          ),
         );
       },
     );
@@ -613,6 +500,263 @@ class _TvEpisodeSelectorState extends State<TvEpisodeSelector> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// TV 选集弹窗与 TV 详情页共用的 16:9 剧照选集卡片。
+class TvEpisodeCard extends StatelessWidget {
+  const TvEpisodeCard({
+    required this.rawTitle,
+    required this.onPressed,
+    this.number,
+    this.fallbackName,
+    this.subtitle,
+    this.bgmId,
+    this.tmdbId,
+    this.tvdbId,
+    this.fallbackImageUrl = '',
+    this.isCurrent = false,
+    this.showPlayingBadge = false,
+    this.watched = false,
+    this.progressFraction = 0,
+    this.statusLabel,
+    this.height = 110,
+    this.autofocus = false,
+    this.onFocusChange,
+    super.key,
+  });
+
+  final int? number;
+  final String rawTitle;
+  final String? fallbackName;
+  final String? subtitle;
+  final int? bgmId;
+  final int? tmdbId;
+  final String? tvdbId;
+  final String fallbackImageUrl;
+  final bool isCurrent;
+  final bool showPlayingBadge;
+  final bool watched;
+  final double progressFraction;
+  final String? statusLabel;
+  final double height;
+  final bool autofocus;
+  final ValueChanged<bool>? onFocusChange;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final primaryColor = Theme.of(context).colorScheme.primary;
+    return EpisodeStillBuilder(
+      bgmId: bgmId,
+      tmdbId: tmdbId,
+      tvdbId: tvdbId,
+      number: number,
+      builder: (context, data) {
+        final epName =
+            resolveEpisodeDisplayMeta(still: data, preferStillName: true)
+                .name ??
+            fallbackName ??
+            rawTitle;
+        final badge = watched ? '已看' : statusLabel;
+
+        return TvFocusable(
+          autofocus: autofocus,
+          onFocusChange: onFocusChange,
+          onPressed: onPressed,
+          borderRadius: BorderRadius.circular(12),
+          focusScale: 1.06,
+          enableGlow: true,
+          focusBorderWidth: 2.5,
+          child: SizedBox(
+            height: height,
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: context.tvHighlightColor(0.06),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: isCurrent
+                        ? primaryColor
+                        : context.tvHighlightColor(0.12),
+                    width: isCurrent ? 1.5 : 0.8,
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(11),
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: EpisodeStillImage(
+                          still: data,
+                          fallbackUrl: fallbackImageUrl,
+                          memCacheWidth:
+                              (240 * MediaQuery.devicePixelRatioOf(context))
+                                  .ceil(),
+                          placeholderColor: context.tvHighlightColor(0.08),
+                          fallbackIcon: Icons.play_circle_outline,
+                          fallbackIconSize: 32,
+                          fallbackIconColor: context.tvTextHintColor,
+                        ),
+                      ),
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.transparent,
+                                Colors.black.withValues(alpha: 0.85),
+                              ],
+                              stops: const [0.4, 1.0],
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (showPlayingBadge)
+                        Positioned(
+                          top: 8,
+                          left: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: primaryColor,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Icon(
+                              Icons.play_arrow_rounded,
+                              color: Colors.black,
+                              size: 14,
+                            ),
+                          ),
+                        ),
+                      if (badge != null && badge.isNotEmpty)
+                        Positioned(
+                          top: 8,
+                          right: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.68),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  watched
+                                      ? Icons.check_rounded
+                                      : Icons.play_arrow_rounded,
+                                  color: watched
+                                      ? Colors.greenAccent
+                                      : primaryColor,
+                                  size: 12,
+                                ),
+                                const SizedBox(width: 2),
+                                Text(
+                                  badge,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      Positioned(
+                        left: 10,
+                        right: 10,
+                        bottom: progressFraction > 0 ? 10 : 8,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (number != null)
+                              Row(
+                                children: [
+                                  Text(
+                                    'EP $number',
+                                    style: TextStyle(
+                                      color: isCurrent
+                                          ? primaryColor
+                                          : Colors.white.withValues(alpha: 0.7),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  if (subtitle != null &&
+                                      subtitle!.isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        subtitle!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: progressFraction > 0
+                                              ? primaryColor
+                                              : Colors.white.withValues(
+                                                  alpha: 0.68,
+                                                ),
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            const SizedBox(height: 1),
+                            Text(
+                              epName,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (progressFraction > 0)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          height: 3.5,
+                          child: ColoredBox(
+                            color: Colors.white.withValues(alpha: 0.22),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: FractionallySizedBox(
+                                widthFactor: progressFraction.clamp(0.0, 1.0),
+                                heightFactor: 1.0,
+                                child: ColoredBox(color: primaryColor),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),

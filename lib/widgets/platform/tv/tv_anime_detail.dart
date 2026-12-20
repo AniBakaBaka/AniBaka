@@ -1,26 +1,29 @@
-import 'package:baka/core/app_logger.dart';
-import 'package:baka/core/content_filter.dart';
-import 'package:baka/models/bgm.dart';
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:baka/widgets/platform/tv/tv_anime_header.dart';
+import 'dart:math' as math;
 
 import 'package:baka/api/bgm.dart';
-import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/app/app_scope.dart';
+import 'package:baka/app/navigation.dart';
+import 'package:baka/core/app_logger.dart';
+import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/anime_detail_view_data.dart';
 import 'package:baka/models/collection.dart';
+import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/playback/domain/playback_request.dart';
-import 'package:baka/app/navigation.dart';
-import 'package:baka/utils/toast_utils.dart';
-import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
 import 'package:baka/services/matching/video_source_search_controller.dart';
+import 'package:baka/widgets/anime_detail/anime_detail_controller.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
+import 'package:baka/widgets/dialog/input_dialog.dart';
+import 'package:baka/widgets/anime_detail/anime_detail_related.dart';
 import 'package:baka/widgets/anime_detail/score_distribution_chart.dart';
+import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
+import 'package:baka/widgets/platform/tv/tv_anime_detail_sections.dart';
+import 'package:baka/widgets/platform/tv/tv_anime_header.dart';
 import 'package:baka/widgets/platform/tv/tv_episode_selector.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class TvAnimeDetailPlaceholder extends StatefulWidget {
   final Map data;
@@ -40,37 +43,46 @@ class TvAnimeDetailPlaceholder extends StatefulWidget {
 }
 
 class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
+  static const _focusScrollDuration = Duration(milliseconds: 280);
+  static const _focusScrollCurve = Curves.easeOutCubic;
+
   late final _runtime = AppScope.of(context);
-  late BgmInfo _bgmInfo;
-  late AnimeDetailViewData _detail;
-  late final _seedBgm = (widget.data['bgmDetailData'] as Map?)
-      ?.cast<String, dynamic>();
+  late final AnimeDetailController _controller;
   late final _request = PlaybackRequest.fromMap(widget.data);
-  late final Future<BgmInfo> _subject = _resolveSubject();
+  late final _focusPolicy = ReadingOrderTraversalPolicy(
+    requestFocusCallback: _requestFocus,
+  );
 
-  AsyncSnapshot<AnimeCollection?> _collection = const AsyncSnapshot.waiting();
+  final _scrollController = ScrollController();
+  final _heroKey = GlobalKey();
 
-  int? get _subjectId => _bgmInfo.subjectId;
+  PlaybackRequest? _episodeCatalogData;
+  List<Map<String, dynamic>> _bgmEpisodes = const [];
+  bool _episodesLoading = false;
+  Object? _episodesError;
+
+  bool _belowFoldActivated = false;
+  Future<List<Map<String, dynamic>>>? _charactersFuture;
+  Future<List<Map<String, dynamic>>>? _staffFuture;
+
+  AnimeDetailViewData get _detail => _controller.detail;
+  int? get _subjectId => _controller.subjectId;
+  AsyncSnapshot<AnimeCollection?> get _collection =>
+      _controller.collectionSnapshot;
 
   // Enrich only at the navigation boundary; rendering shares the input data.
-  PlaybackRequest _playbackRequest({int? index, int? number}) {
-    return _request.copyWith(
-      episodeIndex: index ?? widget.episodeIndex,
-      metadataUpdates: {
-        if (index != null) ...{
-          'episodeNumber': number,
-          'resumeNextEpisode': false,
-        },
-        'nsfw': _detail.nsfw,
-        if (_subjectId != null) 'bgmId': _subjectId,
-        if (_bgmInfo.score != null) 'score': _bgmInfo.score,
-        if (_bgmInfo.imageUrl != null) 'bgmImageUrl': _bgmInfo.imageUrl,
-        if (_detail.logoUrl.isNotEmpty) 'logoUrl': _detail.logoUrl,
-      },
-    );
-  }
+  PlaybackRequest _playbackRequest({int? index, int? number}) =>
+      _controller.buildPlaybackRequest(
+        base: _request,
+        episodeIndex: index ?? widget.episodeIndex,
+        episodeNumber: number,
+        clearResumeNext: index != null,
+      );
 
-  int? get _validPostId => AnimeCollection.postIdFrom(widget.data);
+  Future<void> _openPlayback(PlaybackRequest request) async {
+    await NavigationService.toPlayback(context, request);
+    if (mounted) setState(() {});
+  }
 
   Future<void> _selectSource() async {
     final request = _playbackRequest();
@@ -96,80 +108,147 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
       autoMatch: false,
       searchController: search,
     );
+    if (mounted) setState(() {});
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if ((_belowFoldActivated ||
+            _controller.bgmData != null ||
+            _controller.anibakaData != null) &&
+        _episodeCatalogData == null &&
+        !_episodesLoading) {
+      _loadEpisodes();
+    }
   }
 
   @override
   void initState() {
     super.initState();
-    _bgmInfo = BgmInfo.fromData(widget.data);
-    _detail = AnimeDetailViewData.from(
-      source: widget.data,
-      bgmInfo: _bgmInfo,
-      bgm: _seedBgm,
-      anibaka: _subjectId == null
-          ? null
-          : AniBakaApi.peekAnimeDetail(_subjectId!),
-    );
-    _fetchBgmData();
-  }
-
-  Future<BgmInfo> _resolveSubject() async {
-    if (_subjectId != null) return _bgmInfo;
-    try {
-      return await resolveBgmSubject(title: _request.title) ?? _bgmInfo;
-    } catch (error) {
-      Log.w('TvDetail', '解析 Bangumi 条目失败: $error');
-      return _bgmInfo;
+    _controller = AnimeDetailController(
+      collections: _runtime.collections,
+      data: widget.data,
+      logTag: 'TvDetail',
+    )..addListener(_onControllerChanged);
+    if (_request.episodes.isNotEmpty) {
+      _episodeCatalogData = _request.copyWith(
+        episodeIndex: widget.episodeIndex,
+      );
+    }
+    _scrollController.addListener(_onScroll);
+    if (_controller.bgmData != null || _controller.anibakaData != null) {
+      _loadEpisodes();
     }
   }
 
-  Future<void> _fetchBgmData() async {
-    _bgmInfo = await _subject;
-    if (!mounted) return;
-    _fetchCollectionStatus();
-    final id = _subjectId;
-    if (id == null) return;
-    final seed = _seedBgm;
-    final (bgm, anibaka) = await (
-      seed != null
-          ? Future.value(seed)
-          : getBgmSubject(id).then<Map<String, dynamic>?>(
-              (data) => data,
-              onError: (Object error) {
-                Log.w('TvDetail', '获取 Bangumi 详情失败: $error');
-                return null;
-              },
-            ),
-      AniBakaApi.getAnimeDetail(id).catchError((Object error) {
-        Log.w('TvDetail', '获取 AniBaka 详情失败: $error');
-        return null;
-      }),
-    ).wait;
-    if (!mounted) return;
-    setState(
-      () => _detail = AnimeDetailViewData.from(
-        source: widget.data,
-        bgmInfo: _bgmInfo,
-        bgm: bgm,
-        anibaka: anibaka,
-      ),
-    );
+  @override
+  void dispose() {
+    _controller
+      ..removeListener(_onControllerChanged)
+      ..dispose();
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_belowFoldActivated &&
+        _scrollController.hasClients &&
+        _scrollController.offset > 2) {
+      _activateBelowFold();
+    }
+  }
+
+  void _activateBelowFold() {
+    if (_belowFoldActivated) return;
+    setState(() {
+      _belowFoldActivated = true;
+      _charactersFuture = _loadCharacters();
+      _staffFuture = _loadStaff();
+    });
+    if (_episodeCatalogData == null && !_episodesLoading) {
+      _loadEpisodes();
+    }
+  }
+
+  void _requestFocus(
+    FocusNode node, {
+    ScrollPositionAlignmentPolicy? alignmentPolicy,
+    double? alignment,
+    Duration? duration,
+    Curve? curve,
+  }) {
+    node.requestFocus();
+    final ctx = node.context;
+    if (ctx == null) return;
+    final policy = alignmentPolicy ?? ScrollPositionAlignmentPolicy.explicit;
+    final scrollDuration = MediaQuery.disableAnimationsOf(ctx)
+        ? Duration.zero
+        : (duration ?? _focusScrollDuration);
+    final scrollCurve = curve ?? _focusScrollCurve;
+    final nodeRenderObject = ctx.findRenderObject();
+
+    // 横向卡片栏平滑跟焦到当前卡片。
+    final horizontal = Scrollable.maybeOf(ctx, axis: Axis.horizontal);
+    if (horizontal != null && nodeRenderObject != null) {
+      horizontal.position.ensureVisible(
+        nodeRenderObject,
+        alignment: alignment ?? 0.5,
+        alignmentPolicy: policy,
+        duration: scrollDuration,
+        curve: scrollCurve,
+      );
+    }
+
+    // 纵向页面按所属分区/首屏渐进滚动，既避免整屏硬切，也不裁切分区标题与首屏顶部。
+    RenderObject? sectionTarget;
+    ctx.visitAncestorElements((element) {
+      if (element.widget is TvDetailSection || element.widget.key == _heroKey) {
+        sectionTarget = element.renderObject;
+        return false;
+      }
+      return true;
+    });
+    final vertical = Scrollable.maybeOf(ctx, axis: Axis.vertical);
+    final verticalTarget = sectionTarget ?? nodeRenderObject;
+    if (vertical != null && verticalTarget != null) {
+      vertical.position.ensureVisible(
+        verticalTarget,
+        alignment: alignment ?? 0.0,
+        alignmentPolicy: policy,
+        duration: scrollDuration,
+        curve: scrollCurve,
+      );
+    }
   }
 
   Future<PlaybackRequest> _episodeCatalog() async {
     final request = _request.copyWith(episodeIndex: widget.episodeIndex);
-    if (request.episodes.isNotEmpty) return request;
-    final id = (await _subject).subjectId;
+    final id = (await _controller.subjectFuture).subjectId;
+    if (request.episodes.isNotEmpty) {
+      if (id != null && _bgmEpisodes.isEmpty) {
+        try {
+          final bgmEpisodes = await getBgmEpisodes(id);
+          if (mounted) setState(() => _bgmEpisodes = bgmEpisodes);
+        } catch (error) {
+          Log.w('TvDetail', '获取 Bangumi 分集信息失败: $error');
+        }
+      }
+      return request;
+    }
     if (id == null) return request;
     final episodes = await getBgmEpisodes(id);
+    if (mounted) _bgmEpisodes = episodes;
     return request.copyWith(
       episodes: episodes
           .map((episode) {
             final sort = episode['sort'] as num;
-            final name = episode['name_cn'] as String;
+            final name = episode['name_cn'] as String? ?? '';
+            final fallbackName = episode['name'] as String? ?? '';
             return PlaybackEpisode(
               title:
-                  '第${sort == sort.truncate() ? sort.truncate() : sort}集 ${name.isEmpty ? episode['name'] : name}',
+                  '第${sort == sort.truncate() ? sort.truncate() : sort}集 ${name.isEmpty ? fallbackName : name}',
               lines: const [],
             );
           })
@@ -177,8 +256,38 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
     );
   }
 
+  Future<void> _loadEpisodes() async {
+    if (_episodesLoading) return;
+    setState(() {
+      _episodesLoading = true;
+      _episodesError = null;
+    });
+    try {
+      final catalog = await _episodeCatalog();
+      if (!mounted) return;
+      setState(() {
+        _episodeCatalogData = catalog;
+        _episodesLoading = false;
+      });
+    } catch (error) {
+      Log.w('TvDetail', '加载剧集列表失败: $error');
+      if (!mounted) return;
+      setState(() {
+        _episodesError = error;
+        _episodesLoading = false;
+      });
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _loadCharacters() =>
+      _controller.loadCharacters();
+
+  Future<List<Map<String, dynamic>>> _loadStaff() => _controller.loadStaff();
+
   Future<void> _chooseEpisode() async {
-    late final catalog = _episodeCatalog();
+    late final catalog = _episodeCatalogData != null
+        ? Future.value(_episodeCatalogData!)
+        : _episodeCatalog();
     final selected = await showDialog<PlaybackRequest>(
       context: context,
       useSafeArea: false,
@@ -188,14 +297,12 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
           future: catalog,
           builder: (context, snapshot) {
             if (snapshot.hasError) {
-              return AlertDialog(
-                title: const Text('加载剧集失败'),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('关闭'),
-                  ),
-                ],
+              return AppDialog(
+                title: '加载剧集失败',
+                actions: AppDialogActions(
+                  confirmText: '关闭',
+                  onConfirm: () => Navigator.pop(context),
+                ),
               );
             }
             final request = snapshot.data;
@@ -221,81 +328,51 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
       ),
     );
     if (mounted && selected != null) {
-      await NavigationService.toPlayback(context, selected);
-    }
-  }
-
-  Future<void> _fetchCollectionStatus() async {
-    try {
-      final item = await _runtime.collections.find(
-        bgmId: _subjectId,
-        postId: _validPostId,
-      );
-      if (mounted) {
-        setState(
-          () =>
-              _collection = AsyncSnapshot.withData(ConnectionState.done, item),
-        );
-      }
-    } catch (error) {
-      if (mounted) {
-        setState(
-          () => _collection = AsyncSnapshot.withError(
-            ConnectionState.done,
-            error,
-          ),
-        );
-      }
+      await _openPlayback(selected);
     }
   }
 
   Future<void> _toggleCollection() async {
     final previous = _collection;
     if (previous.connectionState == ConnectionState.waiting) return;
-    final current = previous.data;
-    if (!previous.hasError &&
-        current == null &&
-        _validPostId == null &&
-        _subjectId == null) {
-      showSnackBar('缺少条目标识，无法收藏', isError: true);
+    if (previous.hasError) {
+      await _controller.refreshCollection();
       return;
     }
-    setState(() => _collection = previous.inState(ConnectionState.waiting));
-    if (previous.hasError) return _fetchCollectionStatus();
-    var result = current;
-    try {
-      if (current == null) {
-        result = await _runtime.collections.addOrUpdate(
-          AnimeCollection(
-            postId: _validPostId,
-            bgmId: _subjectId,
-            status: CollectionStatus.doing.value,
-            nsfw: _detail.nsfw,
-            postTitle: _detail.title,
-            postCover: _detail.coverUrl,
-            bgmImage: _bgmInfo.imageUrl,
-            bgmTitle: _detail.bgmTitle,
-          ),
-          statusOnly: true,
-        );
-        if (!mounted) return;
-        showSnackBar('已标记为「在看」');
-      } else if (await _runtime.collections.delete(current) && mounted) {
-        result = null;
-        showSnackBar('已取消收藏');
-      }
-    } catch (error) {
-      if (mounted) showSnackBar(error.toString(), isError: true);
-    } finally {
-      if (mounted) {
-        setState(
-          () => _collection = AsyncSnapshot.withData(
-            ConnectionState.done,
-            result,
-          ),
-        );
-      }
-    }
+    await _controller.applyCollectionStatus(
+      previous.data == null ? CollectionStatus.doing : null,
+    );
+  }
+
+  EpisodePlaybackProgress? _currentPlaybackProgress() {
+    final catalog = _episodeCatalogData ?? _request;
+    return _runtime.history.getCurrentPlaybackProgress(
+      catalog,
+      bgmId: _subjectId ?? _detail.bgmId,
+      episodeIndex: widget.episodeIndex,
+    );
+  }
+
+  EpisodePlaybackProgress _episodeProgress(
+    int episodeIndex,
+    int? episodeNumber,
+  ) {
+    final catalog = _episodeCatalogData ?? _request;
+    return _runtime.history.getEpisodeProgress(
+      catalog,
+      episodeIndex: episodeIndex,
+      episodeNumber: episodeNumber,
+      bgmId: _subjectId ?? _detail.bgmId,
+    );
+  }
+
+  bool _isEpisodeWatched(int episodeIndex, int? episodeNumber) {
+    return _runtime.history.isEpisodeWatched(
+      _request.metadata['id']?.toString() ?? '',
+      episodeIndex,
+      bgmId: _subjectId ?? _detail.bgmId,
+      episodeNumber: episodeNumber,
+    );
   }
 
   String _collectionStatusText() {
@@ -344,6 +421,7 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
     final title = _detail.title;
     final alias = _detail.alias;
     final bgUrl = _detail.backgroundUrl;
+    final resolvedBgmId = _subjectId ?? _detail.bgmId;
 
     return Scaffold(
       backgroundColor: context.tvBgColor,
@@ -352,24 +430,19 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
           const SingleActivator(LogicalKeyboardKey.escape): Navigator.of(
             context,
           ).maybePop,
-          const SingleActivator(LogicalKeyboardKey.goBack): Navigator.of(
-            context,
-          ).maybePop,
         },
         child: Stack(
           fit: StackFit.expand,
           children: [
             if (bgUrl.isNotEmpty)
               Positioned.fill(
-                child: CachedNetworkImage(
+                child: AppNetworkImage(
                   imageUrl: bgUrl,
                   memCacheWidth: 1920,
-                  fit: BoxFit.cover,
                   alignment: Alignment.topCenter,
                   filterQuality: FilterQuality.medium,
-                  placeholder: (_, _) => ColoredBox(color: context.tvBgColor),
-                  errorWidget: (_, _, _) =>
-                      ColoredBox(color: context.tvShadowColor(0.87)),
+                  placeholder: ColoredBox(color: context.tvBgColor),
+                  errorWidget: ColoredBox(color: context.tvShadowColor(0.87)),
                 ),
               ),
 
@@ -392,164 +465,298 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
               ),
             ),
 
-            SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 40,
-                  vertical: 36,
+            // 下滑时随滚动位置渐进压暗背景幕布；未下滑（offset == 0）时完全透明以保持原样。
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: _scrollController,
+                  builder: (context, _) {
+                    if (!_scrollController.hasClients) {
+                      return const SizedBox.shrink();
+                    }
+                    final position = _scrollController.position;
+                    final ramp = math.max(position.viewportDimension, 360.0);
+                    final factor = (position.pixels / ramp).clamp(0.0, 1.0);
+                    if (factor <= 0) return const SizedBox.shrink();
+                    return ColoredBox(
+                      color: context.tvBgColor.withValues(alpha: factor * 0.84),
+                    );
+                  },
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildLeftSidebar(),
+              ),
+            ),
 
-                    const SizedBox(width: 36),
+            SafeArea(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final heroHeight = constraints.maxHeight;
+                  return FocusTraversalGroup(
+                    policy: _focusPolicy,
+                    child: SingleChildScrollView(
+                      controller: _scrollController,
+                      physics: const BouncingScrollPhysics(),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // 首屏：占满当前视口高度，不下滑时仅展示首屏原布局。
+                          SizedBox(
+                            key: _heroKey,
+                            height: heroHeight,
+                            child: _buildHeroViewport(title, alias),
+                          ),
 
-                    Expanded(
-                      child: FocusTraversalGroup(
-                        policy: ReadingOrderTraversalPolicy(),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            TvAnimeTitle(title, _detail.logoUrl),
+                          // 下滑后依次展示：选集 → 角色 → 制作人员 → 评价 → 关联条目
+                          ListenableBuilder(
+                            listenable: _runtime.history.revision,
+                            builder: (context, _) {
+                              final currentProgress =
+                                  _currentPlaybackProgress();
+                              return TvDetailEpisodesSection(
+                                active: _belowFoldActivated,
+                                catalog: _episodeCatalogData,
+                                loading: _episodesLoading,
+                                error: _episodesError,
+                                onRetry: _loadEpisodes,
+                                bgmEpisodes: _bgmEpisodes,
+                                bgmId: resolvedBgmId,
+                                tmdbId: _detail.tmdbId,
+                                tvdbId: _detail.tvdbId,
+                                fallbackImageUrl: _detail.backgroundUrl,
+                                currentEpisodeIndex:
+                                    currentProgress?.episodeIndex,
+                                currentEpisodeNumber:
+                                    currentProgress?.episodeNumber,
+                                progressForEpisode: _episodeProgress,
+                                isWatched: _isEpisodeWatched,
+                                onEpisodeSelected: (index, number) =>
+                                    _openPlayback(
+                                      _playbackRequest(
+                                        index: index,
+                                        number: number,
+                                      ),
+                                    ),
+                                onFocused: _activateBelowFold,
+                              );
+                            },
+                          ),
 
-                            if (alias.isNotEmpty && alias != title)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: Text(
-                                  alias.toUpperCase(),
-                                  style: TextStyle(
-                                    color: context.tvTextSecondaryColor
-                                        .withValues(alpha: 0.8),
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: 1.2,
+                          TvDetailCharactersSection(
+                            active: _belowFoldActivated,
+                            future: _charactersFuture,
+                            onRetry: () => setState(
+                              () => _charactersFuture = _loadCharacters(),
+                            ),
+                            onFocused: _activateBelowFold,
+                          ),
+
+                          TvDetailStaffSection(
+                            active: _belowFoldActivated,
+                            future: _staffFuture,
+                            onRetry: () =>
+                                setState(() => _staffFuture = _loadStaff()),
+                            onFocused: _activateBelowFold,
+                          ),
+
+                          TvDetailCommentsSection(
+                            active: _belowFoldActivated,
+                            subjectId: resolvedBgmId,
+                            onFocused: _activateBelowFold,
+                          ),
+
+                          TvDetailSection(
+                            title: '关联条目',
+                            onFocused: _activateBelowFold,
+                            child: !_belowFoldActivated
+                                ? const SizedBox(height: 260)
+                                : resolvedBgmId == null
+                                ? Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 40,
+                                      vertical: 14,
+                                    ),
+                                    child: Text(
+                                      '暂无关联条目',
+                                      style: TextStyle(
+                                        color: context.tvTextHintColor,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  )
+                                : AnimeDetailRelatedSection(
+                                    subjectId: resolvedBgmId,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 40,
+                                      vertical: 10,
+                                    ),
+                                    tvFocusable: true,
+                                    onAnimeTap: (item) =>
+                                        NavigationService.toDetail(
+                                          context,
+                                          item,
+                                        ),
                                   ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
+                          ),
 
-                            const SizedBox(height: 16),
-
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      _buildAirDateText(),
-                                      style: TextStyle(
-                                        color: context.tvTextColor,
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      _buildEpisodeStatusText(),
-                                      style: TextStyle(
-                                        color: context.tvTextSecondaryColor
-                                            .withValues(alpha: 0.8),
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(width: 28),
-                                _buildStatCounter(
-                                  count: _detail.collectCount,
-                                  label: '收藏',
-                                ),
-                                const SizedBox(width: 20),
-                                _buildStatCounter(
-                                  count: _detail.doingCount,
-                                  label: '在看',
-                                ),
-                                const SizedBox(width: 20),
-                                _buildStatCounter(
-                                  count: _detail.wishCount,
-                                  label: '想看',
-                                ),
-                              ],
-                            ),
-
-                            const Spacer(),
-
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Padding(
-                                      padding: const EdgeInsets.only(bottom: 8),
-                                      child: TvFocusable(
-                                        onPressed: _toggleCollection,
-                                        borderRadius: BorderRadius.circular(6),
-                                        focusScale: 1,
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 4,
-                                            vertical: 2,
-                                          ),
-                                          child: Text(
-                                            _collectionStatusText(),
-                                            style: TextStyle(
-                                              color: context
-                                                  .tvTextSecondaryColor
-                                                  .withValues(alpha: 0.9),
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    Row(
-                                      children: [
-                                        _buildIconButton(
-                                          icon: Icons.play_arrow_rounded,
-                                          autofocus: true,
-                                          onPressed: () =>
-                                              NavigationService.toPlayback(
-                                                context,
-                                                _playbackRequest(),
-                                              ),
-                                        ),
-                                        const SizedBox(width: 16),
-                                        _buildIconButton(
-                                          icon: Icons.grid_view_rounded,
-                                          onPressed: _chooseEpisode,
-                                        ),
-                                        const SizedBox(width: 16),
-                                        _buildIconButton(
-                                          icon: Icons.open_in_new_rounded,
-                                          onPressed: _selectSource,
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-
-                                const Spacer(),
-
-                                _buildRightBottomPanel(),
-                              ],
-                            ),
-                          ],
-                        ),
+                          const SizedBox(height: 36),
+                        ],
                       ),
                     ),
-                  ],
-                ),
+                  );
+                },
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildHeroViewport(String title, String alias) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 36),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildLeftSidebar(),
+
+          const SizedBox(width: 36),
+
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TvAnimeTitle(title, _detail.logoUrl),
+
+                if (alias.isNotEmpty && alias != title)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      alias.toUpperCase(),
+                      style: TextStyle(
+                        color: context.tvTextSecondaryColor.withValues(
+                          alpha: 0.8,
+                        ),
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 1.2,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+
+                const SizedBox(height: 16),
+
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _buildAirDateText(),
+                          style: TextStyle(
+                            color: context.tvTextColor,
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _buildEpisodeStatusText(),
+                          style: TextStyle(
+                            color: context.tvTextSecondaryColor.withValues(
+                              alpha: 0.8,
+                            ),
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 28),
+                    _buildStatCounter(count: _detail.collectCount, label: '收藏'),
+                    const SizedBox(width: 20),
+                    _buildStatCounter(count: _detail.doingCount, label: '在看'),
+                    const SizedBox(width: 20),
+                    _buildStatCounter(count: _detail.wishCount, label: '想看'),
+                  ],
+                ),
+
+                const Spacer(),
+
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: TvFocusable(
+                            onPressed: _toggleCollection,
+                            borderRadius: BorderRadius.circular(6),
+                            focusScale: 1,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 2,
+                              ),
+                              child: Text(
+                                _collectionStatusText(),
+                                style: TextStyle(
+                                  color: context.tvTextSecondaryColor
+                                      .withValues(alpha: 0.9),
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Row(
+                          children: [
+                            ListenableBuilder(
+                              listenable: _runtime.history.revision,
+                              builder: (context, _) => TvPlayProgressButton(
+                                autofocus: true,
+                                progress: _currentPlaybackProgress(),
+                                fallbackEpisodeNumber:
+                                    widget.episodeIndex != null
+                                    ? (_episodeCatalogData?.numbering.numberAt(
+                                            widget.episodeIndex!,
+                                          ) ??
+                                          widget.episodeIndex! + 1)
+                                    : null,
+                                onPressed: () =>
+                                    _openPlayback(_playbackRequest()),
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            _buildIconButton(
+                              icon: Icons.grid_view_rounded,
+                              onPressed: _chooseEpisode,
+                            ),
+                            const SizedBox(width: 14),
+                            _buildIconButton(
+                              icon: Icons.open_in_new_rounded,
+                              onPressed: _selectSource,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(width: 20),
+
+                    Expanded(child: _buildRightBottomPanel()),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -648,19 +855,48 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
   }
 
   Widget _buildRightBottomPanel() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Flexible(
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: _buildTagsWall(),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scoreMinWidth = _detail.hasScoreDistribution ? 420.0 : 210.0;
+        final tagsSpace = constraints.maxWidth - scoreMinWidth - 24;
+        if (tagsSpace >= 120 && _detail.tags.isNotEmpty) {
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: math.min(420, tagsSpace)),
+                child: _buildTagsWall(),
+              ),
+              const SizedBox(width: 24),
+              _buildScorePanel(),
+            ],
+          );
+        }
+        return Align(
+          alignment: Alignment.bottomRight,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (_detail.tags.isNotEmpty) ...[
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: math.min(420, constraints.maxWidth),
+                  ),
+                  child: _buildTagsWall(),
+                ),
+                const SizedBox(height: 12),
+              ],
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.bottomRight,
+                child: _buildScorePanel(),
+              ),
+            ],
           ),
-        ),
-        const SizedBox(width: 24),
-        _buildScorePanel(),
-      ],
+        );
+      },
     );
   }
 

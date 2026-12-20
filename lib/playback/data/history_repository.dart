@@ -22,6 +22,14 @@ typedef ResumeSelection = ({
   int watchTime,
 });
 
+typedef EpisodePlaybackProgress = ({
+  int episodeIndex,
+  int? episodeNumber,
+  Duration position,
+  Duration duration,
+  bool isFinished,
+});
+
 class HistoryRepository {
   HistoryRepository(this.session, this.bangumi);
 
@@ -571,6 +579,116 @@ class HistoryRepository {
       return Duration.zero;
     }
     return Duration(milliseconds: position);
+  }
+
+  /// 查询当前将要播放的分集及其最新播放进度，供详情页播放按钮展示进度填充与时间标。
+  EpisodePlaybackProgress? getCurrentPlaybackProgress(
+    PlaybackRequest request, {
+    int? bgmId,
+    int? episodeIndex,
+    int? episodeNumber,
+  }) {
+    final resolvedBgmId = bgmId ?? toInt(request.metadata['bgmId']);
+    int targetIndex;
+    int? targetNumber;
+    int lineIndex;
+    if (episodeIndex != null) {
+      targetIndex = episodeIndex;
+      targetNumber =
+          episodeNumber ??
+          request.numbering.numberAt(episodeIndex) ??
+          toInt(request.metadata['episodeNumber']);
+      lineIndex = request.lineIndex ?? 1;
+    } else {
+      final resume = getResumeSelection(request, bgmId: resolvedBgmId);
+      if (resume == null) return null;
+      targetIndex = resume.episodeIndex;
+      targetNumber =
+          episodeNumber ??
+          resume.episodeNumber ??
+          request.numbering.numberAt(targetIndex);
+      lineIndex = resume.lineIndex;
+    }
+    return getEpisodeProgress(
+      request,
+      episodeIndex: targetIndex,
+      episodeNumber: targetNumber,
+      lineIndex: lineIndex,
+      bgmId: resolvedBgmId,
+    );
+  }
+
+  /// 查询指定分集的最新播放进度（同时兼容本地进度盒与跨源播放历史）。
+  EpisodePlaybackProgress getEpisodeProgress(
+    PlaybackRequest request, {
+    required int episodeIndex,
+    int? episodeNumber,
+    int? lineIndex,
+    int? bgmId,
+  }) {
+    final resolvedBgmId = bgmId ?? toInt(request.metadata['bgmId']);
+    final resolvedLine = lineIndex ?? request.lineIndex ?? 1;
+    final resolvedNumber =
+        episodeNumber ?? request.numbering.numberAt(episodeIndex);
+    final videoKey = request.source == '_local'
+        ? (request.metadata['localFilePath'] as String? ?? '')
+        : (request.metadata['id'] != null
+              ? '${request.metadata['id']}_${episodeIndex}_$resolvedLine'
+              : '');
+
+    var progress = videoKey.isEmpty ? null : _readProgress(videoKey);
+    if ((resolvedNumber != null &&
+            progress?['episodeNumber'] != null &&
+            progress?['episodeNumber'] != resolvedNumber) ||
+        (resolvedBgmId != null &&
+            progress?['bgmId'] != null &&
+            progress?['bgmId'] != resolvedBgmId)) {
+      progress = null;
+    }
+
+    var positionMs = toInt(progress?['positionMs']) ?? 0;
+    var durationMs = toInt(progress?['durationMs']) ?? 0;
+    final updated = toInt(progress?['updateTime']) ?? 0;
+    var isFinished = _finished(positionMs, durationMs);
+    var displayNumber = resolvedNumber ?? toInt(progress?['episodeNumber']);
+
+    if (request.source != '_local') {
+      final targetRequest = request.copyWith(
+        episodeIndex: episodeIndex,
+        lineIndex: resolvedLine,
+      );
+      for (final record in getHistoryList()) {
+        if (!_sameEpisode(
+          targetRequest,
+          record,
+          resolvedBgmId,
+          resolvedNumber,
+        )) {
+          continue;
+        }
+        final time = toInt(record['watchTime']) ?? 0;
+        if (progress == null || time > updated) {
+          positionMs = toInt(record['position']) ?? 0;
+          durationMs = toInt(record['duration']) ?? 0;
+          isFinished =
+              record['isFinished'] == true || _finished(positionMs, durationMs);
+          displayNumber ??= toInt(record['episodeNumber']);
+        }
+        break;
+      }
+    }
+
+    if (positionMs < 0) positionMs = 0;
+    if (durationMs < 0) durationMs = 0;
+    if (durationMs > 0 && positionMs > durationMs) positionMs = durationMs;
+
+    return (
+      episodeIndex: episodeIndex,
+      episodeNumber: displayNumber,
+      position: Duration(milliseconds: positionMs),
+      duration: Duration(milliseconds: durationMs),
+      isFinished: isFinished,
+    );
   }
 
   Future<void> saveProgress(
