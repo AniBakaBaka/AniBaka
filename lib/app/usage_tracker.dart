@@ -3,8 +3,9 @@ import 'dart:math';
 
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
+import 'package:http/http.dart' as http;
 
-Future<void> trackDailyUsage() async {
+Future<void> trackDailyUsage(http.Client client) async {
   const key = 'device_unique_id';
   try {
     var id = Instances.sp.getString(key);
@@ -18,7 +19,7 @@ Future<void> trackDailyUsage() async {
       await Instances.sp.setString(key, id);
     }
     await sendHttp(
-      apiTransport.client,
+      client,
       'GET',
       Uri.https('dau.anibaka.com', '/track', {'id': id}),
       timeout: const Duration(seconds: 10),

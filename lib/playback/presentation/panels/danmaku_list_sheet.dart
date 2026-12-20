@@ -3,8 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'package:baka/api/bgm.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/models/bgm.dart';
-import 'package:baka/playback/data/danmaku_repository.dart';
 import 'package:baka/playback/engine/danmaku_controller.dart';
 import 'package:baka/playback/presentation/panels/settings_panel.dart';
 import 'package:baka/source/runtime/source_operation.dart';
@@ -95,8 +95,9 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
         token: token,
       ),
     );
+    final danmaku = AppScope.of(context).danmaku;
     final loaded = await widget.controller.load(
-      (token) => danmakuRepository.fetch(
+      (token) => danmaku.fetch(
         subjectId: subject.subjectId!,
         episodeNumber: episode,
         title: subject.displayTitle,

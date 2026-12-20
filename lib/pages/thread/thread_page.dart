@@ -2,10 +2,8 @@ import 'dart:async';
 
 import 'package:baka/api/anibaka_api.dart';
 import 'package:baka/api/post.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/playback/domain/playback_request.dart';
-import 'package:baka/app/app_runtime.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
-import 'package:baka/app_state.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/playback/domain/watch_party.dart';
 import 'package:baka/app/navigation.dart';
@@ -96,7 +94,13 @@ class _ThreadPageState extends State<ThreadPage>
     String runame,
   ) async {
     if (!mounted) return false;
-    final sent = await sendComment(tab.pid, text, rid: rid, runame: runame);
+    final sent = await sendComment(
+      context,
+      tab.pid,
+      text,
+      rid: rid,
+      runame: runame,
+    );
     if (sent && mounted) unawaited(tab.load(refresh: true));
     return sent;
   }
@@ -460,7 +464,7 @@ class _ThreadPageState extends State<ThreadPage>
     if (_joiningRoomCode.value.isNotEmpty) return;
     _joiningRoomCode.value = room.inviteCode;
     try {
-      await Get.find<AppRuntime>().links.joinInviteLink(room.inviteCode);
+      await AppScope.of(context).links.joinInviteLink(room.inviteCode);
     } finally {
       if (mounted) _joiningRoomCode.value = '';
     }
@@ -574,7 +578,7 @@ class _PostButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const radius = BorderRadius.all(Radius.circular(28));
-    final appState = Get.find<AppState>();
+    final appState = AppScope.of(context).appState;
     final primary = Theme.of(context).colorScheme.primary;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final button = Material(
@@ -602,16 +606,16 @@ class _PostButton extends StatelessWidget {
         ),
       ),
     );
-    return Obx(() {
-      final visible = appState.isBottomNavVisible.value;
-      return AnimatedSlide(
+    return ValueListenableBuilder<bool>(
+      valueListenable: appState.isBottomNavVisible,
+      builder: (_, visible, _) => AnimatedSlide(
         duration: reduceMotion
             ? Duration.zero
             : const Duration(milliseconds: 300),
         curve: Curves.easeOutCubic,
         offset: visible ? Offset.zero : const Offset(0, 3),
         child: ExcludeSemantics(excluding: !visible, child: button),
-      );
-    });
+      ),
+    );
   }
 }

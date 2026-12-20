@@ -1,16 +1,14 @@
-import 'package:baka/app/app_runtime.dart';
-import 'package:baka/playback/domain/watch_party.dart';
 import 'dart:io';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/core/api_transport.dart';
+import 'package:baka/playback/domain/watch_party.dart';
 import 'package:baka/services/account/qr_login_server.dart';
+import 'package:baka/utils/toast_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:http/io_client.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-
-import 'package:baka/utils/toast_utils.dart';
 
 /// AniBaka 通用扫码页。
 ///
@@ -49,8 +47,9 @@ class _QrScannerPageState extends State<QrScannerPage> {
       await _controller.stop();
       await HapticFeedback.mediumImpact();
       if (!mounted) return;
+      final links = AppScope.of(context).links;
       Navigator.of(context).pop();
-      await Get.find<AppRuntime>().links.joinInviteLink(inviteCode);
+      await links.joinInviteLink(inviteCode);
       return;
     }
 
@@ -62,7 +61,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
 
     setState(() => _isSending = true);
 
-    final session = apiTransport.session;
+    final session = AppScope.of(context).account;
     if (session.token.isEmpty || !session.isLoggedIn) {
       if (mounted) {
         showSnackBar('请先在手机端登录');

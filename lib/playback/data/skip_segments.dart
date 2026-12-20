@@ -9,7 +9,9 @@ import 'package:baka/playback/domain/skip_segment.dart';
 typedef PublicSkipSegments = ({List<SkipSegment> segments, String message});
 
 class SkipSegmentsService {
-  SkipSegmentsService({this.onSegmentsChanged});
+  SkipSegmentsService({this._api, this.onSegmentsChanged});
+  final ApiTransport? _api;
+  ApiTransport get _transport => _api ?? apiTransport;
   final void Function()? onSegmentsChanged;
 
   static const _storageKey = 'player_skip_segments_v1';
@@ -182,7 +184,7 @@ class SkipSegmentsService {
             .toJson(duration)
             .map((key, value) => MapEntry(key, '$value')),
       );
-      final json = await apiTransport.getData<Map<String, dynamic>>(
+      final json = await _transport.getData<Map<String, dynamic>>(
         uri.toString(),
         abortTrigger: abortTrigger,
         notifyOnError: false,
@@ -210,7 +212,7 @@ class SkipSegmentsService {
     if (allEpisodes && context.seriesKey == null) {
       throw const FormatException('当前视频没有番剧信息');
     }
-    final result = await apiTransport.postData<Map<String, dynamic>>(
+    final result = await _transport.postData<Map<String, dynamic>>(
       '${ApiConfig.host}/api/v1/skip-segments',
       {
         ...context.toJson(segment.durationMs),
@@ -232,7 +234,7 @@ class SkipSegmentsService {
     SkipSegment segment,
     bool accurate,
   ) async {
-    await apiTransport.putData<Map<String, dynamic>>(
+    await _transport.putData<Map<String, dynamic>>(
       '${ApiConfig.host}/api/v1/skip-segments/${Uri.encodeComponent(segment.id)}/feedback',
       {...context.toJson(segment.durationMs), 'accurate': accurate},
       notifyOnError: false,

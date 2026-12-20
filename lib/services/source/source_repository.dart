@@ -9,8 +9,6 @@ import 'package:baka/source/runtime/source_operation.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
 
-late SourceAdapterService sourceRepository;
-
 /// 搜索和播放共用同一目录、适配器缓存与 HTTP 会话。
 class SourceAdapterService {
   SourceAdapterService(this.catalog) {

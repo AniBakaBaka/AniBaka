@@ -1,8 +1,8 @@
 import 'package:baka/api/bgm.dart';
 import 'package:baka/api/post.dart';
-import 'package:baka/core/api_transport.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/core/content_filter.dart';
-import 'package:baka/services/account/bangumi_session.dart';
+import 'package:baka/models/app_user.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/reg_utils.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -15,7 +15,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:get/get.dart' show Obx;
 import 'package:url_launcher/url_launcher_string.dart';
 
 const _bgmColor = Color(0xFFF09199);
@@ -72,14 +71,16 @@ String _linkify(String content) =>
 typedef CommentSeekCallback = void Function(int? part, Duration position);
 
 Future<bool> sendComment(
+  BuildContext context,
   int pid,
   String text, {
   int rid = 0,
   String runame = '',
 }) async {
-  if (!apiTransport.session.isLoggedIn) {
+  final runtime = AppScope.of(context);
+  if (!runtime.account.isLoggedIn) {
     showSnackBar(
-      bangumiSession.isConnected
+      runtime.bangumi.isConnected
           ? 'Bangumi 登录不能回复 AniBaka 评论，请先登录 AniBaka'
           : '登录后才能评论~',
     );
@@ -422,89 +423,92 @@ class _CommentListState extends State<CommentList> {
           ? _rowEnds.first
           : 0;
       final style = _styles[theme] ??= _markdownStyle(theme);
-      return Obx(() {
-        final user = apiTransport.session.user.value;
-        return SliverList.builder(
-          itemCount: rows - skip,
-          addAutomaticKeepAlives: false,
-          itemBuilder: (_, index) {
-            final row = index + skip;
-            final group = lowerBound(_rowEnds, row + 1);
-            final comment = comments[group];
-            final firstRow = group == 0 ? 0 : _rowEnds[group - 1];
-            if (row != firstRow) {
-              final replies = comment['replies'] as List;
-              final reply = replies[_rowEnds[group] - row - 1] as Map;
-              final name = reply['uname'] as String? ?? '';
-              return Container(
-                key: ValueKey((comment['id'], reply['id'])),
-                margin: const EdgeInsets.only(left: 48),
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.05),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                child: GestureDetector(
-                  onTap: user.isLoggedIn
-                      ? () => _replyTo(
-                          context,
-                          widget.onReply,
-                          comment['id'] as int,
-                          name,
-                        )
-                      : null,
-                  onDoubleTap:
-                      user.isLoggedIn &&
-                          (user.level > 1 || user.id == reply['uid'])
-                      ? () => _deleteComment(reply['id'])
-                      : null,
-                  child: _replyLine(
-                    theme,
-                    name,
-                    reply['content'] as String? ?? '',
-                    avatar: _Avatar.account(reply['uqq'] ?? '', 24),
-                    target: switch (reply['runame']) {
-                      final String target
-                          when target.isNotEmpty &&
-                              target != (comment['uname'] ?? '匿名') =>
-                        target,
-                      _ => null,
-                    },
+      final account = AppScope.of(context).account;
+      return ValueListenableBuilder<AppUser>(
+        valueListenable: account.user,
+        builder: (context, user, _) {
+          return SliverList.builder(
+            itemCount: rows - skip,
+            addAutomaticKeepAlives: false,
+            itemBuilder: (_, index) {
+              final row = index + skip;
+              final group = lowerBound(_rowEnds, row + 1);
+              final comment = comments[group];
+              final firstRow = group == 0 ? 0 : _rowEnds[group - 1];
+              if (row != firstRow) {
+                final replies = comment['replies'] as List;
+                final reply = replies[_rowEnds[group] - row - 1] as Map;
+                final name = reply['uname'] as String? ?? '';
+                return Container(
+                  key: ValueKey((comment['id'], reply['id'])),
+                  margin: const EdgeInsets.only(left: 48),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.05),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
                   ),
-                ),
+                  child: GestureDetector(
+                    onTap: user.isLoggedIn
+                        ? () => _replyTo(
+                            context,
+                            widget.onReply,
+                            comment['id'] as int,
+                            name,
+                          )
+                        : null,
+                    onDoubleTap:
+                        user.isLoggedIn &&
+                            (user.level > 1 || user.id == reply['uid'])
+                        ? () => _deleteComment(context, reply['id'])
+                        : null,
+                    child: _replyLine(
+                      theme,
+                      name,
+                      reply['content'] as String? ?? '',
+                      avatar: _Avatar.account(reply['uqq'] ?? '', 24),
+                      target: switch (reply['runame']) {
+                        final String target
+                            when target.isNotEmpty &&
+                                target != (comment['uname'] ?? '匿名') =>
+                          target,
+                        _ => null,
+                      },
+                    ),
+                  ),
+                );
+              }
+              final card = _CommentCard(
+                comment: comment,
+                markdownStyle: style,
+                onOpenPost: widget.onOpenPost,
+                onSeek: widget.onSeek,
+                onReply: widget.onReply,
+                onDismiss: _isPinned(comment)
+                    ? () => contentVisibility.dismiss(
+                        _pinnedId(comment),
+                        comment['content'] as String? ?? '',
+                      )
+                    : null,
               );
-            }
-            final card = _CommentCard(
-              comment: comment,
-              markdownStyle: style,
-              onOpenPost: widget.onOpenPost,
-              onSeek: widget.onSeek,
-              onReply: widget.onReply,
-              onDismiss: _isPinned(comment)
-                  ? () => contentVisibility.dismiss(
-                      _pinnedId(comment),
-                      comment['content'] as String? ?? '',
-                    )
-                  : null,
-            );
-            return Column(
-              key: ValueKey(comment['id']),
-              children: [
-                if (index > 0) _commentDivider(theme, indent: 48),
-                card,
-              ],
-            );
-          },
-        );
-      });
+              return Column(
+                key: ValueKey(comment['id']),
+                children: [
+                  if (index > 0) _commentDivider(theme, indent: 48),
+                  card,
+                ],
+              );
+            },
+          );
+        },
+      );
     },
   );
 }
 
-void _deleteComment(Object? id) {
+void _deleteComment(BuildContext context, Object? id) {
   HapticFeedback.mediumImpact();
   launchUrlString(
-    '$host/comment/delete/$id?token=${apiTransport.session.token}',
+    '$host/comment/delete/$id?token=${AppScope.of(context).account.token}',
   );
 }
 
@@ -618,7 +622,7 @@ class _CommentCardState extends State<_CommentCard> {
         : isVip
         ? scheme.primary
         : null;
-    final user = apiTransport.session.user.value;
+    final user = AppScope.of(context).account.user.value;
     final likes = comment['uv'] as String? ?? '';
     final liked = user.isLoggedIn && likes.contains(user.name);
     final name = comment['uname'] as String? ?? '匿名';
@@ -673,7 +677,7 @@ class _CommentCardState extends State<_CommentCard> {
                 _action(
                   theme,
                   Icons.delete_outline_rounded,
-                  () => _deleteComment(comment['id']),
+                  () => _deleteComment(context, comment['id']),
                 ),
               _action(
                 theme,
@@ -960,6 +964,7 @@ class _EpisodeCommentsState extends State<EpisodeComments>
   Future<bool> _reply(String text, int rid, String runame) async {
     if (!mounted) return false;
     final sent = await sendComment(
+      context,
       widget.postId,
       text,
       rid: rid,
@@ -970,7 +975,8 @@ class _EpisodeCommentsState extends State<EpisodeComments>
   }
 
   Future<bool> _send(String text) async {
-    if (apiTransport.session.isLoggedIn || !bangumiSession.isConnected) {
+    final runtime = AppScope.of(context);
+    if (runtime.account.isLoggedIn || !runtime.bangumi.isConnected) {
       return _reply(text, 0, '');
     }
 

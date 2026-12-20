@@ -8,12 +8,12 @@ import 'package:flutter/services.dart';
 
 import 'package:baka/api/bgm.dart';
 import 'package:baka/api/anibaka_api.dart';
+import 'package:baka/app/app_scope.dart';
+import 'package:baka/app/navigation.dart';
 import 'package:baka/models/anime_detail_view_data.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/playback/domain/playback_request.dart';
-import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/utils/toast_utils.dart';
-import 'package:baka/app/navigation.dart';
 
 import 'dart:async';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -60,6 +60,7 @@ class AnimeDetailPlaceholder extends StatefulWidget {
 }
 
 class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
+  late final _collections = AppScope.of(context).collections;
   int _loadGeneration = 0;
   late Future<AnimeCollection?> _collection;
   bool _isStatusUpdating = false;
@@ -171,7 +172,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
       );
     }
 
-    return collections.find(bgmId: bgmId, postId: _validPostId);
+    return _collections.find(bgmId: bgmId, postId: _validPostId);
   }
 
   Future<void> _editCollection(AsyncSnapshot<AnimeCollection?> snapshot) async {
@@ -181,7 +182,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
     try {
       if (snapshot.hasError) {
         setState(() {
-          _collection = collections.find(
+          _collection = _collections.find(
             bgmId: _subjectId,
             postId: _validPostId,
           )..ignore();
@@ -195,7 +196,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
         final picked = await CollectionStatusSheet.show(
           context,
           currentStatus: current,
-          canRemove: !collections.isBangumiMode,
+          canRemove: !_collections.isBangumiMode,
         );
         if (!mounted || generation != _loadGeneration || picked == null) return;
         status = picked.status;
@@ -203,7 +204,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
       }
 
       if (status == null) {
-        final removed = await collections.delete(collection!);
+        final removed = await _collections.delete(collection!);
         if (!mounted || generation != _loadGeneration || !removed) return;
         setState(() {
           _collection = Future.value();
@@ -214,7 +215,7 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
           showSnackBar('缺少条目标识，无法收藏', isError: true);
           return;
         }
-        final result = await collections.addOrUpdate(
+        final result = await _collections.addOrUpdate(
           AnimeCollection(
             postId: _validPostId ?? collection?.postId,
             bgmId: _subjectId,

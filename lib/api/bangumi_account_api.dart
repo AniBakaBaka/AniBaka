@@ -49,7 +49,10 @@ class BangumiAccount {
 }
 
 class BangumiOAuthBroker {
-  const BangumiOAuthBroker();
+  const BangumiOAuthBroker({this._api});
+
+  final ApiTransport? _api;
+  ApiTransport get _transport => _api ?? apiTransport;
 
   String get _base => '${ApiConfig.host}/api/v1/bangumi/oauth';
 
@@ -57,7 +60,7 @@ class BangumiOAuthBroker {
     Future<void>? abortTrigger,
   }) async {
     final start = DateTime.now();
-    final data = await apiTransport.postData<Map<String, dynamic>>(
+    final data = await _transport.postData<Map<String, dynamic>>(
       '$_base/start',
       const {},
       notifyOnError: false,
@@ -89,7 +92,7 @@ class BangumiOAuthBroker {
     abortTrigger?.then((_) => stop());
     try {
       while (!stopped) {
-        final data = await apiTransport.getData<Map<String, dynamic>>(
+        final data = await _transport.getData<Map<String, dynamic>>(
           uri.toString(),
           notifyOnError: false,
           abortTrigger: poll.future,
@@ -118,13 +121,13 @@ class BangumiOAuthBroker {
   }
 
   Future<void> acknowledge(String state) async {
-    await apiTransport.postData<Map<String, dynamic>>('$_base/ack', {
+    await _transport.postData<Map<String, dynamic>>('$_base/ack', {
       'state': state,
     }, notifyOnError: false);
   }
 
   Future<TokenResponse> refresh(String refreshToken) async {
-    final data = await apiTransport.postData<Map<String, dynamic>>(
+    final data = await _transport.postData<Map<String, dynamic>>(
       '$_base/refresh',
       {'refresh_token': refreshToken},
       notifyOnError: false,

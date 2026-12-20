@@ -15,8 +15,6 @@ import 'package:hive/hive.dart';
 part 'bangumi_sync.dart';
 
 /// 登录 AniBaka 时使用云端收藏；未登录时使用设备本地收藏。
-late CollectionRepository collections;
-
 class CollectionRepository {
   CollectionRepository(this.session, this.bangumi);
   final AccountSession session;

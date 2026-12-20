@@ -1,15 +1,14 @@
 import 'dart:io';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app_state.dart';
-import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/library/library_page.dart';
 import 'package:baka/pages/login/qr_scanner_page.dart';
 import 'package:baka/pages/media_library/media_library_page.dart';
 import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/pages/setting/app_settings_page.dart';
-import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/common/scale_button.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
@@ -17,7 +16,6 @@ import 'package:baka/widgets/settings/settings_widgets.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:url_launcher/url_launcher_string.dart';
 
 const _sponsorAddress = 'TB26auGFvm6DWkHm166a3zTtTDJuX7LZpH';
@@ -31,7 +29,8 @@ class MinePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final app = Get.find<AppState>();
+    final runtime = AppScope.of(context);
+    final app = runtime.appState;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -44,7 +43,10 @@ class MinePage extends StatelessWidget {
             parent: AlwaysScrollableScrollPhysics(),
           ),
           slivers: [
-            Obx(() => _buildHeader(context, isDark)),
+            ValueListenableBuilder(
+              valueListenable: runtime.account.user,
+              builder: (context, _, _) => _buildHeader(context, isDark),
+            ),
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverList.list(
@@ -57,11 +59,12 @@ class MinePage extends StatelessWidget {
                   SettingsSection(
                     title: '设置与支持',
                     children: [
-                      Obx(
-                        () => SettingsSelectTile<int>(
+                      ValueListenableBuilder<int>(
+                        valueListenable: app.themeModeListenable,
+                        builder: (_, themeMode, _) => SettingsSelectTile<int>(
                           icon: Icons.brightness_6_outlined,
                           title: '主题模式',
-                          value: app.themeMode,
+                          value: themeMode,
                           options: AppState.themeModeLabels.asMap(),
                           onChanged: app.setThemeMode,
                         ),
@@ -106,10 +109,10 @@ class MinePage extends StatelessWidget {
   }
 
   Widget _buildHeader(BuildContext context, bool isDark) {
-    final session = apiTransport.session;
-    final user = session.user.value;
+    final profile = AppScope.of(context).profile;
+    final user = profile.account.user.value;
     final isLogin = user.isLoggedIn;
-    final avatarUrl = session.avatarUrl;
+    final avatarUrl = profile.avatarUrl;
 
     return SliverToBoxAdapter(
       child: SafeArea(
@@ -148,7 +151,7 @@ class MinePage extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      session.displayName,
+                      profile.displayName,
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
@@ -159,7 +162,7 @@ class MinePage extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      session.displaySubtitle,
+                      profile.displaySubtitle,
                       style: TextStyle(
                         fontSize: 13,
                         color: isDark ? Colors.white54 : Colors.black54,
@@ -367,9 +370,9 @@ class MinePage extends StatelessWidget {
         const SizedBox(width: 12),
         Expanded(
           child: ListenableBuilder(
-            listenable: ruleRepository,
+            listenable: AppScope.of(context).rules,
             builder: (context, _) {
-              final updates = ruleRepository.updateCount;
+              final updates = AppScope.of(context).rules.updateCount;
               return _FeatureCard(
                 title: updates > 0 ? '源管理 · 有更新' : '源管理',
                 subtitle: updates > 0 ? '$updates 个源待更新' : '扩展与自定义源',

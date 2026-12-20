@@ -15,9 +15,6 @@ import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/utils/json_values.dart';
 
-/// 播放历史同步服务
-late HistoryRepository historyRepository;
-
 typedef ResumeSelection = ({
   int episodeIndex,
   int? episodeNumber,

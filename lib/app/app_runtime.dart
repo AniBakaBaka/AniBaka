@@ -2,10 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:hive_flutter/hive_flutter.dart';
 
 import 'package:baka/api/api_config.dart';
@@ -46,12 +45,49 @@ import 'package:baka/utils/toast_utils.dart';
 /// Composition root and owner of application-lifetime resources.
 class AppRuntime {
   AppRuntime._();
+
+  /// Creates an isolated runtime for tests without starting platform services
+  /// or opening Hive boxes.
+  @visibleForTesting
+  AppRuntime.test({
+    required this.account,
+    required this.api,
+    required this.bangumi,
+    required this.history,
+    required this.collections,
+    required this.sourceCatalog,
+    required this.sources,
+    required this.rules,
+    required this.downloads,
+    required this.danmaku,
+    required this.appState,
+    this._links,
+    this.mediaSession,
+    List<FutureOr<void> Function()> cleanup = const [],
+  }) {
+    _cleanup.addAll(cleanup);
+    apiTransport = api;
+  }
+
   final _cleanup = <FutureOr<void> Function()>[];
   bool _ready = false;
   Map<String, int> _notifiedSourceUpdates = const {};
   Future<void>? _closing;
   final _playbacks = <PlaybackSession>{};
-  late final mediaSession = PlaybackAudioHandler.forPlatform();
+
+  late final AccountSession account;
+  late final ApiTransport api;
+  late final BangumiSession bangumi;
+  late final HistoryRepository history;
+  late final CollectionRepository collections;
+  late final SourceCatalog sourceCatalog;
+  late final SourceAdapterService sources;
+  late final RuleRepositoryService rules;
+  late final DownloadService downloads;
+  late final DanmakuRepository danmaku;
+  late final AppState appState;
+  late final PlaybackAudioHandler? mediaSession;
+
   WatchPartyLinks? _links;
   WatchPartyLinks get links => _links!;
 
@@ -119,9 +155,9 @@ class AppRuntime {
       }
     });
     final auth = AuthApi(client, () => ApiConfig.host);
-    final account = AccountSession(Instances.sp, refreshTokens: auth.refresh);
+    account = AccountSession(Instances.sp, refreshTokens: auth.refresh);
     _cleanup.add(account.close);
-    apiTransport = ApiTransport(
+    api = ApiTransport(
       session: account,
       client: client,
       version: Instances.appVersion,
@@ -130,8 +166,13 @@ class AppRuntime {
         if (_ready) networkNotices.reportNetworkError(error);
       },
     );
-    bangumiSession = BangumiSession(account, BangumiApi());
-    _cleanup.addAll([bangumiSession.api.close, bangumiSession.cancelLogin]);
+    apiTransport = api;
+    bangumi = BangumiSession(
+      account,
+      BangumiApi(),
+      oauth: BangumiOAuthBroker(api: api),
+    );
+    _cleanup.addAll([bangumi.api.close, bangumi.cancelLogin]);
     final party = WatchPartyService(session: account);
     _cleanup.add(party.dispose);
     _links = WatchPartyLinks(party);
@@ -151,17 +192,19 @@ class AppRuntime {
       hiveDirectory: directory,
       boxes: AppStorage.startupBoxes,
     );
-    historyRepository = HistoryRepository(account, bangumiSession);
-    collections = CollectionRepository(account, bangumiSession);
-    final sourceCatalog = SourceCatalog(Instances.sp);
+    history = HistoryRepository(account, bangumi);
+    collections = CollectionRepository(account, bangumi);
+    sourceCatalog = SourceCatalog(Instances.sp);
     _cleanup.add(sourceCatalog.dispose);
-    sourceRepository = SourceAdapterService(sourceCatalog);
-    _cleanup.add(sourceRepository.dispose);
-    ruleRepository = RuleRepositoryService(sourceCatalog);
-    _cleanup.add(ruleRepository.dispose);
+    sources = SourceAdapterService(sourceCatalog);
+    _cleanup.add(sources.dispose);
+    rules = RuleRepositoryService(sourceCatalog);
+    _cleanup.add(rules.dispose);
+    mediaSession = PlaybackAudioHandler.forPlatform();
     if (mediaSession case final handler?) _cleanup.add(handler.detach);
-    downloads = DownloadService();
-    _cleanup.addAll([danmakuRepository.clearCache, downloads.dispose]);
+    danmaku = DanmakuRepository(api: api);
+    downloads = DownloadService(danmaku: danmaku);
+    _cleanup.addAll([danmaku.clearCache, downloads.dispose]);
     await configurePlatform();
     _cleanup.add(AnimeJaNaiService.instance.close);
     await AnimeJaNaiService.instance.initialize();
@@ -170,10 +213,8 @@ class AppRuntime {
     } catch (error, stack) {
       Log.w('Fonts', '无法加载自定义字体', error, stack);
     }
-    Get.put(AppState(), permanent: true);
-    _cleanup.add(() => Get.delete<AppState>(force: true));
-    Get.put(this, permanent: true);
-    _cleanup.add(() => Get.delete<AppRuntime>(force: true));
+    appState = AppState(Instances.sp);
+    _cleanup.add(appState.dispose);
     final lifecycle = AppLifecycleListener(onStateChange: _onLifecycleChanged);
     _cleanup.add(lifecycle.dispose);
     downloads.onCompleted = (task) => showSnackBar(
@@ -197,12 +238,14 @@ class AppRuntime {
     final content = PlaybackContent(
       request: request,
       posIndex: posIndex,
-      sources: sourceRepository,
-      history: historyRepository,
+      sources: sources,
+      history: history,
       collections: collections,
+      danmaku: danmaku,
     );
     late final PlaybackController controller;
     controller = PlaybackController(
+      api: api,
       animeJaNai: Platform.isWindows
           ? AnimeJaNaiPlayback(canPause: () => controller.canControlPlayback)
           : null,
@@ -243,18 +286,17 @@ class AppRuntime {
     if (_ready || _closing != null) return;
     _ready = true;
     links.markReady();
-    unawaited(VersionService.checkAndShowUpdate());
-    unawaited(trackDailyUsage());
+    unawaited(VersionService.checkAndShowUpdate(api));
+    unawaited(trackDailyUsage(api.client));
     unawaited(_checkSourceUpdates());
   }
 
   Future<void> _checkSourceUpdates() async {
     if (!_ready) return;
-    await ruleRepository.checkForUpdates();
+    await rules.checkForUpdates();
     if (!_ready) return;
     final updates = {
-      for (final rule in ruleRepository.hubCatalog.updates)
-        rule.id: rule.version,
+      for (final rule in rules.hubCatalog.updates) rule.id: rule.version,
     };
     if (mapEquals(updates, _notifiedSourceUpdates)) return;
     _notifiedSourceUpdates = updates;

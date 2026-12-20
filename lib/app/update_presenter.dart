@@ -30,10 +30,10 @@ abstract final class VersionService {
       bool openExternally,
     })?
   >
-  checkUpdateInfo() async {
+  checkUpdateInfo(ApiTransport api) async {
     final localVersion = Instances.appVersion;
     try {
-      final manifest = await apiTransport.getJson<Map<String, dynamic>>(
+      final manifest = await api.getJson<Map<String, dynamic>>(
         'https://version.anibaka.com/manifest.json',
         timeout: const Duration(seconds: 8),
         notifyOnError: false,
@@ -69,7 +69,7 @@ abstract final class VersionService {
     }
 
     const repo = 'AniBakaBaka/AniBaka';
-    final release = await apiTransport.getJson<Map<String, dynamic>>(
+    final release = await api.getJson<Map<String, dynamic>>(
       'https://api.github.com/repos/$repo/releases/latest',
       timeout: const Duration(seconds: 12),
       notifyOnError: false,
@@ -101,10 +101,10 @@ abstract final class VersionService {
     );
   }
 
-  static Future<void> checkAndShowUpdate() async {
+  static Future<void> checkAndShowUpdate(ApiTransport api) async {
     final origin = host;
     final (update, announcement) = await (
-      checkUpdateInfo().onError<Object>((error, stack) {
+      checkUpdateInfo(api).onError<Object>((error, stack) {
         Log.w('Update', '版本检查失败', error, stack);
         return null;
       }),

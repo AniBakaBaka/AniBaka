@@ -13,7 +13,11 @@ class PlaybackSkipping {
   bool _wasPlaying = false;
   bool _previewing = false;
   ({int target, bool pauseFirst})? _pendingPreview;
-  late final service = SkipSegmentsService(onSegmentsChanged: _mergeSegments);
+  late final service = SkipSegmentsService(
+    api: _player._api,
+    onSegmentsChanged: _mergeSegments,
+  );
+  bool get _isLoggedIn => (_player._api ?? apiTransport).session.isLoggedIn;
   final _session = SkipSession();
   SkipSegment? _active;
   Duration? _returnPosition;
@@ -440,7 +444,7 @@ class PlaybackSkipping {
     await service.saveLocal(current, [local]);
     if (!_isCurrent(current)) return false;
     if (share) {
-      if (!apiTransport.session.isLoggedIn) {
+      if (!_isLoggedIn) {
         throw const FormatException('已保存到本机；登录后可共享');
       }
       try {
@@ -458,7 +462,7 @@ class PlaybackSkipping {
     bool accurate,
   ) async {
     if (!_isCurrent(current)) return false;
-    if (!apiTransport.session.isLoggedIn) {
+    if (!_isLoggedIn) {
       throw const FormatException('请先登录再反馈');
     }
     await service.feedback(current, segment, accurate);

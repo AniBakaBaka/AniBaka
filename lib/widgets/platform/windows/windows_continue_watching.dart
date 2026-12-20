@@ -1,3 +1,4 @@
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/anime_history_group.dart';
@@ -25,10 +26,11 @@ class WindowsContinueWatching extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final history = AppScope.of(context).history;
     return ListenableBuilder(
-      listenable: Listenable.merge([historyRepository.revision, contentFilter]),
+      listenable: Listenable.merge([history.revision, contentFilter]),
       builder: (context, _) {
-        final entries = _entries();
+        final entries = _entries(history);
         if (entries.isEmpty) {
           return const SliverToBoxAdapter(child: SizedBox.shrink());
         }
@@ -55,8 +57,8 @@ class WindowsContinueWatching extends StatelessWidget {
     );
   }
 
-  List<AnimeHistoryGroup> _entries() {
-    final recent = historyRepository.continueWatching(limit: 12);
+  List<AnimeHistoryGroup> _entries(HistoryRepository history) {
+    final recent = history.continueWatching(limit: 12);
     if (todaySubjects.isEmpty) return recent;
     return [
       for (final group in recent)

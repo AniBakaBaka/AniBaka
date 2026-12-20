@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:baka/app/app_runtime.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/instance.dart';
@@ -18,7 +19,6 @@ import 'package:baka/models/collection.dart';
 import 'package:baka/models/token_response.dart';
 import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/playback/application/playback_session.dart';
-import 'package:baka/playback/data/danmaku_repository.dart';
 import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/playback/domain/playback_request.dart';
@@ -60,11 +60,12 @@ http.Response _jsonResponse(Map<String, Object?> envelope) => http.Response(
 );
 
 class _PendingLocalPlayback extends PlaybackContent {
-  _PendingLocalPlayback()
+  _PendingLocalPlayback(AppRuntime runtime)
     : super(
-        sources: sourceRepository,
-        collections: collections,
-        history: historyRepository,
+        sources: runtime.sources,
+        collections: runtime.collections,
+        history: runtime.history,
+        danmaku: runtime.danmaku,
         request: PlaybackRequest(source: '_local'),
       );
 
@@ -109,8 +110,8 @@ class _PendingCollections extends Fake implements CollectionRepository {
 }
 
 class _PendingProgressHistory extends HistoryRepository {
-  _PendingProgressHistory()
-    : super(historyRepository.session, historyRepository.bangumi);
+  _PendingProgressHistory(AppRuntime runtime)
+    : super(runtime.account, runtime.bangumi);
 
   final started = Completer<void>();
   final release = Completer<void>();
@@ -159,7 +160,7 @@ class _DelayedOpenController extends PlaybackController {
 }
 
 class _PlaybackSources extends SourceAdapterService {
-  _PlaybackSources() : super(sourceRepository.catalog);
+  _PlaybackSources(AppRuntime runtime) : super(runtime.sourceCatalog);
   final adapter = _KeepAliveAdapter();
 
   @override
@@ -216,10 +217,11 @@ class _KeepAliveAdapter extends SourceAdapter {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   group('content', () {
+    late AppRuntime runtime;
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
       Instances.sp = await SharedPreferences.getInstance();
-      configurePlaybackServices();
+      runtime = createTestRuntime();
     });
     test('追番先回显，旧读取不覆盖新状态，取消失败恢复已保存的记录', () async {
       final repo = _PendingCollections();
@@ -228,9 +230,10 @@ void main() {
           source: 'internal',
           metadata: const {'bgmId': 42},
         ),
-        sources: sourceRepository,
+        sources: runtime.sources,
         collections: repo,
-        history: historyRepository,
+        history: runtime.history,
+        danmaku: runtime.danmaku,
       );
       addTearDown(content.dispose);
       final seen = <CollectionStatus?>[];
@@ -257,9 +260,9 @@ void main() {
     test(
       'closing the session cancels a pending initial open and ignores its result',
       () async {
-        final content = _PendingLocalPlayback();
+        final content = _PendingLocalPlayback(runtime);
         final controller = PlaybackController();
-        final party = WatchPartyService(session: historyRepository.session);
+        final party = WatchPartyService(session: runtime.account);
         addTearDown(party.dispose);
         final session = PlaybackSession(
           content: content,
@@ -294,14 +297,15 @@ void main() {
       final controller = _DelayedOpenController()
         ..initializeError = StateError('初始化失败')
         ..finishFirst.complete();
-      final party = WatchPartyService(session: historyRepository.session);
+      final party = WatchPartyService(session: runtime.account);
       addTearDown(party.dispose);
       final session = PlaybackSession(
         controller: controller,
         content: PlaybackContent(
-          sources: sourceRepository,
-          collections: collections,
-          history: historyRepository,
+          sources: runtime.sources,
+          collections: runtime.collections,
+          history: runtime.history,
+          danmaku: runtime.danmaku,
           request: PlaybackRequest.fromMap({
             'source': '_local',
             'localFilePath': 'one.mp4',
@@ -323,15 +327,16 @@ void main() {
     });
 
     test('保存旧进度时连续选集，以最后一次选择为准', () async {
-      final history = _PendingProgressHistory();
+      final history = _PendingProgressHistory(runtime);
       final controller = _DelayedOpenController()..finishFirst.complete();
       final party = WatchPartyService(session: history.session);
       addTearDown(party.dispose);
       final session = PlaybackSession(
         content: PlaybackContent(
-          sources: sourceRepository,
-          collections: collections,
+          sources: runtime.sources,
+          collections: runtime.collections,
           history: history,
+          danmaku: runtime.danmaku,
           request: PlaybackRequest(
             source: '_local',
             episodes: const [
@@ -379,15 +384,16 @@ void main() {
     test(
       'background, episode change and close save captured positions in order',
       () async {
-        final history = _PendingProgressHistory();
+        final history = _PendingProgressHistory(runtime);
         final controller = _DelayedOpenController()..finishFirst.complete();
         final party = WatchPartyService(session: history.session);
         addTearDown(party.dispose);
         final session = PlaybackSession(
           content: PlaybackContent(
-            sources: sourceRepository,
-            collections: collections,
+            sources: runtime.sources,
+            collections: runtime.collections,
             history: history,
+            danmaku: runtime.danmaku,
             request: PlaybackRequest(
               source: '_local',
               episodes: const [
@@ -448,7 +454,7 @@ void main() {
           source: 'adapter-a',
           metadata: const {'bgmId': 42, 'id': 'a'},
         );
-        await historyRepository.saveHistory(
+        await runtime.history.saveHistory(
           request: original,
           positionMs: 60000,
           durationMs: 1200000,
@@ -464,12 +470,13 @@ void main() {
         );
         final content = PlaybackContent(
           request: reordered,
-          sources: sourceRepository,
-          collections: collections,
-          history: historyRepository,
+          sources: runtime.sources,
+          collections: runtime.collections,
+          history: runtime.history,
+          danmaku: runtime.danmaku,
         );
         addTearDown(content.dispose);
-        Duration resumePosition() => historyRepository.getResumePosition(
+        Duration resumePosition() => runtime.history.getResumePosition(
           videoKey: content.videoKey,
           request: content.request,
           bgmId: 42,
@@ -479,14 +486,14 @@ void main() {
         expect(resumePosition(), const Duration(minutes: 1));
         content.request.select(0, 1);
         expect(resumePosition(), Duration.zero);
-        await historyRepository.saveHistory(
+        await runtime.history.saveHistory(
           request: reordered,
           positionMs: 30000,
           durationMs: 1200000,
           bgmEpisodeSort: 7,
         );
         expect(
-          historyRepository.getHistoryList().map((r) => r['episodeNumber']),
+          runtime.history.getHistoryList().map((r) => r['episodeNumber']),
           [7, 9],
         );
       },
@@ -498,7 +505,7 @@ void main() {
         bytes: Uint8List(0),
       );
       addTearDown(box.close);
-      await historyRepository.session.login(
+      await runtime.account.login(
         const TokenResponse('access'),
         const AppUser(id: 1, name: 'user', qq: '', sign: '', level: 0),
       );
@@ -510,7 +517,7 @@ void main() {
       var deletion = Completer<http.Response>();
       _recordRequestPaths((_) => deletion.future);
       final failed = expectLater(
-        historyRepository.clearHistory(),
+        runtime.history.clearHistory(),
         throwsA(isA<ApiException>()),
       );
       deletion.complete(_jsonResponse({'code': 500}));
@@ -519,13 +526,13 @@ void main() {
       expect(box.get('resume'), [old]);
 
       deletion = Completer<http.Response>();
-      final clearing = historyRepository.clearHistory();
+      final clearing = runtime.history.clearHistory();
       final request = PlaybackRequest(
         source: 'adapter',
         metadata: {'id': 'new'},
       );
-      await historyRepository.rememberEpisode(request: request);
-      await historyRepository.saveHistory(
+      await runtime.history.rememberEpisode(request: request);
+      await runtime.history.saveHistory(
         request: request,
         positionMs: 30000,
         durationMs: 60000,
@@ -538,16 +545,16 @@ void main() {
     });
 
     test('可播放目录直接打开，倒序目录与弹幕请求使用同一个集号', () async {
-      danmakuRepository.clearCache();
+      runtime.danmaku.clearCache();
       final paths = _recordRequestPaths((request) {
         expect(request.url.queryParameters['gv'], '42');
         expect(request.url.queryParameters['p'], '9');
         return _jsonResponse({'data': []});
       });
       final content = PlaybackContent(
-        sources: sourceRepository,
-        collections: collections,
-        history: historyRepository,
+        sources: runtime.sources,
+        collections: runtime.collections,
+        history: runtime.history,
         request: PlaybackRequest(
           source: 'internal',
           metadata: const {'id': 17, 'bgmId': 42},
@@ -594,12 +601,13 @@ void main() {
     );
 
     test('playback keep-alive follows the active media lifecycle', () async {
-      final sources = _PlaybackSources();
+      final sources = _PlaybackSources(runtime);
       addTearDown(sources.dispose);
       final service = PlaybackContent(
         sources: sources,
-        collections: collections,
-        history: historyRepository,
+        collections: runtime.collections,
+        history: runtime.history,
+        danmaku: runtime.danmaku,
         request: PlaybackRequest(
           source: 'custom_fixture',
           episodes: const [

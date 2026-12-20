@@ -24,9 +24,10 @@ import 'package:baka/utils/format_utils.dart';
 part 'skip/playback_skipping.dart';
 
 class PlaybackController {
-  PlaybackController({this.animeJaNai, Stopwatch? danmakuClock})
+  PlaybackController({this.animeJaNai, Stopwatch? danmakuClock, this._api})
     : danmaku = DanmakuController(clock: danmakuClock);
 
+  final ApiTransport? _api;
   final AnimeJaNaiPlayback? animeJaNai;
   final DanmakuController danmaku;
   late final skips = PlaybackSkipping._(this);

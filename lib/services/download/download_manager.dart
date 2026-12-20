@@ -23,9 +23,11 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:saver_gallery/saver_gallery.dart';
 
-late DownloadService downloads;
-
 class DownloadService {
+  DownloadService({DanmakuRepository? danmaku})
+    : _danmaku = danmaku ?? DanmakuRepository();
+
+  final DanmakuRepository _danmaku;
   static final _paths = const LocalFileSystem().path;
 
   static final _illegalPathCharsRe = RegExp(r'[\\/:*?"<>|\r\n]+');
@@ -651,7 +653,7 @@ class DownloadService {
     _throwIfCancelled(token);
     if (task.bgmId != null && task.episodeNumber != null) {
       try {
-        final danmuList = await danmakuRepository.fetch(
+        final danmuList = await _danmaku.fetch(
           subjectId: task.bgmId!,
           episodeNumber: task.episodeNumber!,
           title: task.title,

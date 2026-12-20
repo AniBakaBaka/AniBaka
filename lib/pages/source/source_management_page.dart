@@ -1,3 +1,4 @@
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/models/rule_hub.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/pages/source/ai_rule_authoring_page.dart';
@@ -19,7 +20,7 @@ class SourceManagementPage extends StatefulWidget {
 }
 
 class _SourceManagementPageState extends State<SourceManagementPage> {
-  final _repo = ruleRepository;
+  late final _repo = AppScope.of(context).rules;
   final _installing = <String>{};
   SourceCatalog get _catalog => _repo.catalog;
   RuleHubCatalog get _hubCatalog => _repo.hubCatalog;

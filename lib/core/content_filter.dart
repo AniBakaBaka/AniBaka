@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:baka/instance.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 final contentFilter = ContentFilter();
 final contentVisibility = ContentVisibility();
@@ -14,7 +15,8 @@ class ContentFilter extends ValueNotifier<bool> {
 
   static const _key = 'hide_nsfw';
 
-  void load() => value = Instances.sp.getBool(_key) ?? false;
+  void load([SharedPreferences? preferences]) =>
+      value = (preferences ?? Instances.sp).getBool(_key) ?? false;
 
   Future<void> setEnabled(bool enabled) {
     value = enabled;

@@ -1,12 +1,12 @@
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/models/custom_source_config.dart';
 import 'package:baka/pages/setting/ai_rule_settings_page.dart';
 import 'package:baka/services/source/ai_rule_settings.dart';
 import 'package:baka/services/source/ai_rule_authoring_service.dart';
 import 'package:baka/services/source/source_codec.dart';
-import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/source_registry.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -88,7 +88,7 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
     _sourceId = source?.id ?? DateTime.now().millisecondsSinceEpoch.toString();
     _maxRounds = _isRepairing ? 25 : 35;
     _enabled.value = _isBuiltinSource
-        ? sourceRepository.catalog.isBuiltinEnabled(_sourceId)
+        ? AppScope.of(context).sources.catalog.isBuiltinEnabled(_sourceId)
         : source?.enabled ?? true;
 
     _nameController = TextEditingController(text: source?.name ?? '');
@@ -286,10 +286,9 @@ class _AiRuleAuthoringPageState extends State<AiRuleAuthoringPage> {
 
     setState(() => _saving = true);
     try {
-      final saved = await sourceRepository.catalog.saveSource(
-        config,
-        replace: widget.source != null,
-      );
+      final saved = await AppScope.of(
+        context,
+      ).sources.catalog.saveSource(config, replace: widget.source != null);
 
       if (!mounted) return;
       if (!saved) {

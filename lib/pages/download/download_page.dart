@@ -3,9 +3,9 @@ import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:flutter/material.dart';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/models/download_task.dart';
 import 'package:baka/app/navigation.dart';
-import 'package:baka/services/download/download_manager.dart';
 
 class DownloadManagerPage extends StatefulWidget {
   final bool embedded;
@@ -17,7 +17,7 @@ class DownloadManagerPage extends StatefulWidget {
 }
 
 class _DownloadManagerPageState extends State<DownloadManagerPage> {
-  final _service = downloads;
+  late final _service = AppScope.of(context).downloads;
 
   @override
   void initState() {
@@ -196,7 +196,7 @@ class _TaskCard extends StatelessWidget {
   const _TaskCard({required this.task, super.key});
 
   void _onTap(BuildContext context) {
-    final service = downloads;
+    final service = AppScope.of(context).downloads;
     switch (task.status) {
       case DownloadStatus.downloading:
       case DownloadStatus.waiting:
@@ -238,8 +238,9 @@ class _TaskCard extends StatelessWidget {
     return Dismissible(
       key: ValueKey('dismiss_${task.id}'),
       direction: DismissDirection.endToStart,
-      onDismissed: (_) =>
-          downloads.deleteWhere((item) => identical(item, task)),
+      onDismissed: (_) => AppScope.of(
+        context,
+      ).downloads.deleteWhere((item) => identical(item, task)),
       background: _dismissBackground(theme),
       child: ValueListenableBuilder<DownloadStatus>(
         valueListenable: task.statusNotifier,
@@ -402,7 +403,7 @@ class _AnimeGroupCard extends StatelessWidget {
       key: ValueKey('dismiss_group_$title'),
       direction: DismissDirection.endToStart,
       confirmDismiss: (_) => _confirmDelete(context),
-      onDismissed: (_) => downloads.deleteWhere(
+      onDismissed: (_) => AppScope.of(context).downloads.deleteWhere(
         (task) =>
             task.status == DownloadStatus.completed && task.title == title,
       ),
@@ -473,7 +474,7 @@ class _AnimeGroupPage extends StatefulWidget {
 }
 
 class _AnimeGroupPageState extends State<_AnimeGroupPage> {
-  final _service = downloads;
+  late final _service = AppScope.of(context).downloads;
   List<DownloadTask> _tasks = [];
 
   @override

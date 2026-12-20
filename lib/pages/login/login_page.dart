@@ -1,9 +1,9 @@
 import 'dart:async';
 
 import 'package:baka/api/bangumi_account_api.dart';
-import 'package:baka/services/account/bangumi_session.dart';
-import 'package:baka/services/account/login_service.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/core/api_transport.dart';
+import 'package:baka/services/account/login_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -24,8 +24,9 @@ class Login extends StatefulWidget {
 
 class LoginState extends State<Login> {
   static const _accessTokenUrl = 'https://next.bgm.tv/demo/access-token';
-  final _service = LoginService();
-  final _bangumi = bangumiSession;
+  late final _runtime = AppScope.of(context);
+  late final _service = LoginService(_runtime.api);
+  late final _bangumi = _runtime.bangumi;
   final _formKey = GlobalKey<FormState>();
 
   final _nameController = TextEditingController();
@@ -195,7 +196,7 @@ class LoginState extends State<Login> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final logoPixels = (72 * MediaQuery.devicePixelRatioOf(context)).ceil();
-    final aniBakaLoggedIn = apiTransport.session.token.isNotEmpty;
+    final aniBakaLoggedIn = _runtime.account.token.isNotEmpty;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,

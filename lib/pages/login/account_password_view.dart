@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/services/account/login_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -273,7 +274,7 @@ class EmailVerificationFields extends StatefulWidget {
 
 class _EmailVerificationFieldsState extends State<EmailVerificationFields> {
   final _countdown = EmailCodeCountdown();
-  final _service = LoginService();
+  late final _service = LoginService(AppScope.of(context).api);
   bool _sending = false;
   String? _message;
 

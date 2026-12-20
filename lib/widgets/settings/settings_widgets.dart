@@ -1,4 +1,5 @@
 import 'package:baka/api/api_config.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/update_presenter.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -434,7 +435,9 @@ class _AppUpdateTileState extends State<AppUpdateTile> {
     if (_checking) return;
     setState(() => _checking = true);
     try {
-      final info = await VersionService.checkUpdateInfo();
+      final info = await VersionService.checkUpdateInfo(
+        AppScope.of(context).api,
+      );
       if (!mounted) return;
       if (info != null) {
         await showAnnouncementDialog(content: '', updateInfo: info);

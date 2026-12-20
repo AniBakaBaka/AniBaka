@@ -13,7 +13,7 @@ typedef AccountActionResult = ({bool success, String message});
 enum ProfileField { name, qq, sign }
 
 class LoginService {
-  LoginService([ApiTransport? client]) : client = client ?? apiTransport;
+  const LoginService(this.client);
 
   static final qqPattern = AppUser.qqPattern;
   static final emailPattern = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');

@@ -9,10 +9,12 @@ import 'package:baka/models/token_response.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-late BangumiSession bangumiSession;
-
 class BangumiSession {
-  BangumiSession(this.accountSession, this.api);
+  BangumiSession(
+    this.accountSession,
+    this.api, {
+    this._oauth = const BangumiOAuthBroker(),
+  });
 
   SharedPreferences get preferences => accountSession.preferences;
   final AccountSession accountSession;
@@ -47,7 +49,7 @@ class BangumiSession {
   static const _quickMarkGridKey = 'bangumi_quick_mark_grid';
 
   final BangumiApi api;
-  static const _oauth = BangumiOAuthBroker();
+  final BangumiOAuthBroker _oauth;
 
   bool get isLocalMode => accountSession.token.isEmpty;
 
@@ -181,7 +183,7 @@ class BangumiSession {
       final revision = _advanceGeneration();
       await Future.wait([_saveToken(token), _saveAccount(user)]);
       ensureCurrent(revision);
-      accountSession.user.refresh();
+      accountSession.notifyIdentityChanged();
       return user;
     } finally {
       if (identical(_loginAbort, abort)) cancelLogin();
@@ -216,7 +218,7 @@ class BangumiSession {
                 )))
           preferences.remove(key),
     ]);
-    accountSession.user.refresh();
+    accountSession.notifyIdentityChanged();
   }
 
   /// 读取当前 Bangumi 账号的单条收藏，供详情页显示真实状态。
@@ -249,7 +251,7 @@ class BangumiSession {
     ensureCurrent(revision);
     await _saveAccount(user);
     ensureCurrent(revision);
-    accountSession.user.refresh();
+    accountSession.notifyIdentityChanged();
     return user;
   }
 

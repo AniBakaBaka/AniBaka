@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import '../support/app_dependencies.dart';
 import 'package:baka/api/bangumi_account_api.dart';
+import 'package:baka/app/app_runtime.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_storage.dart';
@@ -257,10 +260,17 @@ void main() {
   });
 
   group('library navigation', () {
+    late AppRuntime runtime;
+    late HistoryRepository history;
     setUp(() {
       Instances.sp = prefs;
-      collections = repo;
-      historyRepository = HistoryRepository(repo.session, bangumi);
+      history = HistoryRepository(repo.session, bangumi);
+      runtime = createTestRuntime(
+        account: repo.session,
+        bangumi: bangumi,
+        collections: repo,
+        history: history,
+      );
     });
 
     testWidgets('无 Bangumi 编号的换源、换集记录合并，勾选删除只影响所选作品', (tester) async {
@@ -292,7 +302,12 @@ void main() {
         'history': rows,
         'resume': [rows[1], rows.last],
       });
-      await tester.pumpWidget(const MaterialApp(home: LibraryPage()));
+      await tester.pumpWidget(
+        AppScope(
+          runtime: runtime,
+          child: const MaterialApp(home: LibraryPage()),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.bySemanticsLabel(RegExp('分集记录 · 3')), findsOneWidget);
       await tester.tap(find.byTooltip('选择删除历史'));
@@ -300,7 +315,7 @@ void main() {
       await tester.tap(find.widgetWithText(CheckboxListTile, 'Show'));
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
-      expect(historyRepository.getHistoryList(), hasLength(rows.length));
+      expect(history.getHistoryList(), hasLength(rows.length));
       await tester.tap(find.byTooltip('选择删除历史'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(CheckboxListTile, 'Show'));

@@ -2,7 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
-import 'package:baka/services/account/bangumi_session.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -17,6 +17,7 @@ class BangumiSyncPage extends StatefulWidget {
 }
 
 class _BangumiSyncPageState extends State<BangumiSyncPage> {
+  late final _runtime = AppScope.of(context);
   String? _progress;
 
   Future<void> _run(String progress, Future<void> Function() task) async {
@@ -41,7 +42,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
     );
     if (token == null) return;
     await _run('正在验证…', () async {
-      final account = await bangumiSession.connect(token);
+      final account = await _runtime.bangumi.connect(token);
       showSnackBar('已连接 Bangumi：${account.nickname}');
     });
   }
@@ -55,11 +56,11 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
       isDestructive: true,
     );
     if (!confirmed) return;
-    await _run('正在断开…', bangumiSession.disconnect);
+    await _run('正在断开…', _runtime.bangumi.disconnect);
   }
 
   Future<void> _sync() => _run('正在同步…', () async {
-    final report = await collections.syncWithBangumi(
+    final report = await _runtime.collections.syncWithBangumi(
       onProgress: (progress) {
         if (mounted) setState(() => _progress = progress);
       },
@@ -69,9 +70,9 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
 
   @override
   Widget build(BuildContext context) {
-    final account = bangumiSession.account;
+    final account = _runtime.bangumi.account;
     final busy = _progress != null;
-    final lastSync = bangumiSession.lastSyncAt?.toLocal().toRelativeTime();
+    final lastSync = _runtime.bangumi.lastSyncAt?.toLocal().toRelativeTime();
     return SettingsPage(
       title: 'Bangumi 同步',
       children: [
@@ -128,18 +129,18 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
             SwitchListTile(
               secondary: const Icon(Icons.done_all_rounded),
               title: const Text('播放完成自动点格子'),
-              value: bangumiSession.autoMarkEpisode,
+              value: _runtime.bangumi.autoMarkEpisode,
               onChanged: (v) {
-                bangumiSession.setAutoMarkEpisode(v);
+                _runtime.bangumi.setAutoMarkEpisode(v);
                 setState(() {});
               },
             ),
             SwitchListTile(
               secondary: const Icon(Icons.grid_view_rounded),
               title: const Text('剧集列表快捷点格子'),
-              value: bangumiSession.quickMarkGrid,
+              value: _runtime.bangumi.quickMarkGrid,
               onChanged: (v) {
-                bangumiSession.setQuickMarkGrid(v);
+                _runtime.bangumi.setQuickMarkGrid(v);
                 setState(() {});
               },
             ),

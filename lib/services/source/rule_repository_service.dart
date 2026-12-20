@@ -17,8 +17,6 @@ import 'package:baka/source/source_registry.dart';
 enum RuleInstallResult { added, updated, failed }
 
 /// Official anx-rulehub/2 repository client and installer.
-late RuleRepositoryService ruleRepository;
-
 class RuleRepositoryService extends ChangeNotifier {
   RuleRepositoryService(this.catalog) {
     catalog.addListener(_catalogChanged);

@@ -1,21 +1,17 @@
-import 'package:baka/api/api_config.dart';
-import 'package:baka/widgets/settings/settings_widgets.dart';
-import 'package:baka/services/source/rule_repository_service.dart';
-import 'package:baka/core/account_session.dart';
-import 'package:baka/core/api_transport.dart';
 import 'dart:async';
+import 'package:baka/api/api_config.dart';
+import 'package:baka/app/app_scope.dart';
+import 'package:baka/widgets/settings/settings_widgets.dart';
+import 'package:baka/core/account_session.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'package:baka/instance.dart';
 import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/services/account/qr_login_server.dart';
-import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/models/anime_history_group.dart';
-import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
@@ -28,7 +24,9 @@ class TvMyPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final account = apiTransport.session;
+    final runtime = AppScope.of(context);
+    final account = runtime.account;
+    final profile = runtime.profile;
 
     return Padding(
       padding: const EdgeInsets.all(24),
@@ -47,9 +45,10 @@ class TvMyPage extends StatelessWidget {
                 ),
               ),
               padding: const EdgeInsets.all(28),
-              child: Obx(
-                () => account.isLoggedIn
-                    ? _buildProfileArea(context, account)
+              child: ValueListenableBuilder(
+                valueListenable: account.user,
+                builder: (context, _, _) => account.isLoggedIn
+                    ? _buildProfileArea(context, profile)
                     : _QrLogin(account, key: ValueKey(account.generation)),
               ),
             ),
@@ -72,10 +71,11 @@ class TvMyPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 20),
                 Expanded(
-                  child: Obx(
-                    () => account.isLoggedIn
+                  child: ValueListenableBuilder(
+                    valueListenable: account.user,
+                    builder: (context, _, _) => account.isLoggedIn
                         ? ValueListenableBuilder<int>(
-                            valueListenable: collections.revision,
+                            valueListenable: runtime.collections.revision,
                             builder: (_, revision, _) => _LibraryGrid(
                               revision,
                               key: ValueKey(account.generation),
@@ -100,7 +100,8 @@ class TvMyPage extends StatelessWidget {
     );
   }
 
-  Widget _buildProfileArea(BuildContext context, AccountSession account) {
+  Widget _buildProfileArea(BuildContext context, MineProfile profile) {
+    final account = profile.account;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
@@ -124,9 +125,9 @@ class TvMyPage extends StatelessWidget {
             ],
           ),
           child: ClipOval(
-            child: account.avatarUrl.isNotEmpty
+            child: profile.avatarUrl.isNotEmpty
                 ? CachedNetworkImage(
-                    imageUrl: account.avatarUrl,
+                    imageUrl: profile.avatarUrl,
                     memCacheWidth: 240,
                     fit: BoxFit.cover,
                   )
@@ -142,7 +143,7 @@ class TvMyPage extends StatelessWidget {
         ),
         const SizedBox(height: 20),
         Text(
-          account.displayName,
+          profile.displayName,
           style: TextStyle(
             fontSize: 24,
             fontWeight: FontWeight.w900,
@@ -154,7 +155,7 @@ class TvMyPage extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(
-          account.displaySubtitle,
+          profile.displaySubtitle,
           style: TextStyle(fontSize: 13, color: context.tvTextSecondaryColor),
           textAlign: TextAlign.center,
           maxLines: 2,
@@ -254,18 +255,21 @@ class TvMyPage extends StatelessWidget {
       color: Colors.grey,
     ),
     ListenableBuilder(
-      listenable: ruleRepository,
-      builder: (context, _) => _statsCard(
-        context,
-        icon: Icons.extension_rounded,
-        title: '源管理',
-        value: ruleRepository.updateCount > 0 ? '有更新' : '管理',
-        subtitle: ruleRepository.updateCount > 0
-            ? '${ruleRepository.updateCount} 个源待更新'
-            : '启用/添加番剧视频源',
-        color: Colors.orangeAccent,
-        onPressed: () => NavigationService.toSourceManagement(context),
-      ),
+      listenable: AppScope.of(context).rules,
+      builder: (context, _) {
+        final rules = AppScope.of(context).rules;
+        return _statsCard(
+          context,
+          icon: Icons.extension_rounded,
+          title: '源管理',
+          value: rules.updateCount > 0 ? '有更新' : '管理',
+          subtitle: rules.updateCount > 0
+              ? '${rules.updateCount} 个源待更新'
+              : '启用/添加番剧视频源',
+          color: Colors.orangeAccent,
+          onPressed: () => NavigationService.toSourceManagement(context),
+        );
+      },
     ),
     ValueListenableBuilder<String>(
       valueListenable: ApiConfig.server,
@@ -416,14 +420,16 @@ class _LibraryGrid extends StatefulWidget {
 }
 
 class _LibraryGridState extends State<_LibraryGrid> {
-  late Future<Map<CollectionStatus?, int>> _stats = collections.getStats();
+  late final _runtime = AppScope.of(context);
+  late Future<Map<CollectionStatus?, int>> _stats = _runtime.collections
+      .getStats();
   late final _history = ListenableBuilder(
-    listenable: historyRepository.revision,
+    listenable: _runtime.history.revision,
     builder: (context, _) => _statsCard(
       context,
       icon: Icons.history_toggle_off_rounded,
       title: '播放历史',
-      value: '${countAnimeHistory(historyRepository.getHistoryList())}',
+      value: '${countAnimeHistory(_runtime.history.getHistoryList())}',
       subtitle: '部已观看番剧',
       color: Colors.blueAccent,
     ),
@@ -432,7 +438,9 @@ class _LibraryGridState extends State<_LibraryGrid> {
   @override
   void didUpdateWidget(_LibraryGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.revision != oldWidget.revision) _stats = collections.getStats();
+    if (widget.revision != oldWidget.revision) {
+      _stats = _runtime.collections.getStats();
+    }
   }
 
   @override

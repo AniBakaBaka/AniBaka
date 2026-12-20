@@ -1,10 +1,10 @@
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/models/app_user.dart';
 import 'package:baka/pages/login/account_password_view.dart';
 import 'package:baka/services/account/login_service.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:flutter/material.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 
 export 'package:baka/pages/login/account_password_view.dart'
     show
@@ -37,7 +37,7 @@ class _AccountSecurityPageState extends State<AccountSecurityPage> {
   final _password = TextEditingController();
   final _confirm = TextEditingController();
   final _countdown = EmailCodeCountdown();
-  final _service = LoginService();
+  late final _service = LoginService(AppScope.of(context).api);
 
   bool _busy = false;
   bool _sending = false;
@@ -165,7 +165,10 @@ class _AccountSecurityPageState extends State<AccountSecurityPage> {
   @override
   Widget build(BuildContext context) => _recovery
       ? _buildScaffold(context, const AppUser.guest())
-      : Obx(() => _buildScaffold(context, _service.session.user.value));
+      : ValueListenableBuilder<AppUser>(
+          valueListenable: _service.session.user,
+          builder: (context, user, _) => _buildScaffold(context, user),
+        );
 
   Widget _buildScaffold(BuildContext context, AppUser user) {
     final wide = MediaQuery.sizeOf(context).width >= 880;

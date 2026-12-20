@@ -10,10 +10,11 @@ import 'package:baka/core/app_logger.dart';
 import 'package:baka/playback/domain/danmaku_item.dart';
 import 'package:baka/utils/title_matcher.dart';
 
-final danmakuRepository = DanmakuRepository();
-
 /// Episode data shared by playback, manual matching and offline downloads.
 class DanmakuRepository {
+  DanmakuRepository({this._api});
+
+  final ApiTransport? _api;
   static const maxCachedEpisodes = 5;
   static const maxCachedItems = 50000;
   final _cache = LruMap<String, List<DanmakuItem>>(
@@ -34,6 +35,7 @@ class DanmakuRepository {
       episodeNumber,
       title?.trim(),
       abortTrigger: abortTrigger,
+      api: _api,
     );
     final items = _decodeItems(rows);
     if (items.isNotEmpty) cacheItems(key, items);
@@ -105,6 +107,7 @@ Future<List<dynamic>> getDanmu(
   int episodeIndex,
   String? title, {
   Future<void>? abortTrigger,
+  ApiTransport? api,
 }) async {
   final season = title == null ? null : extractSeason(title);
   final uri = Uri.https('danmu.anibaka.com', '/danmu/list', {
@@ -113,7 +116,7 @@ Future<List<dynamic>> getDanmu(
     if (title != null && title.isNotEmpty) 'title': title,
     if (season != null) 'season': '$season',
   });
-  final response = await apiTransport.getJson<Map<String, dynamic>>(
+  final response = await (api ?? apiTransport).getJson<Map<String, dynamic>>(
     uri.toString(),
     // The service bounds lookup work to 10s; leave room for the network/body.
     timeout: const Duration(seconds: 15),

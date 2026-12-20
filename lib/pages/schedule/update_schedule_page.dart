@@ -1,7 +1,7 @@
 import 'dart:async';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
-import 'package:baka/app_state.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/anime_schedule.dart';
 import 'package:baka/models/bgm.dart';
@@ -10,16 +10,11 @@ import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:url_launcher/url_launcher.dart';
 
 class UpdateSchedulePage extends StatefulWidget {
-  const UpdateSchedulePage({
-    super.key,
-    this.service = const ScheduleService(),
-    this.now,
-  });
-  final ScheduleService service;
+  const UpdateSchedulePage({super.key, this.service, this.now});
+  final ScheduleService? service;
   final DateTime Function()? now;
 
   @override
@@ -29,6 +24,8 @@ class UpdateSchedulePage extends StatefulWidget {
 class _UpdateSchedulePageState extends State<UpdateSchedulePage>
     with WidgetsBindingObserver {
   static const _weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  late final ScheduleService _service =
+      widget.service ?? ScheduleService(api: AppScope.maybeOf(context)?.api);
   final _scrollController = ScrollController();
   final _episodeLabels = <int, Future<Map<String, String>>>{};
   bool _refreshLabels = false;
@@ -68,7 +65,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
     final weekChanged = monday != _monday;
     final pending = _pending;
     final request = pending == null || weekChanged || (force && !pending.force)
-        ? (force: force, week: widget.service.loadWeek(monday, force: force))
+        ? (force: force, week: _service.loadWeek(monday, force: force))
         : pending;
     setState(() {
       _pending = request;
@@ -104,7 +101,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
     if (_selectedDay == day) return;
     setState(() => _selectedDay = day);
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
-    if (Get.isRegistered<AppState>()) Get.find<AppState>().showBottomNav(true);
+    AppScope.maybeOf(context)?.appState.showBottomNav(true);
   }
 
   @override
@@ -765,11 +762,7 @@ class _UpdateSchedulePageState extends State<UpdateSchedulePage>
     Widget chapters() => FutureBuilder<Map<String, String>>(
       future: _episodeLabels.putIfAbsent(
         id,
-        () => widget.service.loadEpisodeLabels(
-          id,
-          _monday,
-          refresh: _refreshLabels,
-        ),
+        () => _service.loadEpisodeLabels(id, _monday, refresh: _refreshLabels),
       ),
       builder: (_, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {

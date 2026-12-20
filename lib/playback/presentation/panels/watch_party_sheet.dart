@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/playback/domain/watch_party.dart';
 import 'package:baka/playback/integrations/watch_party.dart';
@@ -62,7 +63,7 @@ class _MembersView extends StatelessWidget {
                   leading: _Avatar(
                     name: member.name,
                     imageUrl: member.id == snapshot.selfId
-                        ? service.session.avatarUrl
+                        ? AppScope.maybeOf(context)?.profile.avatarUrl
                         : null,
                   ),
                   title: Text(
@@ -999,8 +1000,8 @@ class _EntryViewState extends State<_EntryView> {
               children: [
                 ValueListenableBuilder<TextEditingValue>(
                   valueListenable: _nickname,
-                  builder: (_, value, _) => _Avatar(
-                    imageUrl: widget.service.session.avatarUrl,
+                  builder: (context, value, _) => _Avatar(
+                    imageUrl: AppScope.maybeOf(context)?.profile.avatarUrl,
                     name: joining
                         ? value.text
                         : widget.service.currentNickname(),

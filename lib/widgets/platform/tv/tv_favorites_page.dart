@@ -1,13 +1,12 @@
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:flutter/material.dart';
 
 import 'package:baka/models/collection.dart';
-import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
-import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/widgets/anime/collection_poster.dart';
 import 'package:baka/widgets/common/skeletonizer.dart';
 
@@ -19,6 +18,7 @@ class TvFavoritesPage extends StatefulWidget {
 }
 
 class _TvFavoritesPageState extends State<TvFavoritesPage> {
+  late final _runtime = AppScope.of(context);
   bool _isLoading = false;
   final _items = FilteredPages<AnimeCollection>((item) => item.nsfw);
   int _page = 0, _generation = 0;
@@ -28,20 +28,20 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
   @override
   void initState() {
     super.initState();
-    collections.revision.addListener(_loadData);
+    _runtime.collections.revision.addListener(_loadData);
     _loadData();
   }
 
   @override
   void dispose() {
-    collections.revision.removeListener(_loadData);
+    _runtime.collections.revision.removeListener(_loadData);
     _items.dispose();
     super.dispose();
   }
 
   Future<void> _refresh() async {
     final generation = _generation;
-    await collections.refreshFromBangumi();
+    await _runtime.collections.refreshFromBangumi();
     if (mounted && generation == _generation) await _loadData();
   }
 
@@ -51,13 +51,13 @@ class _TvFavoritesPageState extends State<TvFavoritesPage> {
     final page = next ? _page + 1 : 1;
     setState(() => _isLoading = true);
     try {
-      final result = await collections.getList(
+      final result = await _runtime.collections.getList(
         page: page,
         pageSize: 24,
         status: _selectedStatus.value,
       );
       if (!mounted || generation != _generation) return;
-      historyRepository.prefetchWatchedCounts(
+      _runtime.history.prefetchWatchedCounts(
         result.list.map((item) => item.bgmId).whereType<int>(),
       );
       _page = page;

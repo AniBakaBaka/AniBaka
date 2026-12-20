@@ -83,7 +83,6 @@ dependencies:
   html: ^0.15.7
   xpath_selector_html_parser: ^3.0.1
   flutter_displaymode: ^0.7.0
-  get: ^4.7.3
   media_kit: ^1.2.6 # Primary package.
   # Organization fork: Windows renderer and runtime, enabled by CMake options.
   media_kit_video:

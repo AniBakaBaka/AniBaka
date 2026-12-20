@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/models/app_user.dart';
 import 'package:baka/models/token_response.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Owns account identity and serializes credential writes across transitions.
@@ -20,7 +20,9 @@ class AccountSession {
     final stored = preferences.getString(_userKey);
     if (stored == null) return;
     try {
-      user.value = AppUser.fromJson(jsonDecode(stored) as Map<String, dynamic>);
+      _user.value = AppUser.fromJson(
+        jsonDecode(stored) as Map<String, dynamic>,
+      );
     } catch (error) {
       Log.w('Account', 'Stored profile unreadable; signed out view', error);
     }
@@ -33,14 +35,15 @@ class AccountSession {
 
   final SharedPreferences preferences;
   final Future<TokenResponse?> Function(String refreshToken) refreshTokens;
-  final user = Rx<AppUser>(const AppUser.guest());
+  final _user = _UserNotifier(const AppUser.guest());
+  ValueListenable<AppUser> get user => _user;
   TokenResponse _credentials;
   TokenResponse get credentials => _credentials;
   String get token => _credentials.token;
   int generation = 0;
   bool closed = false;
   Future<bool>? _refresh;
-  Future<void> _writes = Future.value();
+  Future<void>? _writes;
 
   bool get isLoggedIn => user.value.isLoggedIn;
 
@@ -54,19 +57,23 @@ class AccountSession {
       _storedCredentials
         ..[_userKey] = token.isEmpty ? null : jsonEncode(next.toJson()),
     );
-    user.value = next;
+    _user.value = next;
     return write;
   }
 
   Future<void> logout() =>
       login(const TokenResponse(''), const AppUser.guest());
 
+  /// Notifies account listeners when a linked identity (such as Bangumi)
+  /// changes without altering the AniBaka [AppUser] value.
+  void notifyIdentityChanged() => _user.notify();
+
   Future<void> saveUser(AppUser next) {
     if (closed || token.isEmpty || (isLoggedIn && next.id != user.value.id)) {
       throw StateError('账号已变更，无法保存用户资料');
     }
     final write = _persist({_userKey: jsonEncode(next.toJson())});
-    user.value = next;
+    _user.value = next;
     return write;
   }
 
@@ -111,7 +118,7 @@ class AccountSession {
   };
 
   Future<void> _persist(Map<String, String?> values) {
-    final write = _writes.then((_) async {
+    final write = (_writes ?? Future<void>.value()).then((_) async {
       final saved = await Future.wait([
         for (final MapEntry(:key, :value) in values.entries)
           value == null
@@ -131,6 +138,12 @@ class AccountSession {
   Future<void> close() {
     closed = true;
     generation++;
-    return _writes;
+    return _writes ?? Future<void>.value();
   }
+}
+
+class _UserNotifier extends ValueNotifier<AppUser> {
+  _UserNotifier(super.value);
+
+  void notify() => notifyListeners();
 }

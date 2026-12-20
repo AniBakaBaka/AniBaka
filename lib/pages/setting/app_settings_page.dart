@@ -1,14 +1,13 @@
-import 'package:baka/app/navigation.dart';
 import 'dart:io';
 
+import 'package:baka/app/app_scope.dart';
+import 'package:baka/app/navigation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 import 'package:open_filex/open_filex.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import 'package:baka/app_state.dart';
-import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/content_filter.dart';
@@ -19,9 +18,7 @@ import 'package:baka/pages/login/account_security_page.dart';
 import 'package:baka/pages/setting/labs_settings_page.dart';
 import 'package:baka/pages/setting/network_settings_page.dart';
 import 'package:baka/pages/setting/playback_settings_page.dart';
-import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/account/login_service.dart';
-import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/theme.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -37,8 +34,9 @@ class AppSettingsPage extends StatefulWidget {
 }
 
 class _AppSettingsPageState extends State<AppSettingsPage> {
-  final _appState = Get.find<AppState>();
-  final _session = apiTransport.session;
+  late final _runtime = AppScope.of(context);
+  late final _appState = _runtime.appState;
+  late final _session = _runtime.account;
   String? _cacheSize;
   String? _busy;
 
@@ -126,11 +124,9 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
         currentPassword = password;
       }
       if (_session.generation != revision) return;
-      final result = await LoginService().updateUser(
-        field,
-        value,
-        currentPassword: currentPassword,
-      );
+      final result = await LoginService(
+        _runtime.api,
+      ).updateUser(field, value, currentPassword: currentPassword);
       if (_session.generation != revision) return;
       showSnackBar(result.message, isError: !result.success);
     },
@@ -154,68 +150,70 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
     return SettingsPage(
       title: '设置',
       children: [
-        Obx(() {
-          final user = _session.user.value;
-          final loggedIn = _session.isLoggedIn;
-          return SettingsSection(
-            title: '账户',
-            children: [
-              if (loggedIn) ...[
+        ValueListenableBuilder(
+          valueListenable: _session.user,
+          builder: (context, user, _) {
+            final loggedIn = _session.isLoggedIn;
+            return SettingsSection(
+              title: '账户',
+              children: [
+                if (loggedIn) ...[
+                  SettingsTile(
+                    icon: Icons.person_outline_rounded,
+                    title: '昵称',
+                    value: user.name,
+                    onTap: () => _editUser('修改昵称', ProfileField.name),
+                  ),
+                  SettingsTile(
+                    icon: Icons.chat_bubble_outline_rounded,
+                    title: 'QQ',
+                    value: user.qq,
+                    onTap: () => _editUser('修改 QQ', ProfileField.qq),
+                  ),
+                  SettingsTile(
+                    icon: Icons.edit_note_rounded,
+                    title: '个性签名',
+                    value: user.sign,
+                    onTap: () => _editUser('修改签名', ProfileField.sign),
+                  ),
+                  SettingsTile(
+                    icon: Icons.verified_user_outlined,
+                    title: '账户安全',
+                    value: user.recoveryEmail.isNotEmpty
+                        ? user.recoveryEmail
+                        : '修改密码 · 可选绑定邮箱',
+                    onTap: () => NavigationService.push<void>(
+                      context,
+                      const AccountSecurityPage(),
+                    ),
+                  ),
+                ] else
+                  SettingsTile(
+                    icon: Icons.account_circle_outlined,
+                    title: 'AniBaka 账号',
+                    value: '未登录',
+                    onTap: () => NavigationService.toLogin(context),
+                  ),
                 SettingsTile(
-                  icon: Icons.person_outline_rounded,
-                  title: '昵称',
-                  value: user.name,
-                  onTap: () => _editUser('修改昵称', ProfileField.name),
-                ),
-                SettingsTile(
-                  icon: Icons.chat_bubble_outline_rounded,
-                  title: 'QQ',
-                  value: user.qq,
-                  onTap: () => _editUser('修改 QQ', ProfileField.qq),
-                ),
-                SettingsTile(
-                  icon: Icons.edit_note_rounded,
-                  title: '个性签名',
-                  value: user.sign,
-                  onTap: () => _editUser('修改签名', ProfileField.sign),
-                ),
-                SettingsTile(
-                  icon: Icons.verified_user_outlined,
-                  title: '账户安全',
-                  value: user.recoveryEmail.isNotEmpty
-                      ? user.recoveryEmail
-                      : '修改密码 · 可选绑定邮箱',
+                  icon: Icons.sync_alt_rounded,
+                  title: 'Bangumi 同步',
+                  value: _runtime.bangumi.account?.nickname ?? '未关联',
                   onTap: () => NavigationService.push<void>(
                     context,
-                    const AccountSecurityPage(),
+                    const BangumiSyncPage(),
                   ),
                 ),
-              ] else
-                SettingsTile(
-                  icon: Icons.account_circle_outlined,
-                  title: 'AniBaka 账号',
-                  value: '未登录',
-                  onTap: () => NavigationService.toLogin(context),
-                ),
-              SettingsTile(
-                icon: Icons.sync_alt_rounded,
-                title: 'Bangumi 同步',
-                value: bangumiSession.account?.nickname ?? '未关联',
-                onTap: () => NavigationService.push<void>(
-                  context,
-                  const BangumiSyncPage(),
-                ),
-              ),
-              if (loggedIn)
-                SettingsTile(
-                  icon: Icons.logout_rounded,
-                  title: '退出登录',
-                  color: Theme.of(context).colorScheme.error,
-                  onTap: _logout,
-                ),
-            ],
-          );
-        }),
+                if (loggedIn)
+                  SettingsTile(
+                    icon: Icons.logout_rounded,
+                    title: '退出登录',
+                    color: Theme.of(context).colorScheme.error,
+                    onTap: _logout,
+                  ),
+              ],
+            );
+          },
+        ),
         SettingsSection(
           title: '播放与扩展',
           children: [
@@ -228,12 +226,12 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
               ),
             ),
             ListenableBuilder(
-              listenable: ruleRepository,
+              listenable: _runtime.rules,
               builder: (context, _) => SettingsTile(
                 icon: Icons.extension_outlined,
                 title: '搜索源管理',
-                value: ruleRepository.updateCount > 0
-                    ? '${ruleRepository.updateCount} 个更新'
+                value: _runtime.rules.updateCount > 0
+                    ? '${_runtime.rules.updateCount} 个更新'
                     : null,
                 onTap: () => NavigationService.toSourceManagement(context),
               ),
@@ -257,8 +255,9 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
               ),
           ],
         ),
-        Obx(
-          () => SettingsSection(
+        ListenableBuilder(
+          listenable: _appState.appearanceListenable,
+          builder: (_, _) => SettingsSection(
             title: '外观',
             children: [
               SettingsSelectTile<int>(
@@ -327,11 +326,12 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
               ),
             ),
             if (!Instances.isDesktopPlatform)
-              Obx(
-                () => SwitchListTile(
+              ValueListenableBuilder<bool>(
+                valueListenable: _appState.isHideBottomNavOnScroll,
+                builder: (_, hideOnScroll, _) => SwitchListTile(
                   secondary: const Icon(Icons.swipe_down_outlined),
                   title: const Text('滑动时隐藏底栏'),
-                  value: _appState.isHideBottomNavOnScroll.value,
+                  value: hideOnScroll,
                   onChanged: _appState.toggleHideBottomNavOnScroll,
                 ),
               ),

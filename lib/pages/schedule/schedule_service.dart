@@ -6,7 +6,9 @@ import 'package:baka/models/anime_schedule.dart';
 import 'package:baka/utils/json_values.dart';
 
 class ScheduleService {
-  const ScheduleService();
+  const ScheduleService({this._api});
+
+  final ApiTransport? _api;
 
   Future<ScheduleWeek> loadWeek(DateTime monday, {bool force = false}) async {
     // 两端各取一天，才能区分周日深夜放送和周一提前上线。
@@ -14,7 +16,7 @@ class ScheduleService {
     final (timetable, calendar) = await (
       _loadSource(
         '放送排期',
-        () => apiTransport.getData<Map<String, dynamic>>(
+        () => (_api ?? apiTransport).getData<Map<String, dynamic>>(
           '${ApiConfig.host}/api/v1/anime/schedule?date=$start&days=9&tz=Asia/Shanghai',
           notifyOnError: false,
         ),

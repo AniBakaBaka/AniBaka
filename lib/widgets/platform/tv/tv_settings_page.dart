@@ -1,5 +1,5 @@
-import 'package:baka/services/source/rule_repository_service.dart';
 import 'package:baka/api/api_config.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -48,7 +48,9 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
     if (_isCheckingUpdate) return;
     setState(() => _isCheckingUpdate = true);
     try {
-      final info = await VersionService.checkUpdateInfo();
+      final info = await VersionService.checkUpdateInfo(
+        AppScope.of(context).api,
+      );
       if (!mounted) return;
       if (info != null) {
         showAnnouncementDialog(
@@ -201,15 +203,18 @@ class _TvSettingsPageState extends State<TvSettingsPage> {
         ),
         const SizedBox(height: 16),
         ListenableBuilder(
-          listenable: ruleRepository,
-          builder: (context, _) => _buildSettingCard(
-            icon: Icons.extension_outlined,
-            title: '源管理',
-            subtitle: ruleRepository.updateCount > 0
-                ? '${ruleRepository.updateCount} 个源有更新'
-                : '管理并启用或禁用您的视频爬虫源',
-            onPressed: () => NavigationService.toSourceManagement(context),
-          ),
+          listenable: AppScope.of(context).rules,
+          builder: (context, _) {
+            final rules = AppScope.of(context).rules;
+            return _buildSettingCard(
+              icon: Icons.extension_outlined,
+              title: '源管理',
+              subtitle: rules.updateCount > 0
+                  ? '${rules.updateCount} 个源有更新'
+                  : '管理并启用或禁用您的视频爬虫源',
+              onPressed: () => NavigationService.toSourceManagement(context),
+            );
+          },
         ),
         const SizedBox(height: 16),
         ValueListenableBuilder<String>(

@@ -2,9 +2,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/application/playback_content.dart';
-import 'package:baka/services/download/download_manager.dart';
 import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 
@@ -111,6 +111,7 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
   }
 
   Future<void> _loadQueuedEpisodes() async {
+    final downloads = AppScope.of(context).downloads;
     await downloads.init();
     if (!mounted || !_downloadMode) return;
     final prefix = widget.request.downloadTaskPrefix;
@@ -212,6 +213,7 @@ class _EpisodeListDialogState extends State<_EpisodeListDialog> {
       context,
     ).showSnackBar(SnackBar(content: Text('开始在后台解析 $count 集')));
     final content = widget.content;
+    final downloads = AppScope.of(context).downloads;
     unawaited(
       downloads.enqueueEpisodes(
         widget.request,

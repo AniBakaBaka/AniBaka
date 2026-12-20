@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:baka/app/app_routes.dart';
-import 'package:baka/app/app_runtime.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app_state.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/home/home_page.dart';
@@ -22,7 +22,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:fluttertoast/fluttertoast.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 
 class AppScrollBehavior extends MaterialScrollBehavior {
   const AppScrollBehavior();
@@ -43,43 +42,49 @@ class BakaApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appState = Get.find<AppState>();
+    final appState = AppScope.of(context).appState;
     return DynamicColorBuilder(
-      builder: (lightDynamic, darkDynamic) => Obx(() {
-        final useDynamicColor = appState.dynamicColor && !Instances.isTV;
-        final themes = AppTheme.resolve(
-          fontFamily: appState.fontFamily,
-          fontWeight: appState.fontWeight,
-          lightColorScheme: useDynamicColor ? lightDynamic : null,
-          darkColorScheme: useDynamicColor ? darkDynamic : null,
-        );
-        return MaterialApp(
-          debugShowCheckedModeBanner: false,
-          scrollBehavior: const AppScrollBehavior(),
-          navigatorKey: Instances.navigatorKey,
-          onGenerateRoute: buildAppRoute,
-          scaffoldMessengerKey: scaffoldMessengerKey,
-          themeMode: Instances.isTV
-              ? ThemeMode.dark
-              : appState.currentThemeMode,
-          theme: themes.light,
-          darkTheme: themes.dark,
-          home: const MyHomePage(),
-          title: 'Baka',
-          builder: (context, child) => Obx(() {
-            final mediaQuery = MediaQuery.of(context);
-            return MediaQuery(
-              data: mediaQuery.copyWith(
-                textScaler: TextScaler.linear(appState.fontScale),
-                disableAnimations:
-                    mediaQuery.disableAnimations ||
-                    appState.reduceVisualEffects,
-              ),
-              child: child!,
-            );
-          }),
-        );
-      }),
+      builder: (lightDynamic, darkDynamic) => ListenableBuilder(
+        listenable: appState.themeListenable,
+        builder: (context, _) {
+          final useDynamicColor = appState.dynamicColor && !Instances.isTV;
+          final themes = AppTheme.resolve(
+            fontFamily: appState.fontFamily,
+            fontWeight: appState.fontWeight,
+            lightColorScheme: useDynamicColor ? lightDynamic : null,
+            darkColorScheme: useDynamicColor ? darkDynamic : null,
+          );
+          return MaterialApp(
+            debugShowCheckedModeBanner: false,
+            scrollBehavior: const AppScrollBehavior(),
+            navigatorKey: Instances.navigatorKey,
+            onGenerateRoute: buildAppRoute,
+            scaffoldMessengerKey: scaffoldMessengerKey,
+            themeMode: Instances.isTV
+                ? ThemeMode.dark
+                : appState.currentThemeMode,
+            theme: themes.light,
+            darkTheme: themes.dark,
+            home: const MyHomePage(),
+            title: 'Baka',
+            builder: (context, child) => ListenableBuilder(
+              listenable: appState.displayListenable,
+              builder: (context, _) {
+                final mediaQuery = MediaQuery.of(context);
+                return MediaQuery(
+                  data: mediaQuery.copyWith(
+                    textScaler: TextScaler.linear(appState.fontScale),
+                    disableAnimations:
+                        mediaQuery.disableAnimations ||
+                        appState.reduceVisualEffects,
+                  ),
+                  child: child!,
+                );
+              },
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -99,7 +104,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     AppNavItem(iconPath: 'assets/smiling-face', label: '我的'),
   ];
 
-  final _appState = Get.find<AppState>();
+  late final AppState _appState = AppScope.of(context).appState;
 
   /// Keep visited tabs mounted during normal navigation.
   final _pages = List<Widget?>.filled(
@@ -138,7 +143,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       showSnackBar('再按一次退出应用', gravity: ToastGravity.CENTER);
       _lastBackPressTime = now;
     } else {
-      Get.find<AppRuntime>().close().whenComplete(SystemNavigator.pop);
+      AppScope.of(context).close().whenComplete(SystemNavigator.pop);
     }
   }
 
@@ -196,9 +201,9 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     }
 
     final desktop = Instances.isDesktopPlatform;
-    final pages = Obx(() {
-      final current = _appState.currentPageIndex.value;
-      return IndexedStack(
+    final pages = ValueListenableBuilder<int>(
+      valueListenable: _appState.currentPageIndex,
+      builder: (context, current, _) => IndexedStack(
         index: current,
         children: [
           for (var i = 0; i < _pages.length; i++)
@@ -209,8 +214,8 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                   : _pages[i] ?? const SizedBox.shrink(),
             ),
         ],
-      );
-    });
+      ),
+    );
 
     return PopScope(
       canPop: false,
@@ -225,9 +230,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                   Expanded(
                     child: Row(
                       children: [
-                        Obx(
-                          () => WindowsSidebar(
-                            currentPageIndex: _appState.currentPageIndex.value,
+                        ValueListenableBuilder<int>(
+                          valueListenable: _appState.currentPageIndex,
+                          builder: (_, current, _) => WindowsSidebar(
+                            currentPageIndex: current,
                             onPageChange: _appState.changePage,
                           ),
                         ),
@@ -243,8 +249,12 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
               ),
         bottomNavigationBar: desktop
             ? null
-            : Obx(
-                () => AppBottomNavigation(
+            : ListenableBuilder(
+                listenable: Listenable.merge([
+                  _appState.isBottomNavVisible,
+                  _appState.currentPageIndex,
+                ]),
+                builder: (_, _) => AppBottomNavigation(
                   visible: _appState.isBottomNavVisible.value,
                   currentIndex: _appState.currentPageIndex.value,
                   onTap: _appState.changePage,

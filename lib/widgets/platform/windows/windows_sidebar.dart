@@ -1,15 +1,13 @@
 import 'dart:io';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
-import 'package:baka/app_state.dart';
-import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 
 const double _expandedWidth = 240;
 const double _collapsedWidth = 72;
@@ -115,11 +113,11 @@ class _WindowsSidebarState extends State<WindowsSidebar> {
               children: _buildNavigation(showLabels),
             ),
           ),
-          Obx(() {
-            // Bangumi 登录也通过同一个账号通知刷新，无需另存一份展示状态。
-            apiTransport.session.user.value;
-            return _AccountCard(showLabels: showLabels);
-          }),
+          // Bangumi 登录也通过同一个账号通知刷新，无需另存一份展示状态。
+          ValueListenableBuilder(
+            valueListenable: AppScope.of(context).account.user,
+            builder: (_, _, _) => _AccountCard(showLabels: showLabels),
+          ),
           const SizedBox(height: 12),
         ],
       ),
@@ -472,19 +470,20 @@ class _AccountCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final session = apiTransport.session;
-    final appState = Get.find<AppState>();
-    final status = session.isLoggedIn
+    final runtime = AppScope.of(context);
+    final profile = runtime.profile;
+    final appState = runtime.appState;
+    final status = profile.isLoggedIn
         ? '已登录'
-        : session.isBangumiLogin
+        : profile.isBangumiLogin
         ? 'Bangumi 登录'
         : '登录后同步追番与历史';
 
-    final avatar = _Avatar(url: session.avatarUrl, size: 32);
+    final avatar = _Avatar(url: profile.avatarUrl, size: 32);
     if (!showLabels) {
       return Center(
         child: PlatformTooltip(
-          message: session.isLoggedIn ? '账号与 Bangumi' : '登录',
+          message: profile.isLoggedIn ? '账号与 Bangumi' : '登录',
           child: InkResponse(
             onTap: () => NavigationService.toLogin(context),
             radius: 22,
@@ -519,7 +518,7 @@ class _AccountCard extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        session.hasIdentity ? session.displayName : '点击登录',
+                        profile.hasIdentity ? profile.displayName : '点击登录',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -542,17 +541,18 @@ class _AccountCard extends StatelessWidget {
                   ),
                 ),
                 // “跟随系统”与当前系统主题相同时 Theme 不会变化，需要单独订阅。
-                Obx(
-                  () => PlatformTooltip(
+                ValueListenableBuilder<int>(
+                  valueListenable: appState.themeModeListenable,
+                  builder: (_, themeMode, _) => PlatformTooltip(
                     message: '主题：${appState.themeModeLabel}',
                     child: IconButton(
                       onPressed: () =>
-                          appState.setThemeMode((appState.themeMode + 1) % 3),
+                          appState.setThemeMode((themeMode + 1) % 3),
                       style: ButtonStyle(overlayColor: _itemOverlay(colors)),
                       iconSize: 18,
                       visualDensity: VisualDensity.compact,
                       icon: Icon(
-                        _themeIcons[appState.themeMode.clamp(0, 2)],
+                        _themeIcons[themeMode.clamp(0, 2)],
                         color: colors.onSurfaceVariant,
                       ),
                     ),

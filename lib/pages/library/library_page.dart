@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/playback/domain/playback_request.dart';
@@ -42,6 +43,9 @@ class _LibraryPageState extends State<LibraryPage> {
   int? _collectionStatusFilter;
   int _collectionPage = 0;
   bool _hasMoreCollection = false;
+  late final _runtime = AppScope.of(context);
+  CollectionRepository get _collectionRepo => _runtime.collections;
+  HistoryRepository get _history => _runtime.history;
   final ScrollController _scrollController = ScrollController();
   bool _collectionStale = false;
 
@@ -49,15 +53,15 @@ class _LibraryPageState extends State<LibraryPage> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
-    collections.revision.addListener(_onCollectionChanged);
-    historyRepository.revision.addListener(_onHistoryChanged);
+    _collectionRepo.revision.addListener(_onCollectionChanged);
+    _history.revision.addListener(_onHistoryChanged);
     _loadTab();
   }
 
   @override
   void dispose() {
-    collections.revision.removeListener(_onCollectionChanged);
-    historyRepository.revision.removeListener(_onHistoryChanged);
+    _collectionRepo.revision.removeListener(_onCollectionChanged);
+    _history.revision.removeListener(_onHistoryChanged);
     _scrollController.removeListener(_onScroll);
     _collections.dispose();
     _scrollController.dispose();
@@ -99,17 +103,17 @@ class _LibraryPageState extends State<LibraryPage> {
 
   void _loadTab() {
     if (_selectedIndex == 1) {
-      unawaited(collections.refreshFromBangumi());
+      unawaited(_collectionRepo.refreshFromBangumi());
       if (_collectionStale) {
         _refreshCollectionView(throughPage: _collectionPage);
         return;
       }
       if (_collectionPage == 0 && !_isCollectionLoading) {
         if (_collectionStatusFilter == null && _collections.length == 0) {
-          final cached = collections.cachedCloudCollections.take(20);
+          final cached = _collectionRepo.cachedCloudCollections.take(20);
           if (cached.isNotEmpty) {
             _collections.addPage(cached, reset: true);
-            historyRepository.prefetchWatchedCounts(
+            _history.prefetchWatchedCounts(
               cached.map((item) => item.bgmId).whereType<int>(),
             );
           }
@@ -119,17 +123,17 @@ class _LibraryPageState extends State<LibraryPage> {
       if (_stats == null) _fetchStats();
       return;
     }
-    if (_historyAccount != historyRepository.session.generation) {
-      _historyAccount = historyRepository.session.generation;
-      unawaited(historyRepository.syncRemoteToLocal());
+    if (_historyAccount != _history.session.generation) {
+      _historyAccount = _history.session.generation;
+      unawaited(_history.syncRemoteToLocal());
     }
   }
 
   Future<void> _fetchStats() async {
-    final revision = collections.revision.value;
+    final revision = _collectionRepo.revision.value;
     try {
-      final newStats = await collections.getStats();
-      if (mounted && revision == collections.revision.value) {
+      final newStats = await _collectionRepo.getStats();
+      if (mounted && revision == _collectionRepo.revision.value) {
         setState(() => _stats = newStats);
       }
     } catch (error) {
@@ -150,13 +154,13 @@ class _LibraryPageState extends State<LibraryPage> {
     setState(() => _isCollectionLoading = true);
     try {
       while (true) {
-        final response = await collections.getList(
+        final response = await _collectionRepo.getList(
           page: page,
           pageSize: 20,
           status: status,
         );
         if (!mounted || generation != _collectionGeneration) return;
-        historyRepository.prefetchWatchedCounts(
+        _history.prefetchWatchedCounts(
           response.list.map((item) => item.bgmId).whereType<int>(),
         );
         pages.add(response.list);
@@ -197,12 +201,11 @@ class _LibraryPageState extends State<LibraryPage> {
     _fetchCollectionData();
   }
 
-  List<AnimeHistoryGroup> _visibleHistory() => groupAnimeHistory(
-    contentFilter.visibleItems(historyRepository.getHistoryList()),
-  );
+  List<AnimeHistoryGroup> _visibleHistory() =>
+      groupAnimeHistory(contentFilter.visibleItems(_history.getHistoryList()));
 
   Future<void> _selectHistoryToDelete() async {
-    final account = historyRepository.session.generation;
+    final account = _history.session.generation;
     final groups = _visibleHistory();
     if (groups.isEmpty) {
       showSnackBar('暂无可选择的观看历史');
@@ -261,14 +264,14 @@ class _LibraryPageState extends State<LibraryPage> {
     );
     if (!mounted ||
         confirmed != true ||
-        account != historyRepository.session.generation) {
+        account != _history.session.generation) {
       return;
     }
     await _deleteHistoryGroups(selected);
   }
 
   Future<void> _confirmHistoryDeletion(AnimeHistoryGroup group) async {
-    final account = historyRepository.session.generation;
+    final account = _history.session.generation;
     HapticFeedback.mediumImpact();
     final title = trimmed(group.records.first['title']) ?? '这部番剧';
     final confirmed = await showAppConfirmDialog(
@@ -279,9 +282,7 @@ class _LibraryPageState extends State<LibraryPage> {
       cancelText: '取消',
       isDestructive: true,
     );
-    if (mounted &&
-        confirmed &&
-        account == historyRepository.session.generation) {
+    if (mounted && confirmed && account == _history.session.generation) {
       await _deleteHistoryGroups([group]);
     }
   }
@@ -292,7 +293,7 @@ class _LibraryPageState extends State<LibraryPage> {
     if (_deletingHistory) return;
     setState(() => _deletingHistory = true);
     try {
-      await historyRepository.deleteHistory([
+      await _history.deleteHistory([
         for (final group in selected) ...group.records,
       ]);
     } catch (error) {
@@ -313,7 +314,7 @@ class _LibraryPageState extends State<LibraryPage> {
     );
     if (!confirmed) return;
     try {
-      await historyRepository.clearHistory();
+      await _history.clearHistory();
     } catch (error) {
       if (mounted) showSnackBar('清空历史失败：$error', isError: true);
     }
@@ -340,7 +341,7 @@ class _LibraryPageState extends State<LibraryPage> {
             scrolledUnderElevation: 0,
             actions: [
               if (_selectedIndex == 0 &&
-                  historyRepository.getHistoryList().isNotEmpty) ...[
+                  _history.getHistoryList().isNotEmpty) ...[
                 IconButton(
                   icon: _deletingHistory
                       ? const SizedBox.square(
@@ -361,9 +362,9 @@ class _LibraryPageState extends State<LibraryPage> {
                 IconButton(
                   icon: const Icon(Icons.refresh_rounded),
                   onPressed: () async {
-                    final revision = collections.revision.value;
-                    await collections.refreshFromBangumi();
-                    if (mounted && revision == collections.revision.value) {
+                    final revision = _collectionRepo.revision.value;
+                    await _collectionRepo.refreshFromBangumi();
+                    if (mounted && revision == _collectionRepo.revision.value) {
                       _refreshCollectionView();
                     }
                   },
@@ -401,7 +402,7 @@ class _LibraryPageState extends State<LibraryPage> {
           if (_selectedIndex == 1)
             SliverToBoxAdapter(
               child: ValueListenableBuilder<bool>(
-                valueListenable: collections.servingCache,
+                valueListenable: _collectionRepo.servingCache,
                 builder: (context, offline, _) {
                   if (!offline) return const SizedBox.shrink();
                   final theme = Theme.of(context);

@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/models/collection.dart';
-import 'package:baka/playback/data/history_repository.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
 
@@ -13,6 +13,7 @@ class CollectionPoster extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final history = AppScope.of(context).history;
     final colors = Theme.of(context).colorScheme;
     final image = buildNetworkImage(
       collection.displayCover,
@@ -36,12 +37,12 @@ class CollectionPoster extends StatelessWidget {
                   top: 5,
                   right: 5,
                   child: ValueListenableBuilder<int>(
-                    valueListenable: historyRepository.revision,
+                    valueListenable: history.revision,
                     builder: (context, _, _) {
                       final id = collection.bgmId;
                       final local = id == null
                           ? 0
-                          : historyRepository.watchedCountForBgm(id);
+                          : history.watchedCountForBgm(id);
                       final watched = math.max(
                         local,
                         collection.epWatched ?? 0,

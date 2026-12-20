@@ -8,16 +8,15 @@ import 'package:baka/widgets/platform/tv/tv_anime_header.dart';
 
 import 'package:baka/api/bgm.dart';
 import 'package:baka/api/anibaka_api.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/models/anime_detail_view_data.dart';
 import 'package:baka/models/collection.dart';
 import 'package:baka/playback/domain/playback_episode.dart';
 import 'package:baka/playback/domain/playback_request.dart';
-import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
 import 'package:baka/services/matching/video_source_search_controller.dart';
-import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/widgets/anime_detail/score_distribution_chart.dart';
 import 'package:baka/widgets/platform/tv/tv_episode_selector.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
@@ -41,6 +40,7 @@ class TvAnimeDetailPlaceholder extends StatefulWidget {
 }
 
 class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
+  late final _runtime = AppScope.of(context);
   late BgmInfo _bgmInfo;
   late AnimeDetailViewData _detail;
   late final _seedBgm = (widget.data['bgmDetailData'] as Map?)
@@ -76,7 +76,7 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
     final request = _playbackRequest();
     final episode = request.episodeIndex ?? 0;
     final search = VideoSourceSearchController(
-      repository: sourceRepository,
+      repository: _runtime.sources,
       seedData: request.metadata,
       targetEpisodeIndex: episode,
     )..targetEpisodeNumber = request.numbering.numberAt(episode);
@@ -227,7 +227,7 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
 
   Future<void> _fetchCollectionStatus() async {
     try {
-      final item = await collections.find(
+      final item = await _runtime.collections.find(
         bgmId: _subjectId,
         postId: _validPostId,
       );
@@ -265,7 +265,7 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
     var result = current;
     try {
       if (current == null) {
-        result = await collections.addOrUpdate(
+        result = await _runtime.collections.addOrUpdate(
           AnimeCollection(
             postId: _validPostId,
             bgmId: _subjectId,
@@ -280,7 +280,7 @@ class _TvAnimeDetailPlaceholderState extends State<TvAnimeDetailPlaceholder> {
         );
         if (!mounted) return;
         showSnackBar('已标记为「在看」');
-      } else if (await collections.delete(current) && mounted) {
+      } else if (await _runtime.collections.delete(current) && mounted) {
         result = null;
         showSnackBar('已取消收藏');
       }

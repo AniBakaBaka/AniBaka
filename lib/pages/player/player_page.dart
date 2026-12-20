@@ -2,9 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 
-import 'package:baka/app/app_runtime.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/anime_detail/bgm_detail_page.dart';
@@ -60,7 +59,7 @@ class _PlayerPageState extends State<PlayerPage> {
     systemStatusBarContrastEnforced: false,
   );
 
-  late final _runtime = Get.find<AppRuntime>();
+  late final _runtime = AppScope.of(context);
   late final PlaybackSession _session = _runtime.createPlayback(
     request: widget.request,
     posIndex: widget.posIndex,

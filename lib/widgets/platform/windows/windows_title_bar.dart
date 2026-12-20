@@ -1,6 +1,5 @@
-import 'package:baka/app/app_runtime.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
-import 'package:get/get.dart';
 import 'package:flutter/material.dart';
 import 'package:bitsdojo_window/bitsdojo_window.dart';
 
@@ -54,7 +53,7 @@ class WindowsTitleBar extends StatelessWidget {
               tooltip: '关闭',
               icon: Icons.close,
               onPressed: () async {
-                await Get.find<AppRuntime>().close();
+                await AppScope.of(context).close();
                 appWindow.close();
               },
               color: fgColor,

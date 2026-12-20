@@ -1,8 +1,8 @@
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/models/anime_filter.dart';
-import 'package:baka/core/api_transport.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/home/miniapp_page.dart';
 import 'package:baka/pages/home/home_controller.dart';
@@ -18,7 +18,6 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/svg.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -253,42 +252,45 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildUserAvatar() {
-    return Obx(() {
-      final session = apiTransport.session;
-      final avatar = session.user.value.qq;
-      final isLoggedIn = session.isLoggedIn;
-      final theme = Theme.of(context);
+    final session = AppScope.of(context).account;
+    return ValueListenableBuilder(
+      valueListenable: session.user,
+      builder: (context, user, _) {
+        final avatar = user.qq;
+        final isLoggedIn = user.isLoggedIn;
+        final theme = Theme.of(context);
 
-      return InkWell(
-        onLongPress: isLoggedIn ? _confirmLogout : null,
-        onTap: () {
-          HapticFeedback.selectionClick();
-          if (!isLoggedIn) NavigationService.toLogin(context);
-        },
-        borderRadius: BorderRadius.circular(100),
-        child: Container(
-          padding: const EdgeInsets.all(2),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: theme.colorScheme.primary.withValues(alpha: 0.5),
-              width: 1.5,
+        return InkWell(
+          onLongPress: isLoggedIn ? _confirmLogout : null,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            if (!isLoggedIn) NavigationService.toLogin(context);
+          },
+          borderRadius: BorderRadius.circular(100),
+          child: Container(
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: theme.colorScheme.primary.withValues(alpha: 0.5),
+                width: 1.5,
+              ),
+            ),
+            child: ClipOval(
+              child: CachedNetworkImage(
+                memCacheWidth: 80,
+                imageUrl: getAvatar(avatar: avatar),
+                width: 32,
+                height: 32,
+                fit: BoxFit.cover,
+                placeholder: (_, _) => Container(color: Colors.grey[800]),
+                errorWidget: (_, _, _) => Container(color: Colors.grey[800]),
+              ),
             ),
           ),
-          child: ClipOval(
-            child: CachedNetworkImage(
-              memCacheWidth: 80,
-              imageUrl: getAvatar(avatar: avatar),
-              width: 32,
-              height: 32,
-              fit: BoxFit.cover,
-              placeholder: (_, _) => Container(color: Colors.grey[800]),
-              errorWidget: (_, _, _) => Container(color: Colors.grey[800]),
-            ),
-          ),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 
   Future<void> _confirmLogout() async {
@@ -310,7 +312,7 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
     );
-    if (confirmed == true && mounted) apiTransport.session.logout();
+    if (confirmed == true && mounted) AppScope.of(context).account.logout();
   }
 
   Widget _buildBanner() {

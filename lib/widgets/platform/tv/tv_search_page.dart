@@ -4,9 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:baka/pages/search/open_search_series.dart';
 import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/search/search_verification_page.dart';
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/services/search/search_history_store.dart';
-import 'package:baka/services/source/source_repository.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
@@ -25,7 +25,7 @@ class TvSearchPage extends StatefulWidget {
 
 class _TvSearchPageState extends State<TvSearchPage> {
   late final _svc = AnimeSearchController(
-    repository: sourceRepository,
+    repository: AppScope.of(context).sources,
     historyStore: SearchHistoryStore(Instances.sp),
     initialKeyword: widget.initialKeyword,
     initialSource: widget.initialSource,

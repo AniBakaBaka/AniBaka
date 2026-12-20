@@ -234,7 +234,6 @@ OP、ED 都可分别一键“应用到全集”，同一番剧、同片源线路
 
 - [Flutter](https://flutter.dev/) — 跨平台 UI 框架
 - [media_kit](https://github.com/media-kit/media-kit) — 媒体播放框架
-- [GetX](https://github.com/jonataslaw/getx) — 状态与依赖管理
 - [Hive](https://github.com/isar/hive) — 本地数据存储
 - [Anime4K](https://github.com/bloc97/Anime4K) — 动漫画质增强着色器
 - [弹弹Play](https://www.dandanplay.com/) — 弹幕 API 服务

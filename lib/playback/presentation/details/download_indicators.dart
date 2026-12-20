@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/models/download_task.dart';
-import 'package:baka/services/download/download_manager.dart';
 import 'package:baka/services/torrent/torrent_engine.dart';
 import 'package:baka/services/torrent/torrent_service.dart';
 import 'package:baka/utils/format_utils.dart';
@@ -19,17 +19,19 @@ class ActiveDownloadIndicator extends StatefulWidget {
 }
 
 class _ActiveDownloadIndicatorState extends State<ActiveDownloadIndicator> {
+  late final _downloads = AppScope.of(context).downloads;
+
   @override
   void initState() {
     super.initState();
-    downloads.init();
+    _downloads.init();
   }
 
   @override
   Widget build(
     BuildContext context,
   ) => ValueSelector<List<DownloadTask>, (DownloadTask?, int)>(
-    valueListenable: downloads.tasksListenable,
+    valueListenable: _downloads.tasksListenable,
     select: (tasks) {
       DownloadTask? current;
       var count = 0;

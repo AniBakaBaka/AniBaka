@@ -1,11 +1,17 @@
-import 'package:flutter/material.dart';
-import 'package:get/get.dart' hide ContextExtensionss;
+import 'package:baka/core/content_filter.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/theme.dart';
-import 'package:baka/core/content_filter.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// 应用级共享状态：主界面壳和主题。
-class AppState extends GetxService {
+class AppState {
+  AppState([SharedPreferences? preferences])
+    : _sp = preferences ?? Instances.sp {
+    contentFilter.load(_sp);
+  }
+
   static const themeModeLabels = <String>['跟随系统', '浅色模式', '深色模式'];
   static const minFontScale = 0.8;
   static const maxFontScale = 1.4;
@@ -14,29 +20,63 @@ class AppState extends GetxService {
   static const _reduceVisualEffectsKey = 'reduce_visual_effects';
   static const _hideBottomNavKey = 'hide_bottom_nav_on_scroll';
 
-  final currentPageIndex = 0.obs;
-  final isBottomNavVisible = true.obs;
-  final isHideBottomNavOnScroll =
-      (Instances.sp.getBool(_hideBottomNavKey) ?? true).obs;
+  final SharedPreferences _sp;
 
-  final _themeMode =
-      (Instances.sp.getInt(_themeModeKey) ?? ThemeMode.light.index)
-          .clamp(0, ThemeMode.values.length - 1)
-          .obs;
-  final _dynamicColor = (Instances.sp.getBool(_dynamicColorKey) ?? false).obs;
-  final _fontFamily = AppFonts.normalizeFont(
-    Instances.sp.getString(AppFonts.spKey),
-  ).obs;
-  final _fontScale = (Instances.sp.getDouble(AppFonts.fontScaleKey) ?? 1.0)
-      .clamp(minFontScale, maxFontScale)
-      .obs;
-  final _fontWeightIndex =
-      (Instances.sp.getInt(AppFonts.fontWeightKey) ??
-              FontWeight.values.indexOf(FontWeight.normal))
-          .clamp(0, FontWeight.values.length - 1)
-          .obs;
-  final _reduceVisualEffects =
-      (Instances.sp.getBool(_reduceVisualEffectsKey) ?? false).obs;
+  final currentPageIndex = ValueNotifier<int>(0);
+  final isBottomNavVisible = ValueNotifier<bool>(true);
+  late final isHideBottomNavOnScroll = ValueNotifier<bool>(
+    _sp.getBool(_hideBottomNavKey) ?? true,
+  );
+
+  late final _themeMode = ValueNotifier<int>(
+    (_sp.getInt(_themeModeKey) ?? ThemeMode.light.index).clamp(
+      0,
+      ThemeMode.values.length - 1,
+    ),
+  );
+  late final _dynamicColor = ValueNotifier<bool>(
+    _sp.getBool(_dynamicColorKey) ?? false,
+  );
+  late final _fontFamily = ValueNotifier<String>(
+    AppFonts.normalizeFont(_sp.getString(AppFonts.spKey)),
+  );
+  late final _fontScale = ValueNotifier<double>(
+    (_sp.getDouble(AppFonts.fontScaleKey) ?? 1.0).clamp(
+      minFontScale,
+      maxFontScale,
+    ),
+  );
+  late final _fontWeightIndex = ValueNotifier<int>(
+    (_sp.getInt(AppFonts.fontWeightKey) ??
+            FontWeight.values.indexOf(FontWeight.normal))
+        .clamp(0, FontWeight.values.length - 1),
+  );
+  late final _reduceVisualEffects = ValueNotifier<bool>(
+    _sp.getBool(_reduceVisualEffectsKey) ?? false,
+  );
+
+  late final Listenable themeListenable = Listenable.merge([
+    _themeMode,
+    _dynamicColor,
+    _fontFamily,
+    _fontWeightIndex,
+  ]);
+  late final Listenable displayListenable = Listenable.merge([
+    _fontScale,
+    _reduceVisualEffects,
+  ]);
+  late final Listenable appearanceListenable = Listenable.merge([
+    themeListenable,
+    displayListenable,
+  ]);
+
+  ValueListenable<int> get themeModeListenable => _themeMode;
+  ValueListenable<bool> get dynamicColorListenable => _dynamicColor;
+  ValueListenable<String> get fontFamilyListenable => _fontFamily;
+  ValueListenable<double> get fontScaleListenable => _fontScale;
+  ValueListenable<int> get fontWeightIndexListenable => _fontWeightIndex;
+  ValueListenable<bool> get reduceVisualEffectsListenable =>
+      _reduceVisualEffects;
 
   String get fontFamily => _fontFamily.value;
   double get fontScale => _fontScale.value;
@@ -47,12 +87,6 @@ class AppState extends GetxService {
   bool get reduceVisualEffects => _reduceVisualEffects.value;
   String get themeModeLabel => themeModeLabels[themeMode];
   ThemeMode get currentThemeMode => ThemeMode.values[themeMode];
-
-  @override
-  void onInit() {
-    super.onInit();
-    contentFilter.load();
-  }
 
   void changePage(int index) => currentPageIndex.value = index;
 
@@ -65,7 +99,7 @@ class AppState extends GetxService {
   void toggleHideBottomNavOnScroll(bool value) {
     if (isHideBottomNavOnScroll.value == value) return;
     isHideBottomNavOnScroll.value = value;
-    Instances.sp.setBool(_hideBottomNavKey, value);
+    _sp.setBool(_hideBottomNavKey, value);
     if (!value) isBottomNavVisible.value = true;
   }
 
@@ -76,39 +110,51 @@ class AppState extends GetxService {
       return;
     }
     _themeMode.value = mode;
-    Instances.sp.setInt(_themeModeKey, mode);
+    _sp.setInt(_themeModeKey, mode);
   }
 
   void setDynamicColor(bool value) {
     if (_dynamicColor.value == value) return;
     _dynamicColor.value = value;
-    Instances.sp.setBool(_dynamicColorKey, value);
+    _sp.setBool(_dynamicColorKey, value);
   }
 
   void setFontFamily(String fontFamily) {
     fontFamily = AppFonts.normalizeFont(fontFamily);
     if (_fontFamily.value == fontFamily) return;
     _fontFamily.value = fontFamily;
-    Instances.sp.setString(AppFonts.spKey, fontFamily);
+    _sp.setString(AppFonts.spKey, fontFamily);
   }
 
   void setFontScale(double scale) {
     final next = scale.clamp(minFontScale, maxFontScale);
     if (_fontScale.value == next) return;
     _fontScale.value = next;
-    Instances.sp.setDouble(AppFonts.fontScaleKey, next);
+    _sp.setDouble(AppFonts.fontScaleKey, next);
   }
 
   void setFontWeightIndex(int index) {
     final next = index.clamp(0, FontWeight.values.length - 1);
     if (_fontWeightIndex.value == next) return;
     _fontWeightIndex.value = next;
-    Instances.sp.setInt(AppFonts.fontWeightKey, next);
+    _sp.setInt(AppFonts.fontWeightKey, next);
   }
 
   void setReduceVisualEffects(bool value) {
     if (_reduceVisualEffects.value == value) return;
     _reduceVisualEffects.value = value;
-    Instances.sp.setBool(_reduceVisualEffectsKey, value);
+    _sp.setBool(_reduceVisualEffectsKey, value);
+  }
+
+  void dispose() {
+    currentPageIndex.dispose();
+    isBottomNavVisible.dispose();
+    isHideBottomNavOnScroll.dispose();
+    _themeMode.dispose();
+    _dynamicColor.dispose();
+    _fontFamily.dispose();
+    _fontScale.dispose();
+    _fontWeightIndex.dispose();
+    _reduceVisualEffects.dispose();
   }
 }

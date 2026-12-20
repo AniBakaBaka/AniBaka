@@ -45,8 +45,10 @@ class PlaybackContent {
     required this.sources,
     required this.collections,
     required this.history,
+    DanmakuRepository? danmaku,
     int? posIndex,
-  }) : _request = request.copyWith() {
+  }) : danmaku = danmaku ?? DanmakuRepository(),
+       _request = request.copyWith() {
     if (posIndex != null) _request.episodeIndex = posIndex;
     if (!isLocalSource) {
       bgmInfo = BgmInfo.fromData(data);
@@ -75,6 +77,7 @@ class PlaybackContent {
   final SourceAdapterService sources;
   final CollectionRepository collections;
   final HistoryRepository history;
+  final DanmakuRepository danmaku;
   Map<String, dynamic> get data => request.metadata;
 
   List<PlaybackEpisode> get videoList => request.episodes;
@@ -562,10 +565,7 @@ class PlaybackContent {
 
   Future<List<DanmakuItem>> loadDanmaku([SourceOperation? cancelToken]) async {
     if (isLocalSource) {
-      return danmakuRepository.loadLocal(
-        localFilePath,
-        danmakuPath: danmakuPath,
-      );
+      return danmaku.loadLocal(localFilePath, danmakuPath: danmakuPath);
     }
     final episodeNumber = currentEpisodeNumber;
     if (episodeNumber == null) return const [];
@@ -576,7 +576,7 @@ class PlaybackContent {
       final bgmId = (await ensureBgmInfo()).subjectId;
       token.throwIfCancelled();
       if (bgmId == null) return const [];
-      return await danmakuRepository.fetch(
+      return await danmaku.fetch(
         subjectId: bgmId,
         episodeNumber: episodeNumber,
         title: title,
