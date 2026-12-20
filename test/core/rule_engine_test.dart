@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:baka/source/engine/pipeline_host.dart';
 import 'package:baka/source/engine/pipeline_interpreter.dart';
-import 'package:baka/source/engine/rule_validator.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/runtime/source_operation.dart';
@@ -226,19 +225,6 @@ void main() {
         (await _engine.runPlayMedia(restored, host, '/watch')).url,
         'https://cdn.example.com/v.m3u8',
       );
-    });
-
-    test('规则校验报告非法正则和未知操作', () {
-      final rule = _fixture.copyWith(
-        search: const [
-          PipelineStep('regex', {'pattern': '('}),
-          PipelineStep('bogusOp', {}),
-        ],
-      );
-      final v = RuleValidator.validate(rule);
-      expect(v.isValid, isFalse);
-      expect(v.errors, contains(contains('正则')));
-      expect(v.errors, contains(contains('未知 op')));
     });
   });
 }

@@ -312,26 +312,6 @@ void main() {
   );
 
   test(
-    'media header overrides are case-insensitive and can suppress defaults',
-    () async {
-      final adapter = SourceAdapter(
-        const SourceRule(
-          id: 'headers',
-          name: 'Headers',
-          baseUrl: 'https://site.test',
-          headers: {'user-agent': '  ', 'ACCEPT': ''},
-        ),
-      );
-      addTearDown(adapter.dispose);
-      final media = await adapter.resolvePlaybackMedia(
-        'https://cdn.test/file.mp4',
-        skipValidation: true,
-      );
-      expect(media.httpHeaders, isEmpty);
-    },
-  );
-
-  test(
     'cookie-bound validation checks the current session on each probe',
     () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

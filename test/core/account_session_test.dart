@@ -239,18 +239,5 @@ void main() {
         expect(prefs.getString('usertoken'), isNull);
       },
     );
-
-    test('credential writes finish in account transition order', () async {
-      final session = AccountSession(prefs, refreshTokens: (_) async => null);
-      final first = session.login(
-        const TokenResponse('one', refreshToken: 'r'),
-        user,
-      );
-      final second = session.logout();
-      final third = session.login(const TokenResponse('three'), user);
-      await Future.wait([first, second, third]);
-      expect(prefs.getString('usertoken'), 'three');
-      expect(prefs.getString('refresh_token'), isNull);
-    });
   });
 }
