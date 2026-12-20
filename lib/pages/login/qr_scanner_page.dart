@@ -2,8 +2,10 @@ import 'dart:io';
 
 import 'package:baka/app/app_scope.dart';
 import 'package:baka/core/api_transport.dart';
+import 'package:baka/core/app_logger.dart';
 import 'package:baka/playback/domain/watch_party.dart';
 import 'package:baka/services/account/qr_login_server.dart';
+import 'package:baka/utils/local_network_permission.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -25,7 +27,11 @@ class _QrScannerPageState extends State<QrScannerPage> {
   final _controller = MobileScannerController(
     formats: const [BarcodeFormat.qrCode],
   );
-  final _client = IOClient(HttpClient()..findProxy = (_) => 'DIRECT');
+  final _client = IOClient(
+    HttpClient()
+      ..connectionFactory = null
+      ..findProxy = (_) => 'DIRECT',
+  );
   bool _isSending = false;
 
   @override
@@ -74,16 +80,23 @@ class _QrScannerPageState extends State<QrScannerPage> {
     try {
       await _controller.pause();
       if (!mounted) return;
-      if (revision != session.generation) throw StateError('账号已变更');
-      await sendHttp(
-        _client,
-        'POST',
-        uri,
-        data: {
-          ...session.credentials.toJson(),
-          'user': session.user.value.toJson(),
+      await runWithLocalNetworkRetry(
+        () async {
+          if (!mounted) return;
+          if (revision != session.generation) throw StateError('账号已变更');
+          await sendHttp(
+            _client,
+            'POST',
+            uri,
+            data: {
+              ...session.credentials.toJson(),
+              'user': session.user.value.toJson(),
+            },
+            timeout: const Duration(seconds: 10),
+          );
         },
-        timeout: const Duration(seconds: 10),
+        shouldRetry: (error) =>
+            mounted && error is! ApiException && error is! StateError,
       );
       if (!mounted) return;
       showSnackBar('登录信息已发送到 TV');
@@ -91,8 +104,16 @@ class _QrScannerPageState extends State<QrScannerPage> {
       return;
     } on ApiException catch (error) {
       if (mounted) showSnackBar(error.serverMessage ?? 'TV 未接受登录，请刷新二维码');
-    } catch (_) {
-      if (mounted) showSnackBar('连接 TV 失败，请确保在同一局域网');
+    } catch (error) {
+      Log.w('QrLogin', '发送 TV 登录信息失败: $error');
+      if (mounted) {
+        showSnackBar(
+          Platform.isIOS
+              ? '连接 TV 失败，请确保在同一局域网并已开启本地网络权限'
+              : '连接 TV 失败，请确保在同一局域网',
+          isError: true,
+        );
+      }
     }
     if (!mounted) return;
     setState(() => _isSending = false);

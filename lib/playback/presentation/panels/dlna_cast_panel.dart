@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'package:baka/playback/integrations/dlna_cast_controller.dart';
 import 'package:baka/playback/presentation/panels/settings_panel.dart';
@@ -89,7 +91,9 @@ class DlnaCastPanel extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '请确保手机与电视连接同一网络',
+                    Platform.isIOS
+                        ? '请确保手机与电视连接同一网络，并允许访问本地网络'
+                        : '请确保手机与电视连接同一网络',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: colors.onSurfaceVariant,
@@ -97,10 +101,23 @@ class DlnaCastPanel extends StatelessWidget {
                   ),
                   if (!searching) ...[
                     const SizedBox(height: 24),
-                    FilledButton.tonalIcon(
-                      onPressed: controller.startSearch,
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: const Text('重新搜索'),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        if (Platform.isIOS)
+                          OutlinedButton.icon(
+                            onPressed: openAppSettings,
+                            icon: const Icon(Icons.settings_outlined),
+                            label: const Text('系统设置'),
+                          ),
+                        FilledButton.tonalIcon(
+                          onPressed: controller.startSearch,
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('重新搜索'),
+                        ),
+                      ],
                     ),
                   ],
                 ],

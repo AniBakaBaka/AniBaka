@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:dlna_dart/dlna.dart';
 import 'package:dlna_dart/xmlParser.dart' show PositionParser;
@@ -6,8 +8,10 @@ import 'package:flutter/foundation.dart';
 import 'package:xml/xml.dart';
 
 import 'package:baka/core/app_logger.dart';
+import 'package:baka/core/network_service.dart';
 import 'package:baka/playback/application/playback_content.dart';
 import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/utils/local_network_permission.dart';
 
 enum DlnaCastState { loading, playing, paused, stopped, error, finished }
 
@@ -25,10 +29,11 @@ class DlnaCastController extends ChangeNotifier {
     Duration.zero,
   ));
 
-  DLNAManager? _manager;
+  VoidCallback? _stopDiscovery;
   StreamSubscription<Map<String, DLNADevice>>? _discovery;
   Timer? _searchTimeout;
   Timer? _poll;
+  int _searchToken = 0;
   int _session = 0;
   bool _started = false;
   bool _seeking = false;
@@ -51,34 +56,58 @@ class DlnaCastController extends ChangeNotifier {
 
   Future<void> startSearch() async {
     if (searching) return;
-    final manager = _manager = DLNAManager();
+    final token = ++_searchToken;
     devices = const [];
     searching = true;
     notifyListeners();
+
+    unawaited(triggerLocalNetworkPrompt());
     _searchTimeout = Timer(const Duration(seconds: 20), _stopSearch);
     try {
-      final found = (await manager.start()).devices.stream;
-      if (!identical(_manager, manager)) {
-        // Stopped while the sockets were binding.
-        manager.stop();
+      final started = await _startSsdpDiscovery();
+      if (token != _searchToken || !searching) {
+        started.stop();
         return;
       }
-      _discovery = found.listen((map) {
+      _stopDiscovery = started.stop;
+      _discovery = started.devices.listen((map) {
         devices = map.values.toList(growable: false);
         notifyListeners();
       });
     } catch (error) {
       Log.w('Dlna', 'DLNA 搜索失败: $error');
-      if (identical(_manager, manager)) _stopSearch();
+      if (token == _searchToken) _stopSearch();
+    }
+  }
+
+  Future<({Stream<Map<String, DLNADevice>> devices, VoidCallback stop})>
+  _startSsdpDiscovery() async {
+    if (Platform.isIOS) {
+      final search = _ResilientSsdpSearch();
+      final dm = await search.start();
+      return (devices: dm.devices.stream, stop: search.stop);
+    }
+    final manager = DLNAManager();
+    try {
+      final dm = await manager.start();
+      return (devices: dm.devices.stream, stop: manager.stop);
+    } catch (error) {
+      manager.stop();
+      Log.w('Dlna', '默认 SSDP 启动失败，回退主动探测: $error');
+      final search = _ResilientSsdpSearch();
+      final dm = await search.start();
+      return (devices: dm.devices.stream, stop: search.stop);
     }
   }
 
   void _stopSearch({bool notify = true}) {
+    _searchToken++;
     _searchTimeout?.cancel();
+    _searchTimeout = null;
     _discovery?.cancel();
     _discovery = null;
-    _manager?.stop();
-    _manager = null;
+    _stopDiscovery?.call();
+    _stopDiscovery = null;
     if (!searching) return;
     searching = false;
     if (notify) notifyListeners();
@@ -285,4 +314,207 @@ Duration? _parseTime(String? value) {
   return Duration(
     milliseconds: ((hours * 60 + minutes) * 60000 + seconds * 1000).round(),
   );
+}
+
+/// Fault-tolerant SSDP discovery for platforms where `dlna_dart`'s default
+/// multicast join on port 1900 fails (notably iOS cellular/VPN interfaces or
+/// port 1900 reuse conflicts).
+class _ResilientSsdpSearch {
+  static final _upnpAddress = InternetAddress(DLNAManager.UPNP_IP_V4);
+  static const _upnpPort = DLNAManager.UPNP_PORT;
+
+  DeviceManager? _deviceManager;
+  Timer? _sender;
+  final List<RawDatagramSocket> _sockets = [];
+  final List<StreamSubscription<RawSocketEvent>> _subscriptions = [];
+  final List<RawDatagramSocket> _senders = [];
+  int _searchCount = 0;
+  bool _stopped = false;
+
+  Future<DeviceManager> start() async {
+    stop();
+    _stopped = false;
+    _searchCount = 0;
+    final dm = DeviceManager();
+    _deviceManager = dm;
+    try {
+      await _bindMulticastListener(dm);
+      if (_stopped) return dm;
+
+      final client = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      if (_stopped) {
+        client.close();
+        return dm;
+      }
+      _trackSocket(client, dm, sendFrom: true);
+
+      final lanAddrs = (await localIpv4Addresses())
+          .where(NetworkService.isLanIpv4)
+          .toList(growable: false);
+      final ifaceSockets = await bindSearchSockets(lanAddrs);
+      if (_stopped) {
+        for (final socket in ifaceSockets) {
+          socket.close();
+        }
+        return dm;
+      }
+      for (final socket in ifaceSockets) {
+        _trackSocket(socket, dm, sendFrom: true);
+      }
+
+      unawaited(_sendSearchRequest());
+      _sender = Timer.periodic(const Duration(seconds: 2), (_) {
+        unawaited(_sendSearchRequest());
+      });
+      return dm;
+    } catch (_) {
+      stop();
+      rethrow;
+    }
+  }
+
+  Future<void> _bindMulticastListener(DeviceManager dm) async {
+    RawDatagramSocket? server;
+    try {
+      server = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        _upnpPort,
+        reusePort: !Platform.isWindows,
+      );
+      if (_stopped) {
+        server.close();
+        return;
+      }
+      await _tryJoinMulticast(server);
+      if (_stopped) {
+        server.close();
+        return;
+      }
+      _trackSocket(server, dm, sendFrom: false);
+    } catch (error) {
+      server?.close();
+      Log.w('Dlna', 'SSDP 组播监听跳过，仅使用主动探测: $error');
+    }
+  }
+
+  Future<void> _tryJoinMulticast(RawDatagramSocket socket) async {
+    List<NetworkInterface> interfaces;
+    try {
+      interfaces = await NetworkInterface.list(
+        includeLinkLocal: false,
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+    } catch (_) {
+      try {
+        socket.joinMulticast(_upnpAddress);
+      } catch (_) {}
+      return;
+    }
+
+    var joined = false;
+    for (final interface in interfaces) {
+      final lanAddr = interface.addresses
+          .where(NetworkService.isLanIpv4)
+          .firstOrNull;
+      if (lanAddr == null) continue;
+      try {
+        if (Platform.isIOS) {
+          // IP_ADD_MEMBERSHIP on Darwin uses (group IPv4 + interface IPv4).
+          socket.setRawOption(
+            RawSocketOption(
+              RawSocketOption.levelIPv4,
+              12,
+              Uint8List.fromList(_upnpAddress.rawAddress + lanAddr.rawAddress),
+            ),
+          );
+        } else {
+          socket.joinMulticast(_upnpAddress, interface);
+        }
+        joined = true;
+      } catch (_) {
+        // Skip interfaces that do not support multicast or lack permission.
+      }
+    }
+    if (!joined && !Platform.isIOS) {
+      try {
+        socket.joinMulticast(_upnpAddress);
+      } catch (_) {}
+    }
+  }
+
+  void _trackSocket(
+    RawDatagramSocket socket,
+    DeviceManager dm, {
+    required bool sendFrom,
+  }) {
+    _sockets.add(socket);
+    if (sendFrom) _senders.add(socket);
+    _subscriptions.add(
+      socket.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        while (true) {
+          final datagram = socket.receive();
+          if (datagram == null) break;
+          try {
+            dm.onMessage(
+              utf8.decode(datagram.data, allowMalformed: true).trim(),
+            );
+          } catch (_) {}
+        }
+      }, onError: (_) {}),
+    );
+  }
+
+  Future<void> _sendSearchRequest() async {
+    const renderer = 'urn:schemas-upnp-org:device:MediaRenderer:1';
+    const av = 'urn:schemas-upnp-org:service:AVTransport:1';
+    final List<String> stList;
+    if (_searchCount == 0) {
+      stList = ['ssdp:all', renderer, av];
+    } else {
+      stList = switch (_searchCount % 5) {
+        0 => ['ssdp:all'],
+        1 || 3 => [renderer],
+        _ => [av],
+      };
+    }
+
+    for (var i = 0; i < stList.length; i++) {
+      if (_stopped) return;
+      final bytes = utf8.encode(
+        'M-SEARCH * HTTP/1.1\r\n'
+        'HOST: 239.255.255.250:1900\r\n'
+        'ST: ${stList[i]}\r\n'
+        'MX: ${_searchCount == 0 ? 1 : 3}\r\n'
+        'MAN: "ssdp:discover"\r\n\r\n',
+      );
+      for (final socket in List<RawDatagramSocket>.of(_senders)) {
+        try {
+          socket.send(bytes, _upnpAddress, _upnpPort);
+        } catch (_) {}
+      }
+      if (i < stList.length - 1) {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
+    }
+    _searchCount++;
+  }
+
+  void stop() {
+    _stopped = true;
+    _sender?.cancel();
+    _sender = null;
+    for (final sub in _subscriptions) {
+      sub.cancel();
+    }
+    _subscriptions.clear();
+    for (final socket in _sockets) {
+      socket.close();
+    }
+    _sockets.clear();
+    _senders.clear();
+    _deviceManager?.dispose();
+    _deviceManager = null;
+  }
 }

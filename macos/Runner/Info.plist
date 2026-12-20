@@ -35,6 +35,8 @@
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描 AniBaka 一起看二维码。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于连接局域网内的 TV 端扫码登录以及发现并投屏到附近的 DLNA 设备。</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>

@@ -46,20 +46,22 @@
 		</dict>
 		<key>NSCameraUsageDescription</key>
 		<string>用于扫描 AniBaka 一起看和 TV 登录二维码。</string>
+		<key>NSLocalNetworkUsageDescription</key>
+		<string>用于连接局域网内的 TV 端扫码登录以及发现并投屏到附近的 DLNA 设备。</string>
+		<key>NSBonjourServices</key>
+		<array>
+			<string>_dartobservatory._tcp</string>
+		</array>
 		<key>NSMicrophoneUsageDescription</key>
 		<string>...</string>
 		<key>NSPhotoLibraryAddUsageDescription</key>
-		<string>...</string>
+		<string>We need access to your photo library to save images.</string>
 		<key>NSPhotoLibraryUsageDescription</key>
-		<string>...</string>
+		<string>We need access to your photo library to save images.</string>
 		<key>UIApplicationSupportsIndirectInputEvents</key>
 		<true />
 		<key>UILaunchStoryboardName</key>
 		<string>LaunchScreen</string>
-		<key>NSPhotoLibraryAddUsageDescription</key>
-		<string>We need access to your photo library to save images.</string>
-		<key>NSPhotoLibraryUsageDescription</key>
-		<string>We need access to your photo library to save images.</string>
 		<key>UIMainStoryboardFile</key>
 		<string>Main</string>
 		<key>UIStatusBarHidden</key>
