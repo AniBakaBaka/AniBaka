@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/utils/title_matcher.dart';
 import 'package:baka/utils/bgm_utils.dart';
+import 'package:baka/utils/json_values.dart';
 import 'package:baka/core/api_transport.dart';
 
 const String _bgmApiBase = 'https://bgm.anibaka.com';
@@ -49,6 +50,7 @@ final _searchCache = RequestCache<String, List<BgmInfo>>(
 final _characterRequests = RequestCache<int, List<Map<String, dynamic>>>(
   limit: 0,
 );
+final _personRequests = RequestCache<int, List<Map<String, dynamic>>>(limit: 0);
 
 /// v0 条目原始响应（含 infobox / tags / rating.count / collection）。
 Map<String, dynamic>? peekBgmSubject(int subjectId) =>
@@ -99,6 +101,46 @@ Future<List<Map<String, dynamic>>> getBgmCharacters(int subjectId) =>
         '$_bgmApiBase/v0/subjects/$subjectId/characters',
       )).cast<Map<String, dynamic>>(),
     );
+
+/// 制作人员按需读取，不驻留全局缓存。
+Future<List<Map<String, dynamic>>> getBgmPersons(
+  int subjectId,
+) => _personRequests.get(subjectId, () async {
+  final json = await apiTransport.getJson<Map<String, dynamic>>(
+    '$_bgmNextBase/p1/subjects/$subjectId/staffs/positions?limit=60&offset=0',
+    notifyOnError: false,
+  );
+  final groups = json['data'] as List<dynamic>? ?? const [];
+  return [
+    for (final group in groups.whereType<Map>()) ..._flattenStaffGroup(group),
+  ];
+});
+
+Iterable<Map<String, dynamic>> _flattenStaffGroup(Map group) sync* {
+  final position = group['position'] as Map?;
+  final positionId = toInt(position?['id']);
+  final relation =
+      trimmed(position?['cn']) ??
+      trimmed(position?['en']) ??
+      trimmed(position?['jp']) ??
+      '';
+  for (final entry in (group['staffs'] as List? ?? const []).whereType<Map>()) {
+    final person = entry['person'] as Map?;
+    if (person == null) continue;
+    yield {
+      'id': person['id'],
+      'name': person['name'],
+      'nameCN': person['nameCN'],
+      'type': person['type'],
+      'info': person['info'],
+      'career': person['career'],
+      'images': person['images'],
+      'relation': relation,
+      'positionId': ?positionId,
+      'eps': entry['appearEps'] ?? '',
+    };
+  }
+}
 
 Future<List<Map<String, dynamic>>> getRelatedAnimeCards(int subjectId) =>
     _relatedCache.get(subjectId, () async {

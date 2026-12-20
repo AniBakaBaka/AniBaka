@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -7,11 +6,12 @@ import 'package:baka/models/collection.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/anime_detail/collection_sheet.dart';
 import 'package:baka/widgets/anime_detail/score_distribution_chart.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
 
 class AnimeDetailHeader extends StatelessWidget {
   final AnimeDetailViewData detail;
-  final Future<AnimeCollection?> collection;
-  final ValueChanged<AsyncSnapshot<AnimeCollection?>> onCollectionTap;
+  final AsyncSnapshot<AnimeCollection?> collection;
+  final VoidCallback onCollectionTap;
   final VoidCallback onSearchTap;
 
   /// 播放按钮上的字；播放页的详情面板里它做的事是换线路，由那一层改名。
@@ -36,28 +36,23 @@ class AnimeDetailHeader extends StatelessWidget {
         final coverHeight = isWide ? 378.0 : 182.0;
         final cover = _buildCover(isDark, coverWidth, coverHeight);
         final tagList = _buildTags(isDark, limit: isWide ? null : 5);
-        final collectionButton = FutureBuilder<AnimeCollection?>(
-          future: collection,
-          builder: (context, snapshot) {
-            final status = CollectionStatus.fromValue(snapshot.data?.status);
-            final visual = collectionStatusVisuals[status];
-            return _buildActionButton(
-              icon: visual?.$2 ?? Icons.add_rounded,
-              label: snapshot.hasError
-                  ? '重试收藏状态'
-                  : status?.label ??
-                        (snapshot.connectionState == ConnectionState.done
-                            ? '追番'
-                            : '读取收藏…'),
-              bgColor:
-                  visual?.$1.withValues(alpha: isDark ? 0.15 : 0.1) ??
-                  (isDark ? Colors.white : Colors.black),
-              textColor: visual?.$1 ?? (isDark ? Colors.black : Colors.white),
-              onTap: snapshot.connectionState == ConnectionState.done
-                  ? () => onCollectionTap(snapshot)
-                  : null,
-            );
-          },
+        final status = CollectionStatus.fromValue(collection.data?.status);
+        final visual = collectionStatusVisuals[status];
+        final collectionButton = _buildActionButton(
+          icon: visual?.$2 ?? Icons.add_rounded,
+          label: collection.hasError
+              ? '重试收藏状态'
+              : status?.label ??
+                    (collection.connectionState == ConnectionState.done
+                        ? '追番'
+                        : '读取收藏…'),
+          bgColor:
+              visual?.$1.withValues(alpha: isDark ? 0.15 : 0.1) ??
+              (isDark ? Colors.white : Colors.black),
+          textColor: visual?.$1 ?? (isDark ? Colors.black : Colors.white),
+          onTap: collection.connectionState == ConnectionState.done
+              ? onCollectionTap
+              : null,
         );
         final searchButton = _buildActionButton(
           icon: Icons.play_arrow_rounded,
@@ -158,33 +153,20 @@ class AnimeDetailHeader extends StatelessWidget {
     String logoUrl,
     bool isWide,
     bool isDark,
-  ) {
-    late final fallback = Text(
-      title,
-      style: TextStyle(
-        fontSize: isWide ? 38 : 22,
-        fontWeight: FontWeight.w800,
-        letterSpacing: isWide ? -0.8 : -0.6,
-        height: 1.2,
-        color: isDark ? Colors.white : const Color(0xFF111111),
-      ),
-      maxLines: isWide ? 2 : 3,
-      overflow: TextOverflow.ellipsis,
-    );
-    if (logoUrl.isEmpty) return fallback;
-    return Container(
-      height: isWide ? 85 : 55,
-      alignment: Alignment.centerLeft,
-      child: CachedNetworkImage(
-        key: ValueKey(logoUrl),
-        imageUrl: logoUrl,
-        memCacheHeight: 170,
-        fit: BoxFit.contain,
-        alignment: Alignment.centerLeft,
-        errorWidget: (_, _, _) => fallback,
-      ),
-    );
-  }
+  ) => AnimeTitleLogo(
+    title: title,
+    logoUrl: logoUrl,
+    logoHeight: isWide ? 85 : 55,
+    memCacheHeight: 170,
+    maxLines: isWide ? 2 : 3,
+    textStyle: TextStyle(
+      fontSize: isWide ? 38 : 22,
+      fontWeight: FontWeight.w800,
+      letterSpacing: isWide ? -0.8 : -0.6,
+      height: 1.2,
+      color: isDark ? Colors.white : const Color(0xFF111111),
+    ),
+  );
 
   Widget _buildCover(bool isDark, double width, double height) {
     final imageUrl = detail.coverUrl;
@@ -222,22 +204,12 @@ class AnimeDetailHeader extends StatelessWidget {
             ),
           ],
         ),
-        child: ClipRRect(
+        child: AppNetworkImage(
+          imageUrl: imageUrl,
           borderRadius: const BorderRadius.all(Radius.circular(11.5)),
-          child: imageUrl.isEmpty
-              ? fallback
-              : Image(
-                  image: ResizeImage.resizeIfNeeded(
-                    width > 150 ? (width * 2).round() : 300,
-                    null,
-                    CachedNetworkImageProvider(imageUrl),
-                  ),
-                  fit: BoxFit.cover,
-                  filterQuality: FilterQuality.low,
-                  frameBuilder: (_, child, frame, sync) =>
-                      sync || frame != null ? child : fallback,
-                  errorBuilder: (_, _, _) => fallback,
-                ),
+          memCacheWidth: width > 150 ? (width * 2).round() : 300,
+          placeholder: fallback,
+          errorWidget: fallback,
         ),
       ),
     );
@@ -298,7 +270,7 @@ class AnimeDetailHeader extends StatelessWidget {
           )
         : null;
 
-    if (!hasChart) return scoreCol ?? const SizedBox.shrink();
+    if (!hasChart) return scoreCol!;
 
     return Wrap(
       spacing: 20,

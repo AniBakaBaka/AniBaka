@@ -1,10 +1,10 @@
-import 'package:baka/core/app_logger.dart';
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
-
 import 'package:baka/api/bgm.dart';
+import 'package:baka/core/app_logger.dart';
+import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/utils/format_utils.dart';
-import 'package:baka/widgets/common/skeletonizer.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
+import 'package:baka/widgets/common/refresh.dart';
+import 'package:flutter/material.dart';
 
 /// 评论 Tab — 独立管理评论加载状态
 class AnimeCommentsTab extends StatefulWidget {
@@ -18,13 +18,9 @@ class AnimeCommentsTab extends StatefulWidget {
 
 enum _PageState { more, loading, done, failed }
 
-class _AnimeCommentsTabState extends State<AnimeCommentsTab>
-    with AutomaticKeepAliveClientMixin {
+class _AnimeCommentsTabState extends State<AnimeCommentsTab> {
   List<Map<String, dynamic>> _comments = [];
   var _pageState = _PageState.more;
-
-  @override
-  bool get wantKeepAlive => true;
 
   @override
   void initState() {
@@ -72,14 +68,10 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
 
   @override
   Widget build(BuildContext context) {
-    super.build(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (notification.depth == 0 &&
-            notification is ScrollUpdateNotification &&
-            notification.metrics.extentAfter < 200 &&
-            _pageState == _PageState.more) {
+        if (approachesListEnd(notification) && _pageState == _PageState.more) {
           _fetchComments();
         }
         return false;
@@ -88,11 +80,10 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
         key: PageStorageKey(widget.subjectId),
         slivers: [
           if (_pageState == _PageState.loading && _comments.isEmpty)
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(4, 16, 4, 0),
-              sliver: SliverList.builder(
-                itemCount: 5,
-                itemBuilder: (_, _) => _loadingComment(isDark),
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: 40),
+                child: Center(child: CircularProgressIndicator()),
               ),
             )
           else if (_comments.isEmpty && _pageState == _PageState.done)
@@ -118,7 +109,18 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
                 itemBuilder: (context, index) {
                   if (index >= _comments.length) {
                     return _pageState == _PageState.loading
-                        ? _loadingComment(isDark)
+                        ? const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 16),
+                            child: Center(
+                              child: SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                ),
+                              ),
+                            ),
+                          )
                         : Center(
                             child: TextButton(
                               onPressed: _fetchComments,
@@ -130,7 +132,7 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
                             ),
                           );
                   }
-                  return _CommentItem(
+                  return SubjectCommentCard(
                     comment: _comments[index],
                     isDark: isDark,
                   );
@@ -143,29 +145,24 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab>
       ),
     );
   }
-
-  Widget _loadingComment(bool isDark) => AppSkeletonizer(
-    enabled: true,
-    child: _CommentItem(
-      comment: const {
-        'user': {
-          'nickname': '用户名称占位符',
-          'avatar': {'medium': ''},
-        },
-        'rate': 8,
-        'comment': '这是一条用于自动骨架遮罩的评论内容占位文本...',
-        'updatedAt': 0,
-      },
-      isDark: isDark,
-    ),
-  );
 }
 
-class _CommentItem extends StatelessWidget {
+/// 移动端评论列表与 TV 详情评价栏共用的短评卡片。
+class SubjectCommentCard extends StatelessWidget {
   final Map<String, dynamic> comment;
   final bool isDark;
+  final EdgeInsetsGeometry margin;
+  final int? maxLines;
+  final bool expandContent;
 
-  const _CommentItem({required this.comment, required this.isDark});
+  const SubjectCommentCard({
+    required this.comment,
+    required this.isDark,
+    this.margin = const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    this.maxLines,
+    this.expandContent = false,
+    super.key,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -173,23 +170,31 @@ class _CommentItem extends StatelessWidget {
     final nickname = user['nickname'] as String;
     final avatarUrl =
         (user['avatar'] as Map<String, dynamic>)['medium'] as String;
-    final content = comment['comment'] as String;
+    final content = (comment['comment'] as String).trim();
     final rate = comment['rate'] as int;
     final updatedAt = comment['updatedAt'] as int;
     final timeStr = updatedAt > 0
         ? DateTime.fromMillisecondsSinceEpoch(updatedAt * 1000).toRelativeTime()
         : '';
-    final avatarPlaceholder = Container(
-      width: 32,
-      height: 32,
-      decoration: BoxDecoration(
-        color: isDark ? Colors.white12 : Colors.black12,
-        shape: BoxShape.circle,
-      ),
-    );
+    final fgColor = isDark ? Colors.white : Colors.black;
+
+    final body = content.isEmpty && !expandContent
+        ? null
+        : Text(
+            content.isNotEmpty ? content : '仅给出了评分',
+            maxLines: maxLines,
+            overflow: maxLines == null ? null : TextOverflow.ellipsis,
+            style: TextStyle(
+              color: content.isNotEmpty
+                  ? (isDark ? Colors.white70 : Colors.black87)
+                  : (isDark ? Colors.white38 : Colors.black38),
+              fontSize: 13,
+              height: 1.5,
+            ),
+          );
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      margin: margin,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: isDark
@@ -204,21 +209,18 @@ class _CommentItem extends StatelessWidget {
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: expandContent ? MainAxisSize.max : MainAxisSize.min,
         children: [
           Row(
             children: [
-              ClipOval(
-                child: avatarUrl.isEmpty
-                    ? avatarPlaceholder
-                    : CachedNetworkImage(
-                        imageUrl: avatarUrl,
-                        memCacheWidth: 80,
-                        width: 32,
-                        height: 32,
-                        fit: BoxFit.cover,
-                        placeholder: (_, _) => avatarPlaceholder,
-                        errorWidget: (_, _, _) => avatarPlaceholder,
-                      ),
+              UserAvatar(
+                url: BgmUtils.bgmImageProxyUrl(avatarUrl, width: 96),
+                size: 32,
+                memCacheWidth: 96,
+                backgroundColor: fgColor.withValues(alpha: 0.05),
+                iconColor: fgColor.withValues(alpha: 0.24),
+                fallbackIcon: Icons.person_rounded,
+                iconSize: 18,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -282,16 +284,9 @@ class _CommentItem extends StatelessWidget {
                 ),
             ],
           ),
-          if (content.isNotEmpty) ...[
+          if (body != null) ...[
             const SizedBox(height: 12),
-            Text(
-              content,
-              style: TextStyle(
-                color: isDark ? Colors.white70 : Colors.black87,
-                fontSize: 13,
-                height: 1.5,
-              ),
-            ),
+            if (expandContent) Expanded(child: body) else body,
           ],
         ],
       ),
