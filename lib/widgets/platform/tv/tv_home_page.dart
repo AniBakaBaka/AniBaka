@@ -2,7 +2,8 @@ import 'package:baka/app/navigation.dart';
 import 'package:baka/widgets/common/refresh.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/utils/json_values.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'package:baka/api/bgm.dart';
@@ -18,6 +19,21 @@ import 'package:baka/widgets/platform/tv/tv_favorites_page.dart';
 import 'package:baka/widgets/platform/tv/tv_settings_page.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
 
+typedef _FocusedHero = ({Map item, AnimeDetailViewData? detail});
+
+String _resolveBackdropUrl(Map item, AnimeDetailViewData? detail) {
+  final candidates = [
+    if (detail != null && detail.backdrops.isNotEmpty) detail.backdrops.first,
+    item['backdropUrl']?.toString(),
+    detail?.coverUrl,
+    resolveCoverImage(item),
+  ];
+  for (final url in candidates) {
+    if (url != null && url.isNotEmpty) return url;
+  }
+  return '';
+}
+
 class TvHomePage extends StatefulWidget {
   const TvHomePage({required this.svc, super.key});
 
@@ -30,34 +46,122 @@ class TvHomePage extends StatefulWidget {
 class _TvHomePageState extends State<TvHomePage> {
   _TvSection _selectedSection = _TvSection.home;
   final _focusedIndex = ValueNotifier(0);
+  final _focusedHero = ValueNotifier<_FocusedHero?>(null);
+  int _detailRequestId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.svc.feed.addListener(_syncFocusedHero);
+    _focusedIndex.addListener(_syncFocusedHero);
+    _syncFocusedHero();
+  }
+
+  @override
+  void didUpdateWidget(covariant TvHomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.svc != widget.svc) {
+      oldWidget.svc.feed.removeListener(_syncFocusedHero);
+      widget.svc.feed.addListener(_syncFocusedHero);
+      _syncFocusedHero();
+    }
+  }
 
   @override
   void dispose() {
+    ++_detailRequestId;
+    widget.svc.feed.removeListener(_syncFocusedHero);
+    _focusedIndex.removeListener(_syncFocusedHero);
     _focusedIndex.dispose();
+    _focusedHero.dispose();
     super.dispose();
+  }
+
+  void _syncFocusedHero() {
+    final items = widget.svc.feed.value;
+    if (items.isEmpty) {
+      ++_detailRequestId;
+      _focusedHero.value = null;
+      return;
+    }
+    final index = _focusedIndex.value;
+    final item = items[index < items.length ? index : 0];
+    final current = _focusedHero.value;
+    if (current != null && identical(current.item, item)) return;
+
+    final requestId = ++_detailRequestId;
+    final subjectId = toInt(item['bgmId']);
+    final cachedAnibaka = subjectId != null && subjectId > 0
+        ? AniBakaApi.peekAnimeDetail(subjectId)
+        : null;
+    final initialDetail = cachedAnibaka == null || subjectId == null
+        ? null
+        : AnimeDetailViewData.from(
+            source: item,
+            bgmInfo: BgmInfo.fromData(item),
+            bgm: peekBgmSubject(subjectId),
+            anibaka: cachedAnibaka,
+          );
+    _focusedHero.value = (item: item, detail: initialDetail);
+
+    if (subjectId == null || subjectId <= 0 || cachedAnibaka != null) return;
+    _fetchFocusedDetail(item, subjectId, requestId);
+  }
+
+  Future<void> _fetchFocusedDetail(
+    Map item,
+    int subjectId,
+    int requestId,
+  ) async {
+    try {
+      final data = await AniBakaApi.getAnimeDetail(subjectId);
+      if (!mounted || requestId != _detailRequestId) return;
+      final bgm = peekBgmSubject(subjectId);
+      if (data == null && bgm == null) return;
+      _focusedHero.value = (
+        item: item,
+        detail: AnimeDetailViewData.from(
+          source: item,
+          bgmInfo: BgmInfo.fromData(item),
+          bgm: bgm,
+          anibaka: data,
+        ),
+      );
+    } catch (_) {
+      // 详情拉取失败时保留列表项的基础信息与默认图。
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: context.tvBgColor,
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(28, 16, 28, 0),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: _buildLeftSidebar(),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (_selectedSection == _TvSection.home)
+            Positioned.fill(
+              child: _TvHomeBackdrop(heroListenable: _focusedHero),
+            ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(28, 16, 28, 0),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: _buildLeftSidebar(),
+                  ),
+
+                  const SizedBox(width: 24),
+
+                  Expanded(child: _buildSelectedPage()),
+                ],
               ),
-
-              const SizedBox(width: 24),
-
-              Expanded(child: _buildSelectedPage()),
-            ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -121,314 +225,394 @@ class _TvHomePageState extends State<TvHomePage> {
           icon,
           color: isSelected
               ? primaryColor
-              : context.tvTextSecondaryColor.withValues(alpha: 0.8),
+              : context.tvTextSecondaryColor.withValues(alpha: 0.85),
           size: 22,
+          shadows: _selectedSection == _TvSection.home
+              ? [
+                  Shadow(
+                    color: context.tvBgColor.withValues(alpha: 0.55),
+                    blurRadius: 8,
+                    offset: const Offset(0, 1),
+                  ),
+                ]
+              : null,
         ),
       ),
     );
   }
 
-  /// 主视图：固定顶部 Header 展台 + 下方独立无限瀑布流网格
+  /// 主视图：全屏剧照背景 + 顶部 Header 信息展台 + 下方独立无限瀑布流网格
   Widget _buildFixedHeaderWaterfallView() {
     return ValueListenableBuilder<HomeItems>(
       valueListenable: widget.svc.feed,
       builder: (context, items, _) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (items.isNotEmpty)
-              ValueListenableBuilder<int>(
-                valueListenable: _focusedIndex,
-                builder: (_, index, _) {
-                  final item = items[index < items.length ? index : 0];
-                  return _TvHomeHero(key: ObjectKey(item), item: item);
-                },
-              ),
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final heroHeight = (constraints.maxHeight * 0.40).clamp(
+              160.0,
+              280.0,
+            );
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ValueListenableBuilder<_FocusedHero?>(
+                  valueListenable: _focusedHero,
+                  builder: (_, hero, _) {
+                    if (hero == null) return const SizedBox.shrink();
+                    return _TvHomeHero(
+                      item: hero.item,
+                      detail: hero.detail,
+                      height: heroHeight,
+                    );
+                  },
+                ),
 
-            const SizedBox(height: 8),
+                const SizedBox(height: 8),
 
-            Text(
-              '推荐',
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.bold,
-                color: context.tvTextColor,
-              ),
-            ),
-            const SizedBox(height: 10),
+                Text(
+                  '推荐',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: context.tvTextColor,
+                    shadows: [
+                      Shadow(
+                        color: context.tvBgColor.withValues(alpha: 0.5),
+                        blurRadius: 8,
+                        offset: const Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 4),
 
-            Expanded(
-              child: items.isEmpty
-                  ? ValueListenableBuilder<bool>(
-                      valueListenable: widget.svc.loadingFeed,
-                      builder: (_, loading, _) {
-                        final moreHidden =
-                            widget.svc.hasMore && widget.svc.feed.length > 0;
-                        return Center(
-                          child: loading
-                              ? const CircularProgressIndicator()
-                              : TvFocusableChip(
-                                  label: moreHidden
-                                      ? '暂无可显示的推荐，加载更多'
-                                      : '暂无推荐，重新加载',
-                                  onPressed: moreHidden
-                                      ? widget.svc.loadMore
-                                      : () => widget.svc.loadFeed(force: true),
+                Expanded(
+                  child: items.isEmpty
+                      ? ValueListenableBuilder<bool>(
+                          valueListenable: widget.svc.loadingFeed,
+                          builder: (_, loading, _) {
+                            final moreHidden =
+                                widget.svc.hasMore &&
+                                widget.svc.feed.length > 0;
+                            return Center(
+                              child: loading
+                                  ? const CircularProgressIndicator()
+                                  : TvFocusableChip(
+                                      label: moreHidden
+                                          ? '暂无可显示的推荐，加载更多'
+                                          : '暂无推荐，重新加载',
+                                      onPressed: moreHidden
+                                          ? widget.svc.loadMore
+                                          : () =>
+                                                widget.svc.loadFeed(force: true),
+                                    ),
+                            );
+                          },
+                        )
+                      : NotificationListener<ScrollNotification>(
+                          onNotification: (event) {
+                            if (approachesListEnd(event)) {
+                              widget.svc.loadMore();
+                            }
+                            return false;
+                          },
+                          child: CustomScrollView(
+                            physics: const BouncingScrollPhysics(),
+                            slivers: [
+                              SliverPadding(
+                                padding: const EdgeInsets.fromLTRB(6, 10, 6, 0),
+                                sliver: SliverGrid(
+                                  gridDelegate:
+                                      const SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 7,
+                                        crossAxisSpacing: 14,
+                                        mainAxisSpacing: 16,
+                                        childAspectRatio: 1 / 1.45,
+                                      ),
+                                  delegate: SliverChildBuilderDelegate((
+                                    context,
+                                    index,
+                                  ) {
+                                    final item = items[index];
+
+                                    return _TvPosterCard(
+                                      key: ValueKey(
+                                        'waterfall_${item['bgmId'] ?? item['id'] ?? index}',
+                                      ),
+                                      data: item,
+                                      autofocus: index == 0,
+                                      onFocused: () {
+                                        _focusedIndex.value = index;
+                                        if (index >= items.length - 7) {
+                                          widget.svc.loadMore();
+                                        }
+                                      },
+                                    );
+                                  }, childCount: items.length),
                                 ),
-                        );
-                      },
-                    )
-                  : NotificationListener<ScrollNotification>(
-                      onNotification: (event) {
-                        if (approachesListEnd(event)) widget.svc.loadMore();
-                        return false;
-                      },
-                      child: CustomScrollView(
-                        physics: const BouncingScrollPhysics(),
-                        slivers: [
-                          SliverGrid(
-                            gridDelegate:
-                                const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 7,
-                                  crossAxisSpacing: 14,
-                                  mainAxisSpacing: 16,
-                                  childAspectRatio: 1 / 1.45,
-                                ),
-                            delegate: SliverChildBuilderDelegate((
-                              context,
-                              index,
-                            ) {
-                              final item = items[index];
+                              ),
 
-                              return _TvPosterCard(
-                                key: ValueKey(
-                                  'waterfall_${item['bgmId'] ?? item['id'] ?? index}',
-                                ),
-                                data: item,
-                                autofocus: index == 0,
-                                onFocused: () {
-                                  _focusedIndex.value = index;
-                                  if (index >= items.length - 7) {
-                                    widget.svc.loadMore();
-                                  }
-                                },
-                              );
-                            }, childCount: items.length),
-                          ),
-
-                          SliverToBoxAdapter(
-                            child: ValueListenableBuilder<bool>(
-                              valueListenable: widget.svc.loadingFeed,
-                              builder: (_, loading, child) =>
-                                  loading ? child! : const SizedBox.shrink(),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 20,
-                                ),
-                                child: Center(
-                                  child: SizedBox(
-                                    width: 24,
-                                    height: 24,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2.5,
-                                      valueColor: AlwaysStoppedAnimation<Color>(
-                                        Theme.of(context).colorScheme.primary,
+                              SliverToBoxAdapter(
+                                child: ValueListenableBuilder<bool>(
+                                  valueListenable: widget.svc.loadingFeed,
+                                  builder: (_, loading, child) => loading
+                                      ? child!
+                                      : const SizedBox.shrink(),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 20,
+                                    ),
+                                    child: Center(
+                                      child: SizedBox(
+                                        width: 24,
+                                        height: 24,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.5,
+                                          valueColor:
+                                              AlwaysStoppedAnimation<Color>(
+                                                Theme.of(
+                                                  context,
+                                                ).colorScheme.primary,
+                                              ),
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                          ),
 
-                          const SliverToBoxAdapter(child: SizedBox(height: 40)),
-                        ],
-                      ),
-                    ),
-            ),
-          ],
+                              const SliverToBoxAdapter(
+                                child: SizedBox(height: 40),
+                              ),
+                            ],
+                          ),
+                        ),
+                ),
+              ],
+            );
+          },
         );
       },
     );
   }
 }
 
-class _TvHomeHero extends StatefulWidget {
-  const _TvHomeHero({required this.item, super.key});
-  final Map item;
+class _TvHomeBackdrop extends StatelessWidget {
+  const _TvHomeBackdrop({required this.heroListenable});
+
+  final ValueListenable<_FocusedHero?> heroListenable;
 
   @override
-  State<_TvHomeHero> createState() => _TvHomeHeroState();
-}
+  Widget build(BuildContext context) {
+    final bg = context.tvBgColor;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final widthPx =
+        (MediaQuery.sizeOf(context).width *
+                MediaQuery.devicePixelRatioOf(context))
+            .ceil()
+            .clamp(960, 1920);
 
-class _TvHomeHeroState extends State<_TvHomeHero> {
-  late final _detail = _loadDetail();
+    return RepaintBoundary(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ValueListenableBuilder<_FocusedHero?>(
+            valueListenable: heroListenable,
+            builder: (context, hero, _) {
+              final backdropUrl = hero == null
+                  ? ''
+                  : _resolveBackdropUrl(hero.item, hero.detail);
+              if (backdropUrl.isEmpty) {
+                return ColoredBox(color: bg);
+              }
+              return AppNetworkImage(
+                imageUrl: backdropUrl,
+                memCacheWidth: widthPx,
+                alignment: Alignment.topCenter,
+                filterQuality: FilterQuality.medium,
+                useOldImageOnUrlChange: true,
+                fadeInDuration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 350),
+                fadeOutDuration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 250),
+                placeholder: ColoredBox(color: bg),
+                errorWidget: ColoredBox(color: bg),
+              );
+            },
+          ),
 
-  Future<AnimeDetailViewData?> _loadDetail() async {
-    final item = widget.item;
-    final subjectId = toInt(item['bgmId']);
-    if (subjectId == null || subjectId <= 0) return null;
-    final data = await AniBakaApi.getAnimeDetail(subjectId);
-    if (!mounted) return null;
-    return AnimeDetailViewData.from(
-      source: item,
-      bgmInfo: BgmInfo.fromData(item),
-      bgm: peekBgmSubject(subjectId),
-      anibaka: data,
+          // 从底部背景色向上渐隐：承托下方推荐区，并让剧照从下到上逐渐清晰。
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.transparent,
+                  bg.withValues(alpha: 0.08),
+                  bg.withValues(alpha: 0.36),
+                  bg.withValues(alpha: 0.72),
+                  bg.withValues(alpha: 0.92),
+                  bg.withValues(alpha: 0.98),
+                ],
+                stops: const [0.0, 0.25, 0.44, 0.64, 0.84, 1.0],
+              ),
+            ),
+          ),
+
+          // 左侧柔和暗角，保证侧边栏与 Header 文案在亮色剧照上依然清晰可读。
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: [
+                  bg.withValues(alpha: 0.52),
+                  bg.withValues(alpha: 0.24),
+                  Colors.transparent,
+                ],
+                stops: const [0.0, 0.34, 0.62],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
+}
+
+class _TvHomeHero extends StatelessWidget {
+  const _TvHomeHero({
+    required this.item,
+    required this.detail,
+    required this.height,
+  });
+
+  final Map item;
+  final AnimeDetailViewData? detail;
+  final double height;
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<AnimeDetailViewData?>(
-    future: _detail,
-    builder: (context, snapshot) => _buildHeader(snapshot.data),
-  );
-
-  Widget _buildHeader(AnimeDetailViewData? detail) {
-    final item = widget.item;
-
+  Widget build(BuildContext context) {
     final title = detail?.title ?? item['title']?.toString() ?? '';
     final scoreNum = detail?.score ?? toDouble(item['score']) ?? 0;
     final scoreText = scoreNum.toStringAsFixed(1);
     final summary = detail?.summary ?? item['summary']?.toString() ?? '';
-    final backdropUrl =
-        detail?.backgroundUrl ??
-        item['backdropUrl']?.toString() ??
-        resolveCoverImage(item) ??
-        '';
     final logoUrl = detail?.logoUrl ?? item['logoUrl']?.toString() ?? '';
     final rankNum = detail?.rank ?? toInt(item['rank']) ?? 0;
 
+    final scale = (height / 250.0).clamp(0.70, 1.0);
+    final titleSize = 36 * scale;
+    final logoHeight = 64 * scale;
+    final summarySize = (14 * scale).clamp(12.0, 14.0);
+    final scoreSize = 34 * scale;
+    final maxSummaryLines = height >= 220 ? 3 : 2;
+    final textShadow = [
+      Shadow(
+        color: context.tvBgColor.withValues(alpha: 0.55),
+        blurRadius: 10,
+        offset: const Offset(0, 1),
+      ),
+    ];
+
     return SizedBox(
-      height: 370,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (backdropUrl.isNotEmpty)
-            Positioned(
-              top: 0,
-              bottom: 0,
-              right: 0,
-              width: 760,
-              child: ClipRRect(
-                borderRadius: const BorderRadius.only(
-                  topRight: Radius.circular(16),
-                  bottomRight: Radius.circular(16),
-                ),
-                child: CachedNetworkImage(
-                  key: ValueKey(backdropUrl),
-                  imageUrl: backdropUrl,
-                  memCacheWidth: (760 * MediaQuery.devicePixelRatioOf(context))
-                      .ceil(),
-                  fit: BoxFit.cover,
-                  alignment: Alignment.topCenter,
-                  width: double.infinity,
-                  height: double.infinity,
-                  fadeInDuration: const Duration(milliseconds: 300),
-                  fadeOutDuration: const Duration(milliseconds: 300),
-                  errorWidget: (context, url, error) => const SizedBox.shrink(),
-                ),
-              ),
-            ),
+      height: height,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            Expanded(
+              flex: 5,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TvAnimeTitle(
+                    title,
+                    logoUrl,
+                    fontSize: titleSize,
+                    logoHeight: logoHeight,
+                  ),
 
-          Positioned.fill(
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  colors: [
-                    context.tvBgColor,
-                    context.tvBgColor.withValues(alpha: 0.88),
-                    context.tvBgColor.withValues(alpha: 0.15),
-                    Colors.transparent,
-                  ],
-                  stops: const [0.0, 0.35, 0.65, 1.0],
-                ),
-              ),
-            ),
-          ),
+                  SizedBox(height: 8 * scale),
 
-          Padding(
-            padding: const EdgeInsets.only(top: 8, bottom: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 5,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TvAnimeTitle(title, logoUrl, fontSize: 44),
-
-                      const SizedBox(height: 14),
-
-                      if (summary.isNotEmpty)
-                        Text(
-                          summary,
-                          maxLines: 4,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: context.tvTextSecondaryColor.withValues(
-                              alpha: 0.9,
+                  Expanded(
+                    child: summary.isNotEmpty
+                        ? Text(
+                            summary,
+                            maxLines: maxSummaryLines,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: context.tvTextSecondaryColor.withValues(
+                                alpha: 0.92,
+                              ),
+                              fontSize: summarySize,
+                              height: 1.4,
+                              shadows: textShadow,
                             ),
-                            fontSize: 15,
-                            height: 1.5,
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+
+                  const SizedBox(height: 6),
+
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(
+                          scoreText,
+                          style: TextStyle(
+                            color: const Color(0xFFFFB300),
+                            fontSize: scoreSize,
+                            fontWeight: FontWeight.w900,
+                            height: 1.0,
+                            shadows: textShadow,
                           ),
                         ),
-
-                      const Spacer(),
-
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
-                        children: [
-                          Text(
-                            scoreText,
-                            style: const TextStyle(
-                              color: Color(0xFFFFB300),
-                              fontSize: 42,
-                              fontWeight: FontWeight.w900,
-                              height: 1.0,
-                            ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '/10',
+                          style: TextStyle(
+                            color: const Color(
+                              0xFFFFB300,
+                            ).withValues(alpha: 0.8),
+                            fontSize: 16 * scale,
+                            fontWeight: FontWeight.bold,
+                            shadows: textShadow,
                           ),
-                          const SizedBox(width: 4),
+                        ),
+                        const SizedBox(width: 10),
+
+                        TvRatingStars(scoreNum, size: 18 * scale),
+
+                        if (rankNum > 0) ...[
+                          const SizedBox(width: 20),
                           Text(
-                            '/10',
+                            'Bangumi #$rankNum',
                             style: TextStyle(
-                              color: const Color(
-                                0xFFFFB300,
-                              ).withValues(alpha: 0.7),
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
+                              color: Theme.of(context).colorScheme.primary,
+                              fontSize: 18 * scale,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.5,
+                              shadows: textShadow,
                             ),
                           ),
-                          const SizedBox(width: 12),
-
-                          TvRatingStars(scoreNum, size: 20),
-
-                          if (rankNum > 0) ...[
-                            const SizedBox(width: 28),
-                            Text(
-                              'Bangumi #$rankNum',
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.primary,
-                                fontSize: 22,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                          ],
                         ],
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-
-                const Expanded(flex: 5, child: SizedBox.expand()),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+
+            const Expanded(flex: 5, child: SizedBox.expand()),
+          ],
+        ),
       ),
     );
   }
@@ -459,9 +643,21 @@ class _TvPosterCard extends StatelessWidget {
       },
       onPressed: () =>
           NavigationService.toDetail(context, data, posIndex: data['index']),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: buildCachedImage(data, double.infinity, double.infinity),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          boxShadow: [
+            BoxShadow(
+              color: context.tvShadowColor(context.isTvDark ? 0.38 : 0.16),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: buildCachedImage(data, double.infinity, double.infinity),
+        ),
       ),
     );
   }

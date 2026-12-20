@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
@@ -18,6 +20,25 @@ import 'package:baka/widgets/platform/windows/windows_home_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/svg.dart';
+
+/// Computes responsive banner metrics so wide/landscape screens never let the
+/// home carousel expand to obscure the content below.
+({double horizontalPadding, double height, BorderRadius radius})
+computeHomeBannerLayout(Size screenSize, {required bool isTablet}) {
+  final isWide = isTablet || screenSize.width > screenSize.height;
+  final horizontalPadding = isWide ? screenSize.width * 0.15 : 20.0;
+  final radius = BorderRadius.circular(isWide ? 20 : 24);
+  final aspectRatio = isWide ? 24 / 9 : 16 / 9.5;
+  final bannerWidth = (screenSize.width - horizontalPadding * 2).clamp(
+    0.0,
+    double.infinity,
+  );
+  final naturalHeight = bannerWidth / aspectRatio;
+  final height = isWide
+      ? math.min(naturalHeight, (screenSize.height * 0.36).clamp(160.0, 320.0))
+      : naturalHeight;
+  return (horizontalPadding: horizontalPadding, height: height, radius: radius);
+}
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -297,23 +318,22 @@ class _HomePageState extends State<HomePage> {
         if (swipers.isEmpty) {
           return const SliverToBoxAdapter(child: SizedBox.shrink());
         }
-        final isTablet = ScreenUtils(context).isTablet;
-        final horizontalPadding = isTablet
-            ? MediaQuery.sizeOf(context).width * 0.15
-            : 20.0;
-        final radius = BorderRadius.circular(isTablet ? 20 : 24);
+        final layout = computeHomeBannerLayout(
+          MediaQuery.sizeOf(context),
+          isTablet: ScreenUtils(context).isTablet,
+        );
 
         return SliverToBoxAdapter(
           child: Padding(
             padding: EdgeInsets.symmetric(
-              horizontal: horizontalPadding,
+              horizontal: layout.horizontalPadding,
               vertical: 8,
             ),
             child: RepaintBoundary(
               child: TransitionOriginClip(
-                borderRadius: radius,
-                child: AspectRatio(
-                  aspectRatio: isTablet ? 24 / 9 : 16 / 9.5,
+                borderRadius: layout.radius,
+                child: SizedBox(
+                  height: layout.height,
                   child: SwiperBanner(swiperData: swipers),
                 ),
               ),

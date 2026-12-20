@@ -1,39 +1,41 @@
+import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 class TvAnimeTitle extends StatelessWidget {
-  const TvAnimeTitle(this.title, this.logoUrl, {this.fontSize = 40, super.key});
+  const TvAnimeTitle(
+    this.title,
+    this.logoUrl, {
+    this.fontSize = 40,
+    this.logoHeight = 85,
+    super.key,
+  });
 
   final String title, logoUrl;
   final double fontSize;
+  final double logoHeight;
 
   @override
-  Widget build(BuildContext context) {
-    final text = Text(
-      title,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        color: context.tvTextColor,
-        fontSize: fontSize,
-        fontWeight: FontWeight.w900,
-        letterSpacing: -0.5,
-        height: 1.1,
-      ),
-    );
-    if (logoUrl.isEmpty) return text;
-    return SizedBox(
-      height: 85,
-      child: CachedNetworkImage(
-        imageUrl: logoUrl,
-        memCacheHeight: (85 * MediaQuery.devicePixelRatioOf(context)).ceil(),
-        alignment: Alignment.centerLeft,
-        fit: BoxFit.contain,
-        errorWidget: (_, _, _) => text,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => AnimeTitleLogo(
+    title: title,
+    logoUrl: logoUrl,
+    maxLines: 1,
+    logoHeight: logoHeight,
+    textStyle: TextStyle(
+      color: context.tvTextColor,
+      fontSize: fontSize,
+      fontWeight: FontWeight.w900,
+      letterSpacing: -0.5,
+      height: 1.1,
+      shadows: [
+        Shadow(
+          color: context.tvBgColor.withValues(alpha: 0.5),
+          blurRadius: 12,
+          offset: const Offset(0, 2),
+        ),
+      ],
+    ),
+  );
 }
 
 class TvRatingStars extends StatelessWidget {
