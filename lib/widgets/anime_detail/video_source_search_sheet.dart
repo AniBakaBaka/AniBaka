@@ -6,9 +6,11 @@ import 'package:baka/source/source_registry.dart';
 import 'package:baka/source/video_url_extractor.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/json_values.dart';
+import 'package:baka/utils/url_utils.dart';
+import 'package:baka/widgets/common/app_network_image.dart';
+import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/widgets/source/source_widgets.dart' show SourceIcon;
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -110,33 +112,19 @@ class _DirectLinkInfo {
     return format;
   }
 
-  static _DirectLinkInfo? from(
-    DirectSourceGroup group,
-    SourceProbeState activeOrigin,
-  ) {
-    final prefetchedUrl = activeOrigin.data?.prefetched?.media.url.trim() ?? '';
-    final keyUrl = group.key.trim();
-    final raw = _isRemoteHttp(keyUrl)
-        ? keyUrl
-        : prefetchedUrl.isNotEmpty
-        ? prefetchedUrl
-        : _isDirectCandidate(keyUrl)
-        ? keyUrl
-        : '';
+  static _DirectLinkInfo? from(SourceProbeState activeOrigin) {
+    final raw = activeOrigin.data?.prefetched?.media.url.trim() ?? '';
     if (raw.isEmpty) return null;
 
     if (isTorrentLink(raw)) {
       return _DirectLinkInfo(url: raw, format: 'BT');
     }
 
-    final uri = Uri.tryParse(raw);
-    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
-      return null;
-    }
+    final uri = tryParseHttpUri(raw);
+    if (uri == null) return null;
 
-    final proxied =
-        uri.host == '127.0.0.1' || uri.host == 'localhost' || uri.host == '::1';
-    final host = proxied || uri.host.isEmpty
+    final proxied = isLoopbackHost(uri.host);
+    final host = proxied
         ? null
         : uri.host.startsWith('www.')
         ? uri.host.substring(4)
@@ -149,21 +137,6 @@ class _DirectLinkInfo {
       proxied: proxied,
     );
   }
-
-  static bool _isRemoteHttp(String value) {
-    final uri = Uri.tryParse(value);
-    return uri != null &&
-        (uri.isScheme('http') || uri.isScheme('https')) &&
-        uri.host.isNotEmpty &&
-        uri.host != '127.0.0.1' &&
-        uri.host != 'localhost' &&
-        uri.host != '::1';
-  }
-
-  static bool _isDirectCandidate(String value) =>
-      value.startsWith('http://') ||
-      value.startsWith('https://') ||
-      isTorrentLink(value);
 
   static String? _detectFormat(String url, Uri uri) {
     if (VideoUrlExtractor.isHlsUrl(url)) return 'HLS';
@@ -185,14 +158,13 @@ class VideoSourceSearchSheet extends StatefulWidget {
   final VideoSourceSearchController searchController;
   final bool dialog;
 
-  const VideoSourceSearchSheet({
+  const VideoSourceSearchSheet._({
     required this.seedData,
     required this.searchController,
     this.currentEpisodeIndex = 0,
     this.currentLineIndex = 1,
     this.currentSource,
     this.dialog = false,
-    super.key,
   });
 
   static Future<PlaybackRequest?> show(
@@ -206,7 +178,7 @@ class VideoSourceSearchSheet extends StatefulWidget {
     final size = MediaQuery.sizeOf(context);
     final p = _Palette.of(Theme.of(context));
     final dialog = size.width >= 840 && size.height >= 560;
-    final sheet = VideoSourceSearchSheet(
+    final sheet = VideoSourceSearchSheet._(
       seedData: seedData,
       currentEpisodeIndex: currentEpisodeIndex,
       currentLineIndex: currentLineIndex,
@@ -257,15 +229,12 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
   String? _selectedFilter;
   ModalRoute<dynamic>? _route;
   String? _notice;
+  bool _syncing = false;
 
   @override
   void initState() {
     super.initState();
-    _listen();
-  }
-
-  void _listen() {
-    _controller.addListener(_refresh);
+    _controller.addListener(_onControllerChanged);
     if (_controller.results.isEmpty && !_controller.isSearching) {
       _controller.startSearch();
     }
@@ -275,49 +244,46 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _route = ModalRoute.of(context);
-    _refresh();
-  }
-
-  @override
-  void didUpdateWidget(covariant VideoSourceSearchSheet oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.searchController != _controller) {
-      oldWidget.searchController.removeListener(_refresh);
-      _selectedFilter = null;
-      _notice = null;
-      _listen();
-    }
-    _refresh();
+    _syncRoutes();
   }
 
   @override
   void dispose() {
-    _controller.removeListener(_refresh);
+    _controller.removeListener(_onControllerChanged);
     super.dispose();
   }
 
-  void _refresh() {
-    if (_route?.isCurrent != true || _controller.isDisposed) return;
-    _controller.updateSwitchRoutes(
-      probePending: _controller.selecting == null,
-      episodeIndex: widget.currentEpisodeIndex,
-      preferredLine: widget.currentLineIndex,
-      currentSource: widget.currentSource,
-      sourceFilter: _selectedFilter,
-    );
+  void _syncRoutes() {
+    if (_syncing || _route?.isCurrent != true) return;
+    _syncing = true;
+    try {
+      _controller.updateSwitchRoutes(
+        probePending: _controller.selecting == null,
+        episodeIndex: widget.currentEpisodeIndex,
+        preferredLine: widget.currentLineIndex,
+        currentSource: widget.currentSource,
+        sourceFilter: _selectedFilter,
+      );
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  void _onControllerChanged() {
+    if (_syncing || _route?.isCurrent != true) return;
+    _syncRoutes();
     setState(() {});
   }
 
   Future<void> _selectOrigin(SourceProbeState origin, {int? lineIndex}) {
     HapticFeedback.selectionClick();
     if (_notice != null) setState(() => _notice = null);
-    final search = _controller;
-    return search.selectManually(
+    return _controller.selectManually(
       origin,
       closed: _route!.popped,
       lineIndex: lineIndex,
       accept: (request) {
-        if (!mounted || _route?.isCurrent != true || search != _controller) {
+        if (!mounted || _route?.isCurrent != true) {
           return false;
         }
         if (request == null) {
@@ -331,33 +297,26 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
   }
 
   Future<void> _showAddAliasDialog() async {
-    final search = _controller;
     final value = await showAppInputDialog(
       context,
       title: '添加搜索别名',
       hintText: '输入译名或简称，多个用逗号分隔',
       confirmText: '添加',
     );
-    if (!mounted ||
-        value == null ||
-        value.trim().isEmpty ||
-        search != _controller) {
+    if (!mounted || value == null || value.trim().isEmpty) {
       return;
     }
     if (_notice != null) setState(() => _notice = null);
-    if (!await search.addManualAlias(value) &&
+    if (!await _controller.addManualAlias(value) &&
         mounted &&
-        search == _controller &&
         _route?.isCurrent == true) {
       setState(() => _notice = '别名已存在');
     }
   }
 
-  IconData _fallbackIcon(String? key) => switch (key) {
-    null => Icons.layers_rounded,
-    'internal' => Icons.shield_moon_rounded,
-    _ => AdapterRegistry.descriptorFor(key)?.icon ?? Icons.extension_rounded,
-  };
+  IconData _fallbackIcon(String? key) => key == null
+      ? Icons.layers_rounded
+      : AdapterRegistry.descriptorFor(key)?.icon ?? Icons.extension_rounded;
 
   /// 按当前明暗模式微调来源主题色亮度，确保图标与名称始终清晰易读。
   Color _sourceColor(String? key, _Palette p) {
@@ -419,11 +378,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
               height: size,
               decoration: frame,
               clipBehavior: Clip.antiAlias,
-              child: Image.asset(
-                'assets/ic_launcher.png',
-                fit: BoxFit.cover,
-                errorBuilder: (context, _, _) => fallback(context),
-              ),
+              child: Image.asset('assets/ic_launcher.png', fit: BoxFit.cover),
             )
           : SourceIcon(
               name: name,
@@ -438,7 +393,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
   }
 
   int? get _bgmEpisodeCount {
-    final eps = toInt((widget.seedData['bgmDetailData'] as Map?)?['eps']);
+    final eps = (widget.seedData['bgmDetailData'] as Map?)?['eps'] as int?;
     return eps != null && eps > 0 ? eps : null;
   }
 
@@ -475,7 +430,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
 
     final routes = _controller.switchRoutes;
     final seed = widget.seedData;
-    final currentId = PlaybackRequest.seriesIdOf(seed) ?? trimmed(seed['url']);
+    final currentId = PlaybackRequest.seriesIdOf(seed);
     final bgm = BgmInfo.fromData(seed);
     final cover = resolveCoverImage(seed, bgmInfo: bgm) ?? '';
     final ep =
@@ -551,7 +506,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
     final rating = detail?['rating'] as Map?;
     final bgmEntry = seed['source'] == 'bgm' ? seed : null;
     final airDate = trimmed(detail?['date']) ?? trimmed(bgmEntry?['time']);
-    final rank = toInt(rating?['rank']) ?? toInt(bgmEntry?['rank']);
+    final rank = rating?['rank'] as int? ?? bgmEntry?['rank'] as int?;
     final metadata = [
       if (airDate != null) '${formatDate(airDate)} 首播',
       if (rank != null && rank > 0) 'Bangumi #$rank',
@@ -600,7 +555,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
                   strong: true,
                 ),
               if (shared > 0)
-                Tooltip(
+                PlatformTooltip(
                   message: '多个来源解析到同一播放直链，已自动合并',
                   child: _headerStat(
                     p,
@@ -610,7 +565,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
                   ),
                 ),
               if (errors.isNotEmpty)
-                Tooltip(
+                PlatformTooltip(
                   message: errors.join('\n'),
                   child: GestureDetector(
                     onTap: () => setState(() => _notice = errors.join(' · ')),
@@ -820,7 +775,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
     );
   }
 
-  Widget _headerCloseButton(_Palette p) => Tooltip(
+  Widget _headerCloseButton(_Palette p) => PlatformTooltip(
     message: '关闭',
     child: Material(
       color: Colors.transparent,
@@ -906,7 +861,8 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
         if (_selectedFilter == key) return;
         HapticFeedback.selectionClick();
         _selectedFilter = key;
-        _refresh();
+        _syncRoutes();
+        setState(() {});
       },
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1112,7 +1068,8 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
               onPressed: filtered
                   ? () {
                       _selectedFilter = null;
-                      _refresh();
+                      _syncRoutes();
+                      setState(() {});
                     }
                   : canAct
                   ? _showAddAliasDialog
@@ -1161,7 +1118,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
       sources.putIfAbsent(member.item.source, () => member);
     }
     final shared = sources.length > 1;
-    final link = _DirectLinkInfo.from(group, origin);
+    final link = _DirectLinkInfo.from(origin);
     final date = trimmed(item.postData?['time']);
     const posterWidth = 60.0;
 
@@ -1238,7 +1195,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
             height: double.infinity,
             radius: 0,
             sourceKey: item.source,
-            sourceName: origin.sourceName,
+            sourceName: item.displayName,
           ),
         ),
       ],
@@ -1349,13 +1306,13 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
           children: [
             _buildSourceIcon(
               key: origin.item.source,
-              name: origin.sourceName,
+              name: origin.item.displayName,
               p: p,
               size: 17,
             ),
             Flexible(
               child: Text(
-                origin.sourceName,
+                origin.item.displayName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -1513,7 +1470,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
     );
 
     if (linkInfo != null) {
-      return Tooltip(message: linkInfo.url, child: text);
+      return PlatformTooltip(message: linkInfo.url, child: text);
     }
     return text;
   }
@@ -1620,7 +1577,7 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
         : ready
         ? p.ready.withValues(alpha: 0.40)
         : p.border;
-    final name = origin.sourceName;
+    final name = origin.item.displayName;
     final count = origin.episodeCount;
     final label = isSource ? name : origin.data?.lineNameAt(line) ?? '线路 $line';
     final hint = isSource
@@ -1719,7 +1676,9 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
         child: Padding(padding: padding, child: child),
       ),
     );
-    return tooltip == null ? button : Tooltip(message: tooltip, child: button);
+    return tooltip == null
+        ? button
+        : PlatformTooltip(message: tooltip, child: button);
   }
 
   Widget _buildCover(
@@ -1753,23 +1712,16 @@ class _VideoSourceSearchSheetState extends State<VideoSourceSearchSheet> {
         border: radius == 0 ? null : Border.all(color: p.border, width: 0.7),
       ),
       clipBehavior: Clip.antiAlias,
-      child: url.isEmpty
-          ? fallback
-          : CachedNetworkImage(
-              imageUrl: url,
-              fit: BoxFit.cover,
-              memCacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
-                  .ceil(),
-              fadeInDuration: Duration.zero,
-              fadeOutDuration: Duration.zero,
-              errorWidget: (_, _, _) => fallback,
-            ),
+      child: AppNetworkImage(
+        imageUrl: url,
+        memCacheWidth: (width * MediaQuery.devicePixelRatioOf(context)).ceil(),
+        placeholder: fallback,
+        errorWidget: fallback,
+      ),
     );
   }
 }
 
 extension on SourceProbeState {
-  String get sourceName =>
-      item.displayName.isEmpty ? item.source : item.displayName;
   int? get episodeCount => data?.episodes.length ?? item.episodeCount;
 }

@@ -4,6 +4,7 @@ class TitleFingerprint {
 
   final String normalized;
   late final bool _hasModifier = _modifierRe.hasMatch(normalized);
+  bool get isSpecialEdition => _specialEditionRe.hasMatch(normalized);
 
   bool get isEmpty => normalized.isEmpty;
 
@@ -12,8 +13,17 @@ class TitleFingerprint {
     caseSensitive: false,
   );
 
+  static const _specialEditionPattern =
+      r'剧场版|劇場版|映画|movie|ova|oad|special|特别篇|特別編';
+
+  static final RegExp _specialEditionRe = RegExp(
+    _specialEditionPattern,
+    caseSensitive: false,
+  );
+
   static final RegExp _modifierRe = RegExp(
-    r'剧场版|劇場版|映画|movie|ova|oad|special|特别篇|特別編|第二季|第三季|第四季|第[一二三四五六七八九十\d]+季|2nd|3rd|4th|season\s*\d+',
+    '$_specialEditionPattern'
+    r'|第二季|第三季|第四季|第[一二三四五六七八九十\d]+季|2nd|3rd|4th|season\s*\d+',
     caseSensitive: false,
   );
 

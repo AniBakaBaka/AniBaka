@@ -35,9 +35,8 @@ abstract final class MatchMemoryService {
     final key = _key(title, bgmId);
     final entry = _entries[key];
     if (entry == null) return null;
-    final age =
-        DateTime.now().millisecondsSinceEpoch - (entry['updatedAtMs'] as int);
-    if (age < 0 || age >= _ttl.inMilliseconds) {
+    if (DateTime.now().millisecondsSinceEpoch - (entry['updatedAtMs'] as int) >=
+        _ttl.inMilliseconds) {
       _entries.remove(key);
       return null;
     }
@@ -54,9 +53,7 @@ abstract final class MatchMemoryService {
     required String title,
     int? bgmId,
   }) async {
-    if (item.source == 'internal' || item.source.isEmpty || item.id.isEmpty) {
-      return;
-    }
+    if (item.source == 'internal') return;
     final key = _key(title, bgmId);
     final now = DateTime.now().millisecondsSinceEpoch;
     _entries.remove(key);
@@ -85,28 +82,24 @@ abstract final class MatchMemoryService {
     final raw = Instances.sp.getString(_storageKey);
     if (raw == null || raw.isEmpty) return {};
     try {
-      final now = DateTime.now().millisecondsSinceEpoch;
+      final cutoff =
+          DateTime.now().millisecondsSinceEpoch - _ttl.inMilliseconds;
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
       final entries =
-          decoded.cast<String, Map<String, dynamic>>().entries.where((e) {
-            final time = e.value['updatedAtMs'] as int;
-            return time <= now &&
-                now - time < _ttl.inMilliseconds &&
-                (e.value['source'] as String).isNotEmpty &&
-                (e.value['seriesId'] as String).isNotEmpty;
-          }).toList()..sort(
-            (a, b) => (a.value['updatedAtMs'] as int).compareTo(
-              b.value['updatedAtMs'] as int,
-            ),
-          );
+          decoded.cast<String, Map<String, dynamic>>().entries
+              .where((e) => (e.value['updatedAtMs'] as int) > cutoff)
+              .toList()
+            ..sort(
+              (a, b) => (a.value['updatedAtMs'] as int).compareTo(
+                b.value['updatedAtMs'] as int,
+              ),
+            );
       return Map.fromEntries(
         entries.skip(
           entries.length > _maxEntries ? entries.length - _maxEntries : 0,
         ),
       );
     } on FormatException {
-      return {};
-    } on TypeError {
       return {};
     }
   }
