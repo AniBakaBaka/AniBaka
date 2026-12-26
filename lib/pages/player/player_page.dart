@@ -33,7 +33,7 @@ import 'package:baka/widgets/common/retained_tab.dart';
 import 'package:baka/widgets/common/scale_button.dart';
 import 'package:baka/widgets/episode/episode_list_dialog.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
-import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
+import 'package:baka/widgets/source/video_source_search_sheet.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -139,6 +139,7 @@ class _PlayerPageState extends State<PlayerPage> {
       context,
       seedData: seedData,
       currentEpisodeIndex: content.currPlayIndex,
+      currentEpisodeTitle: content.currentEpisodeInfo.title,
       currentLineIndex: content.currUrl,
       currentSource: content.request.source,
       searchController: search,

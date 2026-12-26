@@ -4,6 +4,7 @@ import 'package:baka/app/page_routes.dart';
 import 'package:baka/core/content_filter.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/models/collection.dart';
+import 'package:baka/models/playback_episode.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/history/history_repository.dart';
 import 'package:baka/services/matching/video_source_search_controller.dart';
@@ -17,8 +18,9 @@ import 'package:baka/widgets/anime_detail/anime_detail_related.dart';
 import 'package:baka/widgets/anime_detail/collection_sheet.dart';
 import 'package:baka/widgets/anime_detail/detail_dynamic_theme.dart';
 import 'package:baka/widgets/common/retained_tab.dart';
+import 'package:baka/widgets/episode/episode_widgets.dart' show resolveEpisodeDisplayMeta;
 import 'package:baka/widgets/platform/tv/tv_anime_detail.dart';
-import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
+import 'package:baka/widgets/source/video_source_search_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -113,6 +115,9 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
     final progress = _progress;
     final episode = progress?.episodeIndex ?? request.episodeIndex ?? 0;
     final number = progress?.episodeNumber ?? request.numbering.numberAt(episode);
+    final meta = resolveEpisodeDisplayMeta(
+      bgmEpisode: _controller.bgmEpisodes.byNumber(number ?? episode + 1),
+    );
     final search =
         VideoSourceSearchController(
             repository: _runtime.sources,
@@ -122,8 +127,10 @@ class _AnimeDetailPlaceholderState extends State<AnimeDetailPlaceholder> {
           ..targetEpisodeNumber = number;
     final selection = await VideoSourceSearchSheet.show(
       context,
+      detail: _controller.detail,
       seedData: request.metadata,
       currentEpisodeIndex: episode,
+      currentEpisodeTitle: meta.name ?? request.episodeAt(episode)?.title,
       currentLineIndex: request.lineIndex ?? 1,
       currentSource: request.source,
       searchController: search,

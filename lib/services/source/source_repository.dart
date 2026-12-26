@@ -95,17 +95,6 @@ class SourceAdapterService {
     String query, {
     bool enhanceWithBgm = true,
   }) async {
-    if (sourceKey == 'internal') {
-      final posts = await getSearch(
-        query,
-        abortTrigger: SourceOperation.current?.whenCancelled,
-      );
-      return [
-        for (final post in posts)
-          if (post['videos'] != null || post['videoList'] != null)
-            SourceSearchResult.post(post),
-      ];
-    }
     final adapter = _requireAdapter(sourceKey);
     final displayName = _displayName(sourceKey);
     final results = await adapter.search(query, enhanceWithBgm: enhanceWithBgm);

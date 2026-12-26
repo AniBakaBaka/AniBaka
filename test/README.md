@@ -13,7 +13,7 @@ fvm flutter analyze --no-pub
 
 - `core/` 覆盖账号与凭证隔离、存储恢复、规则校验与执行、HLS 过滤、代理安全和模块循环依赖。
 - `services/`：收藏与历史同步、源适配器生命周期与探针取消。
-- `features/`：播放会话生命周期、进度持久化与换集状态隔离。
+- `features/`：播放会话与进度、换集换源。
 - `support/`：按需装配测试运行时依赖，共用模拟宿主与真实 TS 分片前缀。
 
 目前没有 `integration_test/` 或 Golden 测试。`.github/scripts/tests/` 中的发布签名测试
