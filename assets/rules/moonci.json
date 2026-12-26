@@ -46,12 +46,12 @@
       "url": "{episodeId:raw}"
     },
     {
+      "op": "playerAaaa"
+    },
+    {
       "op": "first",
       "branches": [
         [
-          {
-            "op": "playerAaaa"
-          },
           {
             "op": "regex",
             "pattern": "^(https?://\\S+\\.(?:m3u8|mp4|mkv|flv)(?:[?#]\\S*)?)$",
@@ -62,9 +62,6 @@
           }
         ],
         [
-          {
-            "op": "playerAaaa"
-          },
           {
             "op": "regex",
             "pattern": "^(https?://[^\\s]+|[A-Za-z0-9+/=_-]+)$",
@@ -120,9 +117,6 @@
           }
         ],
         [
-          {
-            "op": "playerAaaa"
-          },
           {
             "op": "regex",
             "pattern": "^(https://next\\.xifanacg\\.com/anime/[0-9]+/play/[0-9]+(?:[?#][^\\s]*)?)$"
@@ -194,7 +188,6 @@
             "url": "{episodeId:raw}",
             "resolveMediaRedirects": true,
             "timeoutMs": 60000,
-            "settleMs": 1000,
             "followEmbeddedPlayer": true
           }
         ]

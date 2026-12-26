@@ -34,14 +34,15 @@
             "op": "sniff",
             "goal": "html",
             "url": "/index.php/vod/search/wd/{keyword}.html",
-            "readyContains": ["video-img-box"],
+            "readyContains": ["video-img-box", "verify.js", "搜索验证"],
             "rejectContains": ["身份验证", "安全验证"],
             "timeoutMs": 30000
           },
           {
             "op": "searchList",
             "selectors": [".video-img-box .detail"],
-            "detailPattern": "/detail/"
+            "detailPattern": "/detail/",
+            "verificationSelector": "script[src*='verify.js']"
           }
         ]
       ]
@@ -68,6 +69,7 @@
             "op": "sniff",
             "goal": "html",
             "url": "{seriesId:raw}",
+            "readySelector": ".module-player-list a[href]",
             "readyContains": ["module-player-list"],
             "rejectContains": ["身份验证", "安全验证"],
             "timeoutMs": 30000
@@ -105,249 +107,248 @@
             "value": "{url:raw}"
           },
           {
-            "op": "setVar",
-            "name": "playref",
-            "value": "{episodeId:raw}"
-          },
-          {
-            "op": "template",
-            "value": "{page:raw}"
-          },
-          {
-            "op": "regex",
-            "pattern": "var\\s+player_aaaa\\s*=\\s*\\{[^<]*?\"from\"\\s*:\\s*\"([^\"]+)\"",
-            "group": 1
-          },
-          {
-            "op": "setVar",
-            "name": "from",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "{purl:raw}"
-          },
-          {
             "op": "first",
             "branches": [
               [
                 {
                   "op": "regex",
-                  "pattern": "^(.+?)&t=[^&]+",
-                  "group": 1
-                }
-              ],
-              [
-                {
-                  "op": "regex",
-                  "pattern": "^(.+?)&ct=[^&]+",
-                  "group": 1
+                  "pattern": "^(https?://\\S+\\.(?:m3u8|mp4|flv|mkv)(?:[?#]\\S*)?)$",
+                  "ignoreCase": true
                 }
               ],
               [
                 {
                   "op": "template",
-                  "value": "{purl:raw}"
-                }
-              ]
-            ]
-          },
-          {
-            "op": "setVar",
-            "name": "vid",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "{purl:raw}"
-          },
-          {
-            "op": "first",
-            "branches": [
-              [
+                  "value": "{page:raw}"
+                },
                 {
                   "op": "regex",
-                  "pattern": "^.+?&t=([^&]+)",
-                  "group": 1
-                }
-              ],
-              [
-                {
-                  "op": "template",
-                  "value": "{from:raw}"
-                }
-              ]
-            ]
-          },
-          {
-            "op": "setVar",
-            "name": "type",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "{type:raw}"
-          },
-          {
-            "op": "first",
-            "branches": [
-              [
-                {
-                  "op": "regex",
-                  "pattern": "^(hls|mp4)$",
+                  "pattern": "var\\s+player_aaaa\\s*=\\s*\\{[^<]*?\"from\"\\s*:\\s*\"([^\"]+)\"",
                   "group": 1
                 },
                 {
-                  "op": "replace",
-                  "pattern": "^(hls|mp4)$",
-                  "replacement": "mp4hls",
-                  "regex": true
-                }
-              ],
-              [
+                  "op": "setVar",
+                  "name": "from",
+                  "value": "{url:raw}"
+                },
                 {
                   "op": "template",
-                  "value": "yunbox"
+                  "value": "{purl:raw}"
+                },
+                {
+                  "op": "first",
+                  "branches": [
+                    [
+                      {
+                        "op": "regex",
+                        "pattern": "^(.+?)&t=[^&]+",
+                        "group": 1
+                      }
+                    ],
+                    [
+                      {
+                        "op": "regex",
+                        "pattern": "^(.+?)&ct=[^&]+",
+                        "group": 1
+                      }
+                    ],
+                    [
+                      {
+                        "op": "template",
+                        "value": "{purl:raw}"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "op": "setVar",
+                  "name": "vid",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "template",
+                  "value": "{purl:raw}"
+                },
+                {
+                  "op": "first",
+                  "branches": [
+                    [
+                      {
+                        "op": "regex",
+                        "pattern": "^.+?&t=([^&]+)",
+                        "group": 1
+                      }
+                    ],
+                    [
+                      {
+                        "op": "template",
+                        "value": "{from:raw}"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "op": "setVar",
+                  "name": "type",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "first",
+                  "branches": [
+                    [
+                      {
+                        "op": "regex",
+                        "pattern": "^(hls|mp4)$",
+                        "group": 1
+                      },
+                      {
+                        "op": "replace",
+                        "pattern": "^(hls|mp4)$",
+                        "replacement": "mp4hls",
+                        "regex": true
+                      }
+                    ],
+                    [
+                      {
+                        "op": "template",
+                        "value": "yunbox"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "op": "setVar",
+                  "name": "dir",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "fetch",
+                  "url": "https://yun.92cj.com/{dir:raw}/?type={type}&vid={vid}&referer={episodeId}"
+                },
+                {
+                  "op": "setVar",
+                  "name": "page2",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "regex",
+                  "pattern": "var\\s+vid\\s*=\\s*\"([^\"]*)\"",
+                  "group": 1
+                },
+                {
+                  "op": "setVar",
+                  "name": "vid2",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "template",
+                  "value": "{page2:raw}"
+                },
+                {
+                  "op": "regex",
+                  "pattern": "var\\s+t\\s*=\\s*\"([^\"]*)\"",
+                  "group": 1
+                },
+                {
+                  "op": "setVar",
+                  "name": "t",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "template",
+                  "value": "{page2:raw}"
+                },
+                {
+                  "op": "regex",
+                  "pattern": "var\\s+token\\s*=\\s*\"([^\"]*)\"",
+                  "group": 1
+                },
+                {
+                  "op": "setVar",
+                  "name": "token",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "template",
+                  "value": "{page2:raw}"
+                },
+                {
+                  "op": "regex",
+                  "pattern": "var\\s+act\\s*=\\s*\"([^\"]*)\"",
+                  "group": 1
+                },
+                {
+                  "op": "setVar",
+                  "name": "act",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "template",
+                  "value": "{page2:raw}"
+                },
+                {
+                  "op": "regex",
+                  "pattern": "var\\s+play\\s*=\\s*\"([^\"]*)\"",
+                  "group": 1
+                },
+                {
+                  "op": "setVar",
+                  "name": "play",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "template",
+                  "value": "{page2:raw}"
+                },
+                {
+                  "op": "regex",
+                  "pattern": "\\$\\.post\\(\"([^\"]+)\"",
+                  "group": 1
+                },
+                {
+                  "op": "setVar",
+                  "name": "api",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "crypto",
+                  "algo": "aes-cbc",
+                  "mode": "decrypt",
+                  "input": "{token:raw}",
+                  "key": "&_MP&GzFSu8M_jkp",
+                  "iv": "4wcyIgh+#gKDv(RC"
+                },
+                {
+                  "op": "setVar",
+                  "name": "sig",
+                  "value": "{url:raw}"
+                },
+                {
+                  "op": "fetch",
+                  "method": "POST",
+                  "contentType": "form",
+                  "headers": {
+                    "Origin": "https://yun.92cj.com",
+                    "X-Requested-With": "XMLHttpRequest"
+                  },
+                  "body": {
+                    "vid": "{vid2:raw}",
+                    "t": "{t:raw}",
+                    "token": "{sig:raw}",
+                    "act": "{act:raw}",
+                    "play": "{play:raw}"
+                  },
+                  "url": "https://yun.92cj.com/{dir:raw}/{api:raw}"
+                },
+                {
+                  "op": "json",
+                  "path": "url"
+                },
+                {
+                  "op": "videoUrl"
                 }
               ]
             ]
-          },
-          {
-            "op": "setVar",
-            "name": "dir",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "https://yun.92cj.com/{dir:raw}/?type={type}&vid={vid}&referer={playref}"
-          },
-          {
-            "op": "fetch"
-          },
-          {
-            "op": "setVar",
-            "name": "page2",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "regex",
-            "pattern": "var\\s+vid\\s*=\\s*\"([^\"]*)\"",
-            "group": 1
-          },
-          {
-            "op": "setVar",
-            "name": "vid2",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "{page2:raw}"
-          },
-          {
-            "op": "regex",
-            "pattern": "var\\s+t\\s*=\\s*\"([^\"]*)\"",
-            "group": 1
-          },
-          {
-            "op": "setVar",
-            "name": "t",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "{page2:raw}"
-          },
-          {
-            "op": "regex",
-            "pattern": "var\\s+token\\s*=\\s*\"([^\"]*)\"",
-            "group": 1
-          },
-          {
-            "op": "setVar",
-            "name": "token",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "{page2:raw}"
-          },
-          {
-            "op": "regex",
-            "pattern": "var\\s+act\\s*=\\s*\"([^\"]*)\"",
-            "group": 1
-          },
-          {
-            "op": "setVar",
-            "name": "act",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "{page2:raw}"
-          },
-          {
-            "op": "regex",
-            "pattern": "var\\s+play\\s*=\\s*\"([^\"]*)\"",
-            "group": 1
-          },
-          {
-            "op": "setVar",
-            "name": "play",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "{page2:raw}"
-          },
-          {
-            "op": "regex",
-            "pattern": "\\$\\.post\\(\"([^\"]+)\"",
-            "group": 1
-          },
-          {
-            "op": "setVar",
-            "name": "api",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "crypto",
-            "algo": "aes-cbc",
-            "mode": "decrypt",
-            "input": "{token:raw}",
-            "key": "&_MP&GzFSu8M_jkp",
-            "iv": "4wcyIgh+#gKDv(RC"
-          },
-          {
-            "op": "setVar",
-            "name": "sig",
-            "value": "{url:raw}"
-          },
-          {
-            "op": "template",
-            "value": "https://yun.92cj.com/{dir:raw}/{api:raw}"
-          },
-          {
-            "op": "fetch",
-            "method": "POST",
-            "contentType": "form",
-            "headers": {
-              "Origin": "https://yun.92cj.com",
-              "X-Requested-With": "XMLHttpRequest"
-            },
-            "body": {
-              "vid": "{vid2:raw}",
-              "t": "{t:raw}",
-              "token": "{sig:raw}",
-              "act": "{act:raw}",
-              "play": "{play:raw}"
-            }
-          },
-          {
-            "op": "json",
-            "path": "url"
-          },
-          {
-            "op": "videoUrl"
           }
         ],
         [
@@ -357,6 +358,12 @@
             "url": "{episodeId:raw}"
           }
         ]
+      ]
+    },
+    {
+      "op": "setMediaHeaders",
+      "remove": [
+        "Referer"
       ]
     }
   ]

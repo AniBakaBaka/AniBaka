@@ -141,7 +141,7 @@
       "key": "lm6",
       "title": "路漫漫动漫",
       "by": "anibaka",
-      "rev": 7,
+      "rev": 8,
       "intro": "路漫漫在线动漫提供日本动漫、国产动漫、动画电影等免费在线观看。",
       "site": "https://m.lm6.net/",
       "badge": "https://m.lm6.net/template/jable/statics/icon/favicon-32x32.png",
@@ -152,7 +152,7 @@
       ],
       "ref": "lm6.json",
       "engine": "anx-rule/2",
-      "sha256": "ed70741b23f08c0719fbde234c559ae72d69cef518d5a7fefd88a16e413a6ea2"
+      "sha256": "b0a015975c1320cbabebb08953566d883fbcdb6a5a46199dcad964372b7181a9"
     },
     {
       "key": "mgnacg",
@@ -175,7 +175,7 @@
       "key": "moonci",
       "title": "Moonci",
       "by": "anibaka",
-      "rev": 7,
+      "rev": 8,
       "intro": "支持月之祠的片名和别名搜索。站内解析失败时，可通过该集标注的稀饭动漫线路取流。",
       "site": "https://www.moonci.com/",
       "badge": "https://www.moonci.com/favicon.ico",
@@ -187,7 +187,7 @@
       ],
       "ref": "moonci.json",
       "engine": "anx-rule/2",
-      "sha256": "097d139433c915638d88f6b90bc9ffa8d912fa46263a8ef5837f6201afc5fd5a"
+      "sha256": "23556430a65980d345db2629bcebe7af03150144a882085bcccc148934bd1e95"
     },
     {
       "key": "silisili",
