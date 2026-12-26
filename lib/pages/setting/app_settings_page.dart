@@ -321,6 +321,16 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                 onChanged: (value) => contentFilter.setEnabled(value),
               ),
             ),
+            if (!Instances.isDesktopPlatform && !Instances.isTV)
+              ValueListenableBuilder<bool>(
+                valueListenable: _appState.showInnerWorldButtonListenable,
+                builder: (_, showInnerWorld, _) => SwitchListTile(
+                  secondary: const Icon(Icons.public_outlined),
+                  title: const Text('显示里世界按钮'),
+                  value: showInnerWorld,
+                  onChanged: _appState.setShowInnerWorldButton,
+                ),
+              ),
             if (!Instances.isDesktopPlatform)
               ValueListenableBuilder<bool>(
                 valueListenable: _appState.isHideBottomNavOnScroll,

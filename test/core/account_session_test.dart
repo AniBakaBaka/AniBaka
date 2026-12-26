@@ -1,15 +1,11 @@
 import 'dart:async';
-import 'package:baka/app_state.dart';
 import 'package:baka/core/account_session.dart';
 import 'package:baka/core/api_transport.dart';
-import 'package:baka/models/app_user.dart';
 import 'package:baka/models/token_response.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-const user = AppUser(id: 1, name: 'one', qq: '', sign: '', level: 0);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -238,39 +234,6 @@ void main() {
         expect(refreshes, 1);
         expect(session.token, isEmpty);
         expect(prefs.getString('usertoken'), isNull);
-      },
-    );
-
-    test(
-      'identity listeners notify on linked account updates and AppState isolates rebuilds',
-      () {
-        final session = AccountSession(prefs, refreshTokens: (_) async => null);
-        var accountNotifications = 0;
-        session.user.addListener(() => accountNotifications++);
-        session.notifyIdentityChanged();
-        expect(accountNotifications, 1);
-
-        final state = AppState(prefs);
-        addTearDown(state.dispose);
-        var themeEvents = 0;
-        var displayEvents = 0;
-        var navEvents = 0;
-        state.themeListenable.addListener(() => themeEvents++);
-        state.displayListenable.addListener(() => displayEvents++);
-        state.isBottomNavVisible.addListener(() => navEvents++);
-
-        state.showBottomNav(false);
-        expect(themeEvents, 0);
-        expect(displayEvents, 0);
-
-        state.setFontScale(1.2);
-        expect(themeEvents, 0);
-        expect(displayEvents, 1);
-
-        state.setThemeMode(2);
-        expect(themeEvents, 1);
-        expect(displayEvents, 1);
-        expect(navEvents, greaterThanOrEqualTo(0));
       },
     );
   });

@@ -102,6 +102,7 @@ class _HomePageState extends State<HomePage> {
   Widget _buildAppBar() {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final appState = AppScope.of(context).appState;
     final content = Container(
       height: 52,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -124,27 +125,32 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildNavTabBar(),
-          const SizedBox(width: 12),
-          _buildIconButton(
-            'assets/li-font.svg',
-            () => NavigationService.push<void>(
-              context,
-              const WebViewPage(url: 'https://www.bgm.tv', title: '里世界'),
+      child: ValueListenableBuilder<bool>(
+        valueListenable: appState.showInnerWorldButtonListenable,
+        builder: (context, showInnerWorld, _) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildNavTabBar(),
+            const SizedBox(width: 12),
+            if (showInnerWorld) ...[
+              _buildIconButton(
+                'assets/li-font.svg',
+                () => NavigationService.push<void>(
+                  context,
+                  const WebViewPage(url: 'https://www.bgm.tv', title: '里世界'),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            _buildIconButton(
+              'assets/Search.svg',
+              () => NavigationService.toSearch(context),
+              iconSize: 22,
             ),
-          ),
-          const SizedBox(width: 8),
-          _buildIconButton(
-            'assets/Search.svg',
-            () => NavigationService.toSearch(context),
-            iconSize: 22,
-          ),
-          const SizedBox(width: 12),
-          _buildUserAvatar(),
-        ],
+            const SizedBox(width: 12),
+            _buildUserAvatar(),
+          ],
+        ),
       ),
     );
 

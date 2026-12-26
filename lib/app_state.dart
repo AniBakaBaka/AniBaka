@@ -19,6 +19,7 @@ class AppState {
   static const _dynamicColorKey = 'dynamic_color';
   static const _reduceVisualEffectsKey = 'reduce_visual_effects';
   static const _hideBottomNavKey = 'hide_bottom_nav_on_scroll';
+  static const _showInnerWorldButtonKey = 'show_inner_world_button';
 
   final SharedPreferences _sp;
 
@@ -54,6 +55,9 @@ class AppState {
   late final _reduceVisualEffects = ValueNotifier<bool>(
     _sp.getBool(_reduceVisualEffectsKey) ?? false,
   );
+  late final _showInnerWorldButton = ValueNotifier<bool>(
+    _sp.getBool(_showInnerWorldButtonKey) ?? false,
+  );
 
   late final Listenable themeListenable = Listenable.merge([
     _themeMode,
@@ -77,6 +81,8 @@ class AppState {
   ValueListenable<int> get fontWeightIndexListenable => _fontWeightIndex;
   ValueListenable<bool> get reduceVisualEffectsListenable =>
       _reduceVisualEffects;
+  ValueListenable<bool> get showInnerWorldButtonListenable =>
+      _showInnerWorldButton;
 
   String get fontFamily => _fontFamily.value;
   double get fontScale => _fontScale.value;
@@ -85,6 +91,7 @@ class AppState {
   int get themeMode => _themeMode.value;
   bool get dynamicColor => _dynamicColor.value;
   bool get reduceVisualEffects => _reduceVisualEffects.value;
+  bool get showInnerWorldButton => _showInnerWorldButton.value;
   String get themeModeLabel => themeModeLabels[themeMode];
   ThemeMode get currentThemeMode => ThemeMode.values[themeMode];
 
@@ -146,6 +153,12 @@ class AppState {
     _sp.setBool(_reduceVisualEffectsKey, value);
   }
 
+  void setShowInnerWorldButton(bool value) {
+    if (_showInnerWorldButton.value == value) return;
+    _showInnerWorldButton.value = value;
+    _sp.setBool(_showInnerWorldButtonKey, value);
+  }
+
   void dispose() {
     currentPageIndex.dispose();
     isBottomNavVisible.dispose();
@@ -156,5 +169,6 @@ class AppState {
     _fontScale.dispose();
     _fontWeightIndex.dispose();
     _reduceVisualEffects.dispose();
+    _showInnerWorldButton.dispose();
   }
 }
