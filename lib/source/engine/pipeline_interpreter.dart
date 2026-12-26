@@ -52,7 +52,8 @@ class PipelineInterpreter {
   ) async {
     final ctx = PipelineRun(host, rule.baseUrl, 'episodeId', episodeId);
     await _runSteps(rule.play, ctx);
-    final url = ctx.currentString;
+    // 数字 ID 可以继续参与模板和正则，只有字符串可以作为最终地址。
+    final url = ctx.value is String ? ctx.currentString : '';
     final playlist = ctx.value is HlsPlaylist ? ctx.value as HlsPlaylist : null;
     if (url.isEmpty && playlist == null) {
       return (
@@ -72,43 +73,27 @@ class PipelineInterpreter {
     );
   }
 
-  Future<void> _runSteps(List<PipelineStep> steps, PipelineRun ctx) async {
-    final stack = <_First>[];
-    var current = steps.iterator;
-    // null 表示当前分支只转换值，false 表示收集过但没有命中。
+  /// 收集步骤按是否找到条目判定成功，纯转换分支由调用方检查最终值。
+  Future<bool?> _runSteps(List<PipelineStep> steps, PipelineRun ctx) async {
     bool? matched;
-    while (true) {
+    for (final step in steps) {
       SourceOperation.check();
-      if (!current.moveNext()) {
-        if (stack.isEmpty) return;
-        final choice = stack.last;
-        if (!(matched ?? _hasValue(ctx.value))) {
-          choice.restore();
-          if (matched == false) choice.missedCollection = true;
-          if (choice.branches.moveNext()) {
-            current = choice.branches.current.iterator;
-            matched = null;
-            continue;
-          }
-          ctx.value = '';
-          matched = choice.missedCollection ? false : null;
-        }
-        if (matched != true) matched = choice.parentMatch ?? matched;
-        current = stack.removeLast().resume;
-        continue;
-      }
-      final step = current.current;
       bool? produced;
       switch (step.op) {
         case 'first':
-          final branches = step.branches.iterator;
-          if (branches.moveNext()) {
-            stack.add(_First(current, branches, matched, ctx.checkpoint()));
-            current = branches.current.iterator;
-            matched = null;
-          } else {
-            ctx.value = '';
+          final restore = ctx.checkpoint();
+          var selected = false;
+          for (final branch in step.branches) {
+            final result = await _runSteps(branch, ctx);
+            if (result ?? _hasValue(ctx.value)) {
+              produced = result;
+              selected = true;
+              break;
+            }
+            produced ??= result;
+            restore();
           }
+          if (!selected) ctx.value = '';
         case 'template':
           ctx.value = ctx.render(step.str('value') ?? '');
         case 'setVar':
@@ -152,7 +137,8 @@ class PipelineInterpreter {
         case 'torrentRecords':
           produced = catalog.collectTorrentRecords(step, ctx);
         case 'jsonSeries':
-          produced = ctx.addSeries(catalog.jsonSeries(ctx.json, step, ctx));
+          final rows = readJsonPath(ctx.json, step.str('listPath') ?? '');
+          produced = ctx.addSeries(catalog.jsonSeries(rows, step, ctx));
         case 'jsonEpisodes':
           produced = ctx.addSources(catalog.jsonEpisodes(step, ctx));
         case 'maccmsApiEpisodes':
@@ -185,6 +171,8 @@ class PipelineInterpreter {
       }
       if (produced != null) matched = produced || matched == true;
     }
+    SourceOperation.check();
+    return matched;
   }
 
   bool _hasValue(Object? value) => switch (value) {
@@ -194,14 +182,4 @@ class PipelineInterpreter {
     Map() => value.isNotEmpty,
     _ => true,
   };
-}
-
-class _First {
-  _First(this.resume, this.branches, this.parentMatch, this.restore);
-
-  final Iterator<PipelineStep> resume;
-  final Iterator<List<PipelineStep>> branches;
-  final bool? parentMatch;
-  final void Function() restore;
-  bool missedCollection = false;
 }

@@ -122,7 +122,6 @@ class RuleValidationRunner {
                 : headers,
             responseType: ResponseType.stream,
             receiveTimeout: const Duration(seconds: 12),
-            extra: const {RetryInterceptor.skipRetryKey: true},
           ),
         );
         chunks = StreamIterator(response.data!.stream);

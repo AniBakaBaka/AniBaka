@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:baka/source/models/source_rule.dart';
+import 'package:baka/source/runtime/request_scheduler.dart';
 import 'package:baka/source/source_adapter.dart';
 import 'package:baka/source/runtime/source_operation.dart';
 import 'package:dio/dio.dart';
@@ -42,6 +43,42 @@ void main() {
     final previous = HttpOverrides.current;
     HttpOverrides.global = null;
     addTearDown(() => HttpOverrides.global = previous);
+  });
+
+  test('调度按播放优先和入队顺序补位，跳过满额域名和取消的队首', () async {
+    final scheduler = RequestScheduler(maxConcurrent: 2, maxPerHost: 1);
+    await scheduler.acquire('a');
+    await scheduler.acquire('b');
+    final order = <String>[];
+    Future<void> queue(
+      String host, [
+      RequestPriority priority = RequestPriority.search,
+    ]) => scheduler
+        .acquire(host, priority: priority)
+        .then((_) => order.add(host));
+
+    final a = queue('a', RequestPriority.play);
+    final cancel = SourceOperation();
+    final removed = expectLater(
+      scheduler.acquire('c', cancelToken: cancel),
+      throwsA(isA<RequestCancelledException>()),
+    );
+    final d = queue('d');
+    final c = queue('c');
+    final e = queue('e', RequestPriority.play);
+    cancel.cancel();
+    await removed;
+    scheduler.release('b');
+    await e;
+    scheduler.release('a');
+    await a;
+    scheduler.release('e');
+    await d;
+    scheduler.release('d');
+    await c;
+    expect(order, ['e', 'a', 'd', 'c']);
+    scheduler.release('a');
+    scheduler.release('c');
   });
 
   test(

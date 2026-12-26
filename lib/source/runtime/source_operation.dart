@@ -126,3 +126,7 @@ Future<void> runConcurrent(
 
   await Future.wait([for (var i = 0; i < limit && i < count; i++) worker()]);
 }
+
+/// Both attempts are already running. A miss leaves the other eligible.
+Future<T?> firstHit<T>(Future<T?> first, Future<T?> second) async =>
+    await Future.any([first, second]) ?? await first ?? await second;

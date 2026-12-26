@@ -215,6 +215,7 @@ observer.observe(document, {
   static Future<(String html, String cookies)> render(
     String url, {
     String? userAgent = desktopUserAgent,
+    String? readySelector,
     bool Function(String html)? isReady,
     Duration timeout = const Duration(seconds: 30),
     Duration settleDelay = Duration.zero,
@@ -223,8 +224,13 @@ observer.observe(document, {
         url,
         userAgent: userAgent,
         timeout: timeout,
-        read: (js) =>
-            _readPage(js, Uri.parse(url).origin, isReady, settleDelay),
+        read: (js) => _readPage(
+          js,
+          Uri.parse(url).origin,
+          readySelector,
+          isReady,
+          settleDelay,
+        ),
       ) ??
       ('', '');
 
@@ -485,30 +491,35 @@ observer.observe(document, {
   static Future<(String, String)> _readPage(
     _Js js,
     String origin,
+    String? readySelector,
     bool Function(String html)? isReady,
     Duration settleDelay,
   ) async {
-    final ready = isReady == null
-        ? "document.readyState==='complete'"
-        : 'document.documentElement';
+    final selector = readySelector?.trim() ?? '';
+    final watch = selector.isNotEmpty || isReady != null;
+    final ready = selector.isNotEmpty
+        ? 'document.querySelector(${jsonEncode(selector)})'
+        : watch
+        ? 'document.documentElement'
+        : "document.readyState==='complete'";
     final cookies =
         'location.origin === ${jsonEncode(origin)} ? document.cookie : ""';
-    while (true) {
-      final changed = (_changed ??= Completer<void>()).future;
-      final html = await js('''
+    final read =
+        '''
 (() => {
   if ($_notTarget) return '';
-  ${isReady == null ? '' : _watchHtml}
-  return ($ready) ? ${settleDelay > Duration.zero ? "'ready'" : 'document.documentElement.outerHTML'} : '';
+  ${watch ? _watchHtml : ''}
+  return ($ready) ? document.documentElement.outerHTML : '';
 })()
-''');
-      if (html == 'ready') {
+''';
+    while (true) {
+      final changed = (_changed ??= Completer<void>()).future;
+      final html = await js(read);
+      if (html.isNotEmpty && (isReady?.call(html) ?? true)) {
+        if (settleDelay == Duration.zero) return (html, await js(cookies));
         await SourceOperation.delay(settleDelay);
         settleDelay = Duration.zero;
         continue;
-      }
-      if (html.isNotEmpty && (isReady?.call(html) ?? true)) {
-        return (html, await js(cookies));
       }
       await SourceOperation.current!.wait(changed);
     }

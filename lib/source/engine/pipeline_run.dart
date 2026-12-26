@@ -70,7 +70,11 @@ class PipelineRun {
     return _decoded;
   }
 
-  String get currentString => value is String ? value as String : '';
+  String get currentString => switch (value) {
+    final String text => text,
+    num() || bool() => value.toString(),
+    _ => '',
+  };
   String get baseUrl => _vars['baseUrl']!;
   String get pageUrl => loadedUrl ?? entryUrl;
   String get resolutionBase => pageUrl.isEmpty ? baseUrl : pageUrl;
@@ -117,7 +121,8 @@ class PipelineRun {
   Future<void> fetchDocument(PipelineStep step) async {
     final template = step.str('url');
     final rawUrl = render(template == '' ? null : template).trim();
-    if (rawUrl.isEmpty) {
+    final url = VideoUrlExtractor.toAbsolute(rawUrl, baseFor(rawUrl));
+    if (url.isEmpty) {
       value = '';
       return;
     }
@@ -126,7 +131,6 @@ class PipelineRun {
     if (delayMs > 0) {
       await SourceOperation.delay(Duration(milliseconds: delayMs));
     }
-    final url = VideoUrlExtractor.toAbsolute(rawUrl, baseFor(rawUrl));
     final headers = renderMap(step.params['headers']);
     value = await host.fetch(
       url,

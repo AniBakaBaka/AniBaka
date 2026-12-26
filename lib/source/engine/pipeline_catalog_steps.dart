@@ -4,7 +4,6 @@ import 'package:baka/source/engine/torrent_records.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/video_url_extractor.dart';
-import 'package:baka/utils/title_matcher.dart';
 
 final RegExp _httpSchemePattern = RegExp(r'^https?://', caseSensitive: false);
 
@@ -24,15 +23,10 @@ bool collectTorrentRecords(PipelineStep step, PipelineRun ctx) {
 
 /// `jsonSeries`：从 JSON 列表构建 Series（JSON API 搜索）。
 Iterable<Series> jsonSeries(
-  Object? data,
+  Object? list,
   PipelineStep step,
-  PipelineRun ctx, {
-  bool suggest = false,
-}) sync* {
-  final list = readJsonPath(
-    data,
-    step.str('listPath') ?? (suggest ? 'list' : ''),
-  );
+  PipelineRun ctx,
+) sync* {
   if (list is! List || list.isEmpty) return;
   final readId = compileJsonPath(step.str('idKey') ?? 'id');
   final readName = compileJsonPath(step.str('nameKey') ?? 'name');
@@ -52,13 +46,11 @@ Iterable<Series> jsonSeries(
   final prefix = step.str('idPrefix') ?? '';
   final suffix = step.str('idSuffix') ?? '';
 
-  final keywordMatch = step.flag('keywordMatch');
-  final caseSensitive = keywordMatch && step.flag('caseSensitive');
-  final rawKeyword = keywordMatch || suggest
+  final caseSensitive = step.flag('caseSensitive');
+  final rawKeyword = step.flag('keywordMatch')
       ? (ctx.resolve('keyword') ?? '').trim()
       : '';
   final keyword = caseSensitive ? rawKeyword : rawKeyword.toLowerCase();
-  late final fingerprint = TitleFingerprint(keyword);
 
   var id = '', rawId = '';
   String? resolveField(String name) => switch (name) {
@@ -72,11 +64,7 @@ Iterable<Series> jsonSeries(
     if (name.isEmpty) continue;
     if (keyword.isNotEmpty) {
       final matchName = caseSensitive ? name : name.toLowerCase();
-      if (!matchName.contains(keyword) &&
-          !keyword.contains(matchName) &&
-          (!suggest ||
-              keywordMatch ||
-              TitleFingerprint(name).similarityTo(fingerprint) <= 0.10)) {
+      if (!matchName.contains(keyword) && !keyword.contains(matchName)) {
         continue;
       }
     }
@@ -128,9 +116,12 @@ Iterable<Source> jsonEpisodes(PipelineStep step, PipelineRun ctx) sync* {
   final episodesKey = step.str('episodesKey') ?? 'episodes';
   final episodeWhere = step.params['episodeWhere'];
   final lineNameKey = step.str('sourceNameKey') ?? 'name';
+  final idKey = step.str('idKey') ?? 'id';
   final nameKey = step.str('episodeNameKey') ?? step.str('nameKey') ?? 'name';
   final idTemplate =
       step.str('episodeIdTemplate') ?? step.str('detailUrlTemplate') ?? '{id}';
+  final needsId =
+      idTemplate.contains('{id}') || idTemplate.contains('{id:raw}');
   final nameTemplate = step.str('episodeNameTemplate');
   final reverse = step.flag('reverse');
 
@@ -154,19 +145,19 @@ Iterable<Source> jsonEpisodes(PipelineStep step, PipelineRun ctx) sync* {
           )) {
         continue;
       }
-      final rowId = fields == null ? item : fields['id'];
-      final id = renderRuleTemplate(
-        idTemplate,
-        (key) => switch (key) {
-          'source_id' => lineId,
-          'source_index' => lineIndex,
-          'index' => '${i + 1}',
-          'id' when fields == null => rowId.toString(),
-          _ when fields != null && fields.containsKey(key) =>
-            fields[key]?.toString(),
-          _ => ctx.resolve(key),
-        },
-      );
+      final rowId = (fields == null ? item : fields[idKey])?.toString();
+      if (needsId && (rowId == null || rowId.trim().isEmpty)) continue;
+      String? field(String key) => switch (key) {
+        'source_id' => lineId,
+        'source_index' => lineIndex,
+        'index' => '${i + 1}',
+        'index0' => '$i',
+        'id' => rowId,
+        _ when fields != null && fields.containsKey(key) =>
+          fields[key]?.toString(),
+        _ => ctx.resolve(key),
+      };
+      final id = renderRuleTemplate(idTemplate, field);
       final trimmed = id.trim();
       if (trimmed.isEmpty ||
           trimmed.startsWith('%') &&
@@ -178,15 +169,7 @@ Iterable<Source> jsonEpisodes(PipelineStep step, PipelineRun ctx) sync* {
       if (name.isEmpty) {
         name = nameTemplate == null
             ? 'Episode ${i + 1}'
-            : renderRuleTemplate(
-                nameTemplate,
-                (key) => switch (key) {
-                  'index' => '${i + 1}',
-                  'index0' => '$i',
-                  'id' => rowId?.toString(),
-                  _ => ctx.resolve(key),
-                },
-              );
+            : renderRuleTemplate(nameTemplate, field);
       }
       episodes.add(Episode(id, i, name));
     }

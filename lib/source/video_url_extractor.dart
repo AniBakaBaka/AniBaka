@@ -13,7 +13,7 @@ abstract final class VideoUrlExtractor {
   );
 
   static final nonMediaPath = RegExp(
-    r'advertisement|/ads?/|ad\.(?:mp4|m3u8)|poster|thumbnail|tplv-|~tplv|loading\.|ploading|(?:pre|mid|post)roll|commercial|promo\.|banner|\.(?:jpe?g|png|webp|gif|bmp|svg|ico)(?:/|$)',
+    r'advertisement|/ads?/|(?:^|[/_.-])ad\.(?:mp4|m3u8)(?:/|$)|poster|thumbnail|tplv-|~tplv|loading\.|ploading|(?:pre|mid|post)roll|commercial|promo\.|banner|\.(?:jpe?g|png|webp|gif|bmp|svg|ico)(?:/|$)',
     caseSensitive: false,
   );
 

@@ -117,6 +117,18 @@ class SourceRule {
   /// 播放管线：输入 episodeId，产出可播放直链。
   final List<PipelineStep> play;
 
+  /// 播放选项按声明顺序生效，包括未执行的备选分支。
+  Iterable<PipelineStep> get playSteps sync* {
+    final pending = play.reversed.toList();
+    while (pending.isNotEmpty) {
+      final step = pending.removeLast();
+      yield step;
+      for (final branch in step.branches.reversed) {
+        pending.addAll(branch.reversed);
+      }
+    }
+  }
+
   /// 是否使用 WebView 渲染/嗅探。
   final bool useWebview;
   final bool nativeWebviewUserAgent;

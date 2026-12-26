@@ -5,13 +5,7 @@ import 'package:baka/source/runtime/source_operation.dart';
 
 import 'package:baka/source/runtime/request_scheduler.dart';
 
-/// 把 Dio 请求接入 [RequestScheduler] 的拦截器。
-///
-/// 挂到适配器共享的 Dio 上后，**所有源**（内置源、v1 规则源、v2 管线源）的
-/// HTTP 请求自动获得全局优先级调度与 per-host 限流，无需各适配器自行改造。
-///
-/// 调用方可通过 request options 的 extra 传递调度参数：
-/// - [priorityKey]: [RequestPriority]
+/// 流式响应在消费结束或取消时归还并发名额。
 class SchedulerInterceptor extends Interceptor {
   static const String priorityKey = 'anx.priority';
 
@@ -65,77 +59,30 @@ class SchedulerInterceptor extends Interceptor {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
+    final options = response.requestOptions;
     if (response.data case final ResponseBody body) {
-      final options = response.requestOptions;
-      // Take ownership from RequestOptions: retries may reuse that object.
-      final host = options.extra.remove('anx.acquired');
-      final detach = options.extra.remove('anx.detach') as void Function()?;
-      var released = false;
-      void release() {
-        if (released) return;
-        released = true;
-        detach?.call();
-        if (host is String) scheduler.release(host);
-      }
-
-      StreamSubscription<Uint8List>? subscription;
-      late StreamController<Uint8List> controller;
-      Future<void>? cancelling;
-      Future<void> closeBody() async {
-        release();
-        if (subscription != null) {
-          await subscription!.cancel();
-        } else {
-          await body.stream.listen(null, onError: (Object _) {}).cancel();
-        }
-      }
-
-      Future<void> cancelBody() => cancelling ??= closeBody();
-      controller = StreamController<Uint8List>(
-        sync: true,
-        onListen: () {
-          if (released) {
-            unawaited(controller.close());
-            return;
-          }
-          subscription = body.stream.listen(
-            controller.add,
-            onError: (Object e, StackTrace s) {
-              release();
-              controller.addError(e, s);
-              unawaited(subscription?.cancel());
-              unawaited(controller.close());
-            },
-            onDone: () {
-              release();
-              unawaited(controller.close());
-            },
-          );
-        },
-        onPause: () => subscription?.pause(),
-        onResume: () => subscription?.resume(),
-        onCancel: cancelBody,
-      );
-      options.cancelToken?.whenCancel.then((_) {
-        if (!released) {
-          unawaited(cancelBody());
-          unawaited(controller.close());
-        }
+      // Dio 已将 CancelToken 绑定到传输层。这里只跟踪消费方的订阅。
+      final source = body.stream;
+      body.stream = Stream<Uint8List>.multi((sink) {
+        final sub = source.listen(
+          sink.addSync,
+          onError: (Object error, StackTrace stack) {
+            sink.addErrorSync(error, stack);
+            sink.closeSync();
+          },
+          onDone: sink.closeSync,
+          cancelOnError: true,
+        );
+        sink
+          ..onPause = sub.pause
+          ..onResume = sub.resume
+          ..onCancel = () {
+            _release(options);
+            return sub.cancel();
+          };
       });
-      response.data = ResponseBody(
-        controller.stream,
-        body.statusCode,
-        headers: body.headers,
-        statusMessage: body.statusMessage,
-        isRedirect: body.isRedirect,
-        redirects: body.redirects,
-        onClose: () {
-          unawaited(cancelBody());
-          unawaited(controller.close());
-        },
-      )..extra = body.extra;
     } else {
-      _release(response.requestOptions);
+      _release(options);
     }
     handler.next(response);
   }

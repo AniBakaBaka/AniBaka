@@ -1,36 +1,31 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:baka/source/runtime/source_operation.dart';
 
 /// 请求优先级：用户直接触发的播放解析优先于搜索。
 enum RequestPriority { search, play }
 
-/// 全局请求调度器。
-///
-/// 所有源的网络请求都经过这里，统一实现：
-/// - **优先级**：play > search，高优先级任务先出队。
-/// - **per-host 限流**：同一域名并发上限，避免请求风暴触发反爬。
-/// - **全局并发上限**：控制多源聚合搜索时的整体压力。
-/// - **取消**：取消 [SourceOperation] 会移除尚未开始的排队任务。
-///
-/// 单例，进程内共享一份配额。
+/// 每个优先级只索引有空位的域名队首，按入队顺序分配空位。
 class RequestScheduler {
   RequestScheduler({this.maxConcurrent = 12, this.maxPerHost = 4});
 
   static final RequestScheduler instance = RequestScheduler();
 
-  /// 全局最大并发数。
   final int maxConcurrent;
-
-  /// 单域名最大并发数。
   final int maxPerHost;
 
   int _active = 0;
   final Map<String, int> _hostActive = <String, int>{};
-  final _queues = <String, List<Map<int, _ScheduledTask>>>{};
+  int _seq = 0;
+  final _queues = [
+    for (final _ in RequestPriority.values)
+      (
+        pending: <String, Map<int, Completer<void>>>{},
+        ready: SplayTreeMap<int, String>(),
+      ),
+  ];
 
-  /// 申请一个请求槽位。返回的 Future 在槽位可用时完成；
-  /// 调用方**必须**在请求结束后调用 [release] 归还槽位。
   Future<void> acquire(
     String host, {
     RequestPriority priority = RequestPriority.search,
@@ -41,81 +36,61 @@ class RequestScheduler {
     }
 
     final hostActive = _hostActive[host] ?? 0;
-    // Any existing queue is blocked: _pump fills every available slot.
     if (_active < maxConcurrent && hostActive < maxPerHost) {
       _active++;
       _hostActive[host] = hostActive + 1;
       return Future.value();
     }
 
-    final completer = Completer<void>();
-    final queues = _queues.putIfAbsent(host, () => [{}, {}]);
-    final queue = queues[priority.index];
-    void Function()? unregisterCancel;
-    final scheduled = (
-      host: host,
-      priority: priority,
-      seq: _seq++,
-      start: () {
-        unregisterCancel?.call();
-        completer.complete();
-      },
-    );
-
-    unregisterCancel = cancelToken?.onCancel(() {
-      if (queue.remove(scheduled.seq) != null) {
-        if (queues.every((q) => q.isEmpty)) _queues.remove(host);
-        completer.completeError(const RequestCancelledException());
+    final (:pending, :ready) = _queues[priority.index];
+    final queue = pending[host] ??= {};
+    final seq = _seq++;
+    final task = Completer<void>();
+    queue[seq] = task;
+    if (queue.length == 1 && hostActive < maxPerHost) ready[seq] = host;
+    final detach = cancelToken?.onCancel(() {
+      if (queue.remove(seq) == null) return;
+      if (ready.remove(seq) != null && queue.isNotEmpty) {
+        ready[queue.keys.first] = host;
       }
+      if (queue.isEmpty) pending.remove(host);
+      task.completeError(const RequestCancelledException());
     });
-
-    queue[scheduled.seq] = scheduled;
-    _pump();
-    return completer.future;
+    return detach == null ? task.future : task.future.whenComplete(detach);
   }
 
-  /// 归还 [host] 的一个槽位，并调度下一批排队任务。
-  void release(String host) {
-    _active--;
-    final remaining = _hostActive[host]! - 1;
-    if (remaining == 0) {
+  void _update(String host, int count) {
+    if (count == 0) {
       _hostActive.remove(host);
     } else {
-      _hostActive[host] = remaining;
+      _hostActive[host] = count;
     }
-    _pump();
+    for (final (:pending, :ready) in _queues) {
+      final queue = pending[host];
+      if (queue == null) continue;
+      if (queue.isEmpty) {
+        pending.remove(host);
+      } else if (count < maxPerHost) {
+        ready[queue.keys.first] = host;
+      } else {
+        ready.remove(queue.keys.first);
+      }
+    }
   }
 
-  int _seq = 0;
-
-  void _pump() {
-    while (_active < maxConcurrent) {
-      _ScheduledTask? next;
-      for (final entry in _queues.entries) {
-        if ((_hostActive[entry.key] ?? 0) >= maxPerHost) continue;
-        final queues = entry.value;
-        final head =
-            (queues[1].isNotEmpty ? queues[1] : queues[0]).values.first;
-        if (next == null ||
-            head.priority.index > next.priority.index ||
-            (head.priority == next.priority && head.seq < next.seq)) {
-          next = head;
-        }
-      }
-      if (next == null) return;
-      final queues = _queues[next.host]!;
-      queues[next.priority.index].remove(next.seq);
-      if (queues.every((q) => q.isEmpty)) _queues.remove(next.host);
+  // 每次释放至多产生一个新空位。
+  void release(String host) {
+    _active--;
+    _update(host, _hostActive[host]! - 1);
+    for (final (:pending, :ready) in _queues.reversed) {
+      if (ready.isEmpty) continue;
+      final seq = ready.firstKey()!;
+      final next = ready.remove(seq)!;
+      final task = pending[next]!.remove(seq)!;
       _active++;
-      _hostActive.update(next.host, (v) => v + 1, ifAbsent: () => 1);
-      next.start();
+      _update(next, (_hostActive[next] ?? 0) + 1);
+      task.complete();
+      break;
     }
   }
 }
-
-typedef _ScheduledTask = ({
-  String host,
-  RequestPriority priority,
-  int seq,
-  void Function() start,
-});

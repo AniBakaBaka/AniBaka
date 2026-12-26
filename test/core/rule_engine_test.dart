@@ -5,6 +5,7 @@ import 'package:baka/source/engine/pipeline_interpreter.dart';
 import 'package:baka/source/models/source.dart';
 import 'package:baka/source/models/source_rule.dart';
 import 'package:baka/source/runtime/source_operation.dart';
+import 'package:baka/source/video_url_extractor.dart';
 import 'package:test/test.dart';
 
 import '../support/fake_pipeline_host.dart';
@@ -50,6 +51,17 @@ Future<PipelinePlayResult> _play(
 
 void main() {
   group('搜索', () {
+    test('建议接口保留别名匹配，正常空列表不再请求另一条路径', () async {
+      const steps = [PipelineStep('maccmsSuggest', {})];
+      const url = '$_baseUrl/index.php/ajax/suggest?mid=1&wd=ABC&limit=20';
+      final host = FakeHost({url: '{"list":[{"id":1,"name":"动画"}]}'});
+      final results = await _search(steps, keyword: 'ABC', host: host);
+      expect(results.single.name, '动画');
+      final empty = FakeHost({url: '{"list":[]}'});
+      expect(await _search(steps, keyword: 'ABC', host: empty), isEmpty);
+      expect(empty.requests.single.url, url);
+    });
+
     test('首个选择器只有无关标题时继续匹配后续选择器', () async {
       final results = await _search(const [
         PipelineStep('template', {
@@ -67,6 +79,29 @@ void main() {
   });
 
   group('剧集和线路', () {
+    test('稀疏集号按序合并，标题取首条线路，同一线路保留最后一个地址', () {
+      final catalog = PlaybackCatalog.fromSources([
+        Source([Episode('old', 9), Episode('new', 9, '第十集')]),
+        Source([Episode('start', 0), Episode('other', 9, '10')]),
+      ]);
+      expect(catalog.episodes.first.lines, ['', 'start']);
+      expect(catalog.episodes.last.lines, ['new', 'other']);
+      expect(catalog.episodes.last.title, '第十集');
+    });
+
+    test('剧集 ID 和标题可以使用指定字段，缺失的 ID 不生成空链接', () async {
+      final sources = await _detail(const [
+        PipelineStep('jsonEpisodes', {
+          'episodesPath': '',
+          'idKey': 'key',
+          'episodeIdTemplate': '/play/{id}',
+          'episodeNameTemplate': '第{index}集 #{id:raw}',
+        }),
+      ], seriesId: '[{"key":7},{"id":"wrong"}]');
+      expect(sources.single.episodes.single.episodeId, '/play/7');
+      expect(sources.single.episodes.single.name, '第1集 #7');
+    });
+
     test('分页收集剧集时去重，并在下一页指回首页时停止', () async {
       final host = FakeHost({
         '$_baseUrl/list': '<b>1</b><b>2</b><a href="pages/2">Next</a>',
@@ -96,6 +131,19 @@ void main() {
   });
 
   group('播放', () {
+    test('广告文件名要有边界，保留完整媒体链接和签名', () {
+      const url = '$_baseUrl/download.mp4?from=1&key=2';
+      expect(VideoUrlExtractor.extractBest(url, _baseUrl), url);
+      expect(
+        VideoUrlExtractor.classify('$_baseUrl/upload.m3u8'),
+        VideoUrlKind.playlist,
+      );
+      expect(
+        VideoUrlExtractor.classify('$_baseUrl/ad.mp4'),
+        VideoUrlKind.nonMedia,
+      );
+    });
+
     test('通用表单播放管线保留令牌、相对 URL 和媒体 Cookie 声明', () async {
       final host = FakeHost({
         'https://example.com/api': '{"s":[{"src":"media/video.mp4"}]}',

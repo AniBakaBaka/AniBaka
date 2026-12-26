@@ -47,12 +47,16 @@ String renderRuleTemplate(
   String Function(String) encode = Uri.encodeComponent,
 }) {
   if (!template.contains('{')) return template;
-  return template.replaceAllMapped(RuleLanguageSpec.templatePlaceholder, (
-    match,
-  ) {
+  final placeholder = RuleLanguageSpec.templatePlaceholder;
+  String render(Match match) {
     final value = lookup(match[1]!) ?? '';
     return match[2] == null ? encode(value) : value;
-  });
+  }
+
+  // A raw page variable can reuse the exact string and its parsed DOM/JSON.
+  final match = placeholder.matchAsPrefix(template);
+  if (match != null && match.end == template.length) return render(match);
+  return template.replaceAllMapped(placeholder, render);
 }
 
 final _decimalIndex = RegExp(r'^\d+$');

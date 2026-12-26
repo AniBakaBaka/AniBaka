@@ -36,17 +36,7 @@ final RegExp _ecPlayerConfigPattern = RegExp(
 
 final RegExp _trailingSlashesPattern = RegExp(r'/+$');
 
-/// `maccmsSuggest`：封装 maccms 系列 suggest 搜索接口。
-/// 内部构造请求 URL，不暴露 ajax 路径。
-///
-/// 可选参数：
-/// - `mid`：分类 ID，默认 `1`
-/// - `limit`：返回条数，默认 `20`
-/// - `headers`：额外请求头（默认附带 `X-Requested-With: XMLHttpRequest`）
-/// - `detailUrlTemplate`：详情页 URL 模板，如 `/bangumi/{id}.html`
-/// - `idTransform` / `idAlphabet` / `idPrefix` / `idSuffix`：ID 变换
-/// - `idKey` / `nameKey` / `imageKey` / `urlKey` / `descKey` / `listPath`
-/// - `verify`：是否在收到验证页时自动尝试 maccms smart_verify
+/// 只在接口没有返回列表时尝试另一条 MacCMS 路径，空列表也是有效响应。
 Future<bool> macCmsSuggest(PipelineStep step, PipelineRun ctx) async {
   final base = ctx.baseUrl;
   final mid = step.str('mid') ?? '1';
@@ -66,31 +56,21 @@ Future<bool> macCmsSuggest(PipelineStep step, PipelineRun ctx) async {
       '$path?mid=$mid&wd=${Uri.encodeComponent(keyword)}&limit=$limit',
       base,
     );
-    final text = await ctx.host.fetch(
+    var text = await ctx.host.fetch(
       url,
       headers: headers,
       priority: ctx.priority,
     );
     ctx.loadedUrl = url;
 
-    var candidate = text;
-    if (step.flag('verify') && _needsMacCmsVerification(text)) {
-      if (_supportsMacCmsSmartVerify(text)) {
-        final verified = await _macCmsSmartVerify(url, ctx);
-        if (verified != null) candidate = verified;
-      }
+    if (step.flag('verify') && _supportsMacCmsSmartVerify(text)) {
+      text = await _macCmsSmartVerify(url, ctx) ?? text;
     }
-
-    if (ctx.addSeries(
-      catalog.jsonSeries(
-        decodePipelineJson(candidate),
-        step,
-        ctx,
-        suggest: true,
-      ),
-    )) {
-      return true;
-    }
+    final list = readJsonPath(
+      decodePipelineJson(text),
+      step.str('listPath') ?? 'list',
+    );
+    if (list is List) return ctx.addSeries(catalog.jsonSeries(list, step, ctx));
   }
   return false;
 }
@@ -422,6 +402,7 @@ Future<void> sniff(PipelineStep step, PipelineRun ctx) async {
     final settleMs = (step.intValue('settleMs') ?? 0).clamp(0, 30000);
     ctx.value = await ctx.host.renderWithWebview(
       url,
+      readySelector: step.str('readySelector'),
       isReady: hasReadiness ? isReady : null,
       timeout: timeout,
       settleDelay: Duration(milliseconds: settleMs),

@@ -29,6 +29,7 @@ abstract class PipelineHost {
   /// WebView 渲染取页面 HTML；未启用返回空串。[isReady] 是规则声明的就绪条件。
   Future<String> renderWithWebview(
     String url, {
+    String? readySelector,
     bool Function(String html)? isReady,
     Duration timeout = const Duration(seconds: 30),
     Duration settleDelay = Duration.zero,

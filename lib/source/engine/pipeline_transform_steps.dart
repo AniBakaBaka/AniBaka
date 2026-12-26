@@ -42,25 +42,27 @@ Object? transform(PipelineStep step, PipelineRun ctx) {
     if (step.op == 'crypto') return _crypto(step, ctx);
     final pattern = ctx.render(step.str('pattern') ?? '');
     if (pattern.isEmpty) return '';
-    final extract = step.op == 'regex';
-    final Pattern matcher = extract || step.flag('regex')
-        ? pipelineRegExp(
-            pattern,
-            ignoreCase: step.flag('ignoreCase'),
-            dotAll: step.flag('dotAll'),
-          )
-        : pattern;
-    if (extract) {
-      final group = step.intValue('group') ?? 1;
-      String capture(Match match) =>
-          group >= 0 && group <= match.groupCount ? match[group] ?? '' : '';
-      final matches = matcher.allMatches(ctx.currentString).map(capture);
-      return step.flag('all')
-          ? matches.where((value) => value.isNotEmpty).toList()
-          : matches.firstOrNull ?? '';
-    }
-    final replacement = ctx.render(step.str('replacement') ?? '');
     final input = ctx.render(step.str('input'));
+    late final regex = pipelineRegExp(
+      pattern,
+      ignoreCase: step.flag('ignoreCase'),
+      dotAll: step.flag('dotAll'),
+    );
+    if (step.op == 'regex') {
+      final group = step.intValue('group') ?? 1;
+      String capture(Match? m) =>
+          m != null && group >= 0 && group <= m.groupCount
+          ? m[group] ?? ''
+          : '';
+      if (!step.flag('all')) return capture(regex.firstMatch(input));
+      return regex
+          .allMatches(input)
+          .map(capture)
+          .where((s) => s.isNotEmpty)
+          .toList();
+    }
+    final Pattern matcher = step.flag('regex') ? regex : pattern;
+    final replacement = ctx.render(step.str('replacement') ?? '');
     return step.flag('first')
         ? input.replaceFirst(matcher, replacement)
         : input.replaceAll(matcher, replacement);

@@ -1,5 +1,3 @@
-import 'dart:collection';
-
 import 'package:baka/playback/domain/playback_episode.dart';
 
 class Series {
@@ -64,21 +62,23 @@ class PlaybackCatalog {
   }
 
   factory PlaybackCatalog.fromSources(List<Source> sources) {
-    final byNumber = SplayTreeMap<int, PlaybackEpisode>();
+    final byNumber = <int, PlaybackEpisode>{};
     // Earlier lines own the title. Within a line the last duplicate wins.
-    for (var line = sources.length - 1; line >= 0; line--) {
-      for (final (position, episode) in sources[line].episodes.indexed) {
+    for (final (line, source) in sources.indexed) {
+      for (var i = source.episodes.length - 1; i >= 0; i--) {
+        final episode = source.episodes[i];
         if (episode.episodeId.isEmpty) continue;
-        final number = episode.episode >= 0 ? episode.episode : position;
-        final lines =
-            byNumber[number]?.lines ?? List.filled(sources.length, '');
-        lines[line] = episode.episodeId;
-        byNumber[number] = PlaybackEpisode(title: episode.name, lines: lines);
+        final number = episode.episode >= 0 ? episode.episode : i;
+        final row = byNumber[number] ??= PlaybackEpisode(
+          title: episode.name,
+          lines: List.filled(sources.length, ''),
+        );
+        if (row.lines[line].isEmpty) row.lines[line] = episode.episodeId;
       }
     }
     if (byNumber.isEmpty) return empty;
     return PlaybackCatalog(
-      episodes: byNumber.values.toList(),
+      episodes: [for (final n in byNumber.keys.toList()..sort()) byNumber[n]!],
       sourceNames: [
         for (var i = 0; i < sources.length; i++)
           sources[i].sourceName ?? '线路${i + 1}',

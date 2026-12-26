@@ -33,6 +33,7 @@ class FakeHost implements PipelineHost {
   @override
   Future<String> renderWithWebview(
     String url, {
+    String? readySelector,
     bool Function(String html)? isReady,
     Duration timeout = const Duration(seconds: 30),
     Duration settleDelay = Duration.zero,

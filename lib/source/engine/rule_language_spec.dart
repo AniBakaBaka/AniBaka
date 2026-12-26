@@ -132,7 +132,8 @@ with nextSelector (a CSS selector for a link with href) and optional maxPages
 against each page; repeated URLs stop pagination. Optional headers apply to
 subsequent page requests. Without nextSelector only the initial page is read.
 jsonEpisodes with episodesPath="" reads a root list, including strings/numbers
-as IDs. episodeWhere filters object rows by exact field values (for example
+as IDs. For object rows, idKey (default id) supplies {id} in both templates.
+episodeWhere filters object rows by exact field values (for example
 {"status":1}). reverse=true reverses the episode list before numbering, and optional
 episodeNameTemplate supplies missing titles using {index} (1-based), {index0}
 (0-based), and {id}. Use episodeIdTemplate="{id:raw}" to preserve opaque IDs.
@@ -143,8 +144,9 @@ setMediaHeaders can select cookies for the resolved media URL by exact
 cookieNames and/or cookiePrefixes. Unspecified selectors persist; [] clears
 them. Cookie selection is independent of cookieSession serialization.
 timeoutMs bounds both HTML and video sniffing. HTML sniffing has no default
-settle delay. Declare readyRegex/readyContains for dynamic pages and set
-settleMs only when the site's protocol requires a delay.
+settle delay. readySelector waits for a CSS match before reading the HTML.
+Use readyRegex/readyContains for text and rejectContains for exclusions.
+Set settleMs only when the site's protocol requires a delay.
 ''';
   }
 }
