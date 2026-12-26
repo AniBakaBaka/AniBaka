@@ -4,7 +4,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'package:baka/instance.dart';
-import 'package:baka/playback/domain/playback_state.dart';
+import 'package:baka/playback/engine/playback_state.dart';
 
 const String mediacodecEmbedRenderer = 'mediacodec_embed';
 

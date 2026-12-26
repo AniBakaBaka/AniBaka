@@ -22,17 +22,18 @@ import 'package:baka/core/app_logger.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/network_service.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/playback/application/playback_content.dart';
-import 'package:baka/playback/application/playback_session.dart';
-import 'package:baka/playback/data/danmaku_repository.dart';
-import 'package:baka/playback/data/history_repository.dart';
-import 'package:baka/playback/data/playback_settings.dart';
-import 'package:baka/playback/domain/playback_request.dart';
-import 'package:baka/playback/engine/enhancement/animejanai_playback.dart';
+import 'package:baka/playback/session/playback_content.dart';
+import 'package:baka/playback/session/playback_session.dart';
+import 'package:baka/features/danmaku/danmaku_repository.dart';
+import 'package:baka/services/history/history_repository.dart';
+import 'package:baka/playback/engine/playback_settings.dart';
+import 'package:baka/models/playback_request.dart';
+import 'package:baka/features/enhancement/animejanai_playback.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
-import 'package:baka/playback/integrations/media_session.dart';
-import 'package:baka/playback/integrations/watch_party.dart';
+import 'package:baka/playback/session/media_session.dart';
+import 'package:baka/features/watch_party/watch_party_service.dart';
 import 'package:baka/services/account/bangumi_session.dart';
+import 'package:baka/services/account/user_profile.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/services/download/download_manager.dart';
 import 'package:baka/services/matching/video_source_search_controller.dart';
@@ -78,6 +79,7 @@ class AppRuntime {
   late final AccountSession account;
   late final ApiTransport api;
   late final BangumiSession bangumi;
+  late final profile = UserProfile(account, bangumi);
   late final HistoryRepository history;
   late final CollectionRepository collections;
   late final SourceCatalog sourceCatalog;
@@ -261,15 +263,15 @@ class AppRuntime {
       danmaku: danmaku,
     );
     late final PlaybackController controller;
-    controller = PlaybackController(
-      api: api,
-      animeJaNai: Platform.isWindows
-          ? AnimeJaNaiPlayback(canPause: () => controller.canControlPlayback)
-          : null,
-    );
+    final animeJaNai = Platform.isWindows
+        ? AnimeJaNaiPlayback(canPause: () => controller.canControlPlayback)
+        : null;
+    controller = PlaybackController(nativeHook: animeJaNai);
     final session = PlaybackSession(
       content: content,
       controller: controller,
+      animeJaNai: animeJaNai,
+      api: api,
       party: links.party,
       mediaSession: mediaSession,
       searchController: searchController,
@@ -299,10 +301,10 @@ class AppRuntime {
     }
   }
 
-  void markReady() {
+  void markReady({required PartyJoined onPartyJoined}) {
     if (_ready || _closing != null) return;
     _ready = true;
-    links.markReady();
+    links.markReady(onPartyJoined);
     unawaited(VersionService.checkAndShowUpdate(api));
     unawaited(trackDailyUsage(api.client));
     unawaited(_checkSourceUpdates());

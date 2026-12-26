@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:flutter/material.dart';

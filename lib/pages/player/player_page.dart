@@ -4,32 +4,36 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:baka/app/app_scope.dart';
+import 'package:baka/app/navigation.dart';
 import 'package:baka/core/app_logger.dart';
+import 'package:baka/features/cast/dlna_cast_panel.dart';
+import 'package:baka/features/danmaku/danmaku_list_sheet.dart';
+import 'package:baka/features/enhancement/enhancement_player_buttons.dart';
+import 'package:baka/features/watch_party/watch_party_sheet.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/pages/anime_detail/bgm_detail_page.dart';
 import 'package:baka/pages/player/tv_player_layout.dart';
 import 'package:baka/pages/player/windows_player_layout.dart';
+import 'package:baka/pages/search/search_controller.dart';
 import 'package:baka/pages/source/ai_rule_authoring_page.dart';
-import 'package:baka/playback/application/playback_content.dart';
-import 'package:baka/playback/application/playback_session.dart';
-import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
-import 'package:baka/playback/presentation/details/download_indicators.dart';
-import 'package:baka/playback/presentation/details/video_detail_card.dart';
-import 'package:baka/playback/presentation/panels/danmaku_list_sheet.dart';
-import 'package:baka/playback/presentation/panels/dlna_cast_panel.dart';
-import 'package:baka/playback/presentation/panels/player_settings_page.dart';
-import 'package:baka/playback/presentation/panels/watch_party_sheet.dart';
-import 'package:baka/playback/presentation/player_view.dart';
+import 'package:baka/playback/session/playback_content.dart';
+import 'package:baka/playback/session/playback_session.dart';
+import 'package:baka/playback/ui/details/download_indicators.dart';
+import 'package:baka/playback/ui/details/video_detail_card.dart';
+import 'package:baka/playback/ui/panels/player_settings_page.dart';
+import 'package:baka/playback/ui/player_scope.dart';
+import 'package:baka/playback/ui/player_view.dart';
 import 'package:baka/services/matching/video_source_search_controller.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/anime_detail/collection_sheet.dart';
-import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
 import 'package:baka/widgets/comment/comment_widget.dart';
 import 'package:baka/widgets/common/retained_tab.dart';
 import 'package:baka/widgets/common/scale_button.dart';
 import 'package:baka/widgets/episode/episode_list_dialog.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
+import 'package:baka/widgets/anime_detail/video_source_search_sheet.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -174,9 +178,28 @@ class _PlayerPageState extends State<PlayerPage> {
     DlnaCastPanel.show(context, _session.cast, url: () => _session.castUrl);
   }
 
-  void _showWatchParty() => WatchPartySheet.show(context, _session.party);
+  void _showWatchParty() => WatchPartySheet.show(
+    context,
+    _session.party,
+    avatarUrl: _runtime.profile.avatarUrl,
+  );
 
-  void _showSettings() => PlayerSettingsPage.show(context, ctr);
+  void _showSettings() => PlayerSettingsPage.show(
+    context,
+    ctr,
+    overlay: _session.overlay,
+    skips: _session.skips,
+  );
+
+  void _searchSource() {
+    final title = ctr.mediaInfo.value.title;
+    if (title.isEmpty) return;
+    NavigationService.toSearch(
+      context,
+      keyword: title,
+      initialSource: AnimeSearchController.aggregateSourceIndex,
+    );
+  }
 
   Future<void> _loadFollowState() async {
     try {
@@ -221,20 +244,23 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _session,
-    child: Instances.isDesktopPlatform || Instances.isTV || context.isTablet
-        ? null
-        : _mobileTabBar(context),
-    builder: (context, tabBar) {
-      final layout = _buildLayout(context, tabBar);
-      return Instances.isDesktopPlatform || Instances.isTV || _session.hidden
-          ? layout
-          : AnnotatedRegion<SystemUiOverlayStyle>(
-              value: _immersiveStatusBar,
-              child: layout,
-            );
-    },
+  Widget build(BuildContext context) => PlayerScope(
+    session: _session,
+    child: ListenableBuilder(
+      listenable: _session,
+      child: Instances.isDesktopPlatform || Instances.isTV || context.isTablet
+          ? null
+          : _mobileTabBar(context),
+      builder: (context, tabBar) {
+        final layout = _buildLayout(context, tabBar);
+        return Instances.isDesktopPlatform || Instances.isTV || _session.hidden
+            ? layout
+            : AnnotatedRegion<SystemUiOverlayStyle>(
+                value: _immersiveStatusBar,
+                child: layout,
+              );
+      },
+    ),
   );
 
   Widget _buildLayout(BuildContext context, Widget? mobileTabBar) {
@@ -274,6 +300,7 @@ class _PlayerPageState extends State<PlayerPage> {
         onWatchPartyPressed: _showWatchParty,
         onPickEpisode: _showEpisodePicker,
         onFollowPressed: _showCollectionSheet,
+        onSearchSource: _searchSource,
         playbackStatus: !_session.hasOpenedMedia || _session.failure != null
             ? _buildPlaybackStatus()
             : null,
@@ -363,7 +390,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Widget _buildDanmakuPanel(VoidCallback close) => DanmakuListSheet(
     key: ValueKey((_content.request, _content.currPlayIndex)),
-    controller: ctr.danmaku,
+    controller: _session.danmaku,
     defaultTitle: _content.title,
     defaultEpisode: _content.currentEpisodeNumber,
     onClose: close,
@@ -419,7 +446,7 @@ class _PlayerPageState extends State<PlayerPage> {
           onFollowPressed: _showCollectionSheet,
           onShowDetail: () => _showMobilePanel(context, _buildDetailPanel),
           onShowDanmaku: () => _showMobilePanel(context, _buildDanmakuPanel),
-          danmakuController: ctr.danmaku,
+          danmakuController: _session.danmaku,
           onSourceTap: _openSourceSheet,
           isSearching: _session.isMatching,
         ),
@@ -493,8 +520,25 @@ class _PlayerPageState extends State<PlayerPage> {
     );
     return BakaPlayer(
       controller: ctr,
+      overlay: _session.overlay,
+      danmaku: _session.danmaku,
+      skips: _session.skips,
       full: local,
-      canSearchSource: !local,
+      onSearchSource: local ? null : _searchSource,
+      bottomActionsBuilder:
+          (
+            context, {
+            required isWide,
+            required isFullscreen,
+            required captureFrame,
+          }) => buildEnhancementPlayerButtons(
+            context,
+            controller: ctr,
+            animeJaNai: _session.animeJaNai,
+            isWide: isWide,
+            isFullscreen: isFullscreen,
+            captureFrame: captureFrame,
+          ),
       onNextEpisode: _session.nextEpisodeAction,
       onPickEpisode: local ? null : _showEpisodePicker,
       showPlaybackError: local || _session.failure != null,

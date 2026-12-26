@@ -7,7 +7,6 @@ import 'package:baka/instance.dart';
 import 'package:baka/pages/library/library_page.dart';
 import 'package:baka/pages/login/qr_scanner_page.dart';
 import 'package:baka/pages/media_library/media_library_page.dart';
-import 'package:baka/pages/mine/mine_profile.dart';
 import 'package:baka/pages/setting/app_settings_page.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/common/app_network_image.dart';

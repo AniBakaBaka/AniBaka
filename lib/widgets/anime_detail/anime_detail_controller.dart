@@ -6,7 +6,7 @@ import 'package:baka/core/app_logger.dart';
 import 'package:baka/models/anime_detail_view_data.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/models/collection.dart';
-import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:flutter/widgets.dart';

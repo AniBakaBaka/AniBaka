@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:baka/app/app_scope.dart';
-import 'package:baka/playback/domain/playback_request.dart';
-import 'package:baka/playback/application/playback_content.dart';
-import 'package:baka/playback/domain/playback_episode.dart';
+import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/session/playback_content.dart';
+import 'package:baka/models/playback_episode.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 

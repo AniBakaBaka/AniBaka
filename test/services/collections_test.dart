@@ -14,7 +14,7 @@ import 'package:baka/pages/library/library_page.dart';
 import 'package:baka/services/account/bangumi_session.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/models/anime_history_group.dart';
-import 'package:baka/playback/data/history_repository.dart';
+import 'package:baka/services/history/history_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';

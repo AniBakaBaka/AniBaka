@@ -2,7 +2,7 @@ import 'package:baka/api/api_config.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/models/collection.dart';
-import 'package:baka/playback/domain/watch_party.dart';
+import 'package:baka/features/watch_party/watch_party_models.dart';
 
 /// 收藏、历史及详情的现有接口；新业务接口放在各自业务文件中。
 final class AniBakaApi {

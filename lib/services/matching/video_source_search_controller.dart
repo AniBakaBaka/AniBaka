@@ -7,8 +7,8 @@ import 'package:pool/pool.dart';
 
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/models/bgm.dart';
-import 'package:baka/playback/domain/playback_episode.dart';
-import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/models/playback_episode.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/matching/match_memory_service.dart';
 import 'package:baka/services/matching/source_match_engine.dart';
 import 'package:baka/services/source/source_repository.dart';

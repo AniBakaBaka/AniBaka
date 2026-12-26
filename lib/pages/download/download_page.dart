@@ -1,4 +1,4 @@
-import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/utils/format_utils.dart';

@@ -3,13 +3,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:baka/features/skip/skip_coordinator.dart';
+import 'package:baka/features/skip/skip_segment_track.dart';
+import 'package:baka/features/skip/skip_selection_controls.dart';
 import 'package:baka/instance.dart';
-import 'package:baka/playback/application/playback_session.dart';
-import 'package:baka/playback/domain/playback_state.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
-import 'package:baka/playback/presentation/controls/skip_segment_track.dart';
-import 'package:baka/playback/presentation/panels/tv_settings_panel.dart';
-import 'package:baka/playback/presentation/player_view.dart';
+import 'package:baka/playback/engine/playback_state.dart';
+import 'package:baka/playback/session/playback_session.dart';
+import 'package:baka/playback/ui/controls/player_prompts.dart';
+import 'package:baka/playback/ui/panels/tv_settings_panel.dart';
+import 'package:baka/playback/ui/player_stage.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/widgets/common/value_selector.dart';
@@ -44,35 +47,35 @@ class TvPlayerLayout extends StatefulWidget {
 
 class _TvPlayerLayoutState extends State<TvPlayerLayout> {
   _View _view = _View.video;
-  late bool _editingSkip = ctr.skips.selection.value != null;
+  late bool _editingSkip = _skips.isEditing;
   Timer? _overlayTimer;
   Timer? _clockTimer;
   final FocusNode _playerFocusNode = FocusNode();
   final _clock = ValueNotifier('');
 
   PlaybackController get ctr => widget.session.controller;
+  SkipCoordinator get _skips => widget.session.skips;
 
   @override
   void initState() {
     super.initState();
-    ctr.skips.selection.addListener(_onSkipSelectionChanged);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _skips.selection.addListener(_onSkipSelectionChanged);
   }
 
   @override
   void didUpdateWidget(covariant TvPlayerLayout oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.session.controller != ctr) {
-      oldWidget.session.controller.skips.selection.removeListener(
-        _onSkipSelectionChanged,
-      );
-      ctr.skips.selection.addListener(_onSkipSelectionChanged);
+    if (oldWidget.session.skips != _skips) {
+      oldWidget.session.skips.selection.removeListener(_onSkipSelectionChanged);
+      _skips.selection.addListener(_onSkipSelectionChanged);
       _onSkipSelectionChanged();
     }
   }
 
   @override
   void dispose() {
-    ctr.skips.selection.removeListener(_onSkipSelectionChanged);
+    _skips.selection.removeListener(_onSkipSelectionChanged);
     _overlayTimer?.cancel();
     _clockTimer?.cancel();
     _clock.dispose();
@@ -106,7 +109,7 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
   }
 
   void _onSkipSelectionChanged() {
-    final editing = ctr.skips.selection.value != null;
+    final editing = _skips.isEditing;
     if (editing == _editingSkip) return;
     setState(() => _editingSkip = editing);
     _display(_View.video);
@@ -171,8 +174,8 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_editingSkip) {
-          if (ctr.skips.selection.value?.saving != true) {
-            ctr.skips.cancelEdit();
+          if (_skips.selection.value?.saving != true) {
+            _skips.cancelEdit();
           }
           return;
         }
@@ -213,6 +216,9 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
     if (_view == _View.settings) {
       return TvSettingsPanel(
         controller: ctr,
+        overlay: widget.session.overlay,
+        danmaku: widget.session.danmaku,
+        skips: _skips,
         onClose: () => _display(_View.controls),
       );
     }
@@ -244,12 +250,39 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
         if (!widget.session.hasOpenedMedia) {
           return widget.initialFailure ?? _buildLoadingState();
         }
-        return BakaPlayer(
-          canSearchSource: true,
-          controller: ctr,
-          full: true,
-          showPrompts: !_view.panelOpen,
-          onNextEpisode: widget.session.nextEpisodeAction,
+        return LayoutBuilder(
+          builder: (context, constraints) => Stack(
+            fit: StackFit.expand,
+            children: [
+              PlayerStage(
+                controller: ctr,
+                overlay: widget.session.overlay,
+                danmaku: widget.session.danmaku,
+                size: constraints.biggest,
+              ),
+              if (_editingSkip)
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(32, 0, 32, 8),
+                    child: SkipSelectionControls(
+                      controller: ctr,
+                      skips: _skips,
+                      isFullScreen: true,
+                    ),
+                  ),
+                )
+              else if (!_view.panelOpen)
+                PlayerPrompts(
+                  controller: ctr,
+                  overlay: widget.session.overlay,
+                  skips: _skips,
+                  isWideLayout: true,
+                  isTvLayout: true,
+                  onNextEpisode: widget.session.nextEpisodeAction,
+                ),
+            ],
+          ),
         );
       },
     );
@@ -427,7 +460,7 @@ class _TvPlayerLayoutState extends State<TvPlayerLayout> {
                   ClipRRect(
                     borderRadius: BorderRadius.circular(3),
                     child: SkipSegmentTrack(
-                      data: ctr.skips.data,
+                      data: _skips.data,
                       duration: dur,
                       position: pos,
                       barHeight: 4,

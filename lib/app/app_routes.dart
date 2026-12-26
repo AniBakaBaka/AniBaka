@@ -1,6 +1,10 @@
+import 'package:baka/app/app_scope.dart';
 import 'package:baka/app/navigation.dart';
 import 'package:baka/app/page_routes.dart';
+import 'package:baka/features/watch_party/watch_party_service.dart';
+import 'package:baka/features/watch_party/watch_party_sheet.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/pages/login/login_page.dart';
 import 'package:baka/pages/download/download_page.dart';
 import 'package:baka/pages/player/player_page.dart';
@@ -81,5 +85,32 @@ Route<void> _detailRoute(RouteSettings settings, DetailRouteArgs args) {
     pageBuilder: (_, _, _) => detail,
     transitionsBuilder: (_, animation, _, child) =>
         FadeTransition(opacity: animation.drive(_desktopFade), child: child),
+  );
+}
+
+void openJoinedWatchParty(WatchPartyService party) {
+  final context = Instances.navigatorKey.currentContext;
+  if (context == null || !context.mounted) return;
+  final media = party.state.value.snapshot?.media;
+  if (media != null &&
+      media.bgmSubjectId != null &&
+      !party.matchesAttachedMedia(media)) {
+    NavigationService.toPlayback(
+      context,
+      PlaybackRequest(
+        source: 'bgm',
+        episodeIndex: media.episodeIndex,
+        metadata: {
+          'id': media.bgmSubjectId,
+          'bgmId': media.bgmSubjectId,
+          'title': media.title,
+        },
+      ),
+    );
+  }
+  WatchPartySheet.show(
+    context,
+    party,
+    avatarUrl: AppScope.of(context).profile.avatarUrl,
   );
 }

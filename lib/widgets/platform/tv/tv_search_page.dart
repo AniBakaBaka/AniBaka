@@ -9,7 +9,7 @@ import 'package:baka/app/app_scope.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/services/search/search_history_store.dart';
 import 'package:baka/app/navigation.dart';
-import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/common/value_selector.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';

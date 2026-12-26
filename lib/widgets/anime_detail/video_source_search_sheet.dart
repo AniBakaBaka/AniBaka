@@ -1,6 +1,6 @@
 import 'package:baka/models/bgm.dart';
-import 'package:baka/playback/domain/playback_request.dart';
-import 'package:baka/playback/presentation/desktop_player_colors.dart';
+import 'package:baka/models/playback_request.dart';
+import 'package:baka/widgets/common/desktop_player_colors.dart';
 import 'package:baka/services/matching/video_source_search_controller.dart';
 import 'package:baka/source/source_registry.dart';
 import 'package:baka/source/video_url_extractor.dart';

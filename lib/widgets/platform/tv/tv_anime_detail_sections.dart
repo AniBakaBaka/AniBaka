@@ -1,8 +1,8 @@
 import 'package:baka/api/bgm.dart';
 import 'package:baka/core/app_logger.dart';
-import 'package:baka/playback/data/history_repository.dart';
-import 'package:baka/playback/domain/playback_episode.dart';
-import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/services/history/history_repository.dart';
+import 'package:baka/models/playback_episode.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_comments.dart';

@@ -120,45 +120,6 @@ Widget buildNetworkImage(
   alignment: alignment,
 );
 
-/// 海报角标容器，供移动端/桌面端海报卡片共用。
-class PosterBadge extends StatelessWidget {
-  final Widget child;
-  final Color? backgroundColor;
-  final double borderRadius;
-  final EdgeInsetsGeometry padding;
-  final double fontSize;
-
-  const PosterBadge({
-    required this.child,
-    this.backgroundColor,
-    this.borderRadius = 6,
-    this.padding = const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-    this.fontSize = 11,
-    super.key,
-  });
-
-  @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: backgroundColor ?? Colors.black.withValues(alpha: 0.6),
-      borderRadius: BorderRadius.circular(borderRadius),
-    ),
-    child: Padding(
-      padding: padding,
-      child: DefaultTextStyle.merge(
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: fontSize,
-          height: 1.2,
-          fontWeight: FontWeight.w600,
-        ),
-        child: child,
-      ),
-    ),
-  );
-}
-
 class PostCard extends StatelessWidget {
   final Map data;
   final VoidCallback? onTap;

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/widgets/episode/episode_widgets.dart';
 import 'package:baka/widgets/platform/tv/tv_focusable.dart';
 import 'package:baka/widgets/platform/tv/tv_theme_util.dart';

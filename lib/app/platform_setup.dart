@@ -1,15 +1,15 @@
 import 'dart:io';
 
-import 'package:baka/app/watch_party_links.dart';
 import 'package:bitsdojo_window/bitsdojo_window.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
+import 'package:win32_registry/win32_registry.dart';
 
 Future<void> configurePlatform() async {
-  if (Platform.isWindows) WatchPartyLinks.registerWindowsScheme();
+  if (Platform.isWindows) _registerWindowsScheme();
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(statusBarColor: Colors.transparent),
   );
@@ -66,5 +66,34 @@ Future<void> configurePlatform() async {
       appWindow.title = 'Baka';
       appWindow.show();
     });
+  }
+}
+
+void _registerWindowsScheme() {
+  RegistryKey? root;
+  RegistryKey? scheme;
+  RegistryKey? command;
+  try {
+    root = Registry.currentUser;
+    scheme = root.createKey(r'Software\Classes\anibaka');
+    scheme.createValue(
+      const RegistryValue.string('', 'URL:AniBaka Watch Party'),
+    );
+    scheme.createValue(const RegistryValue.string('URL Protocol', ''));
+    command = scheme.createKey(r'shell\open\command');
+    command.createValue(
+      RegistryValue.string('', '"${Platform.resolvedExecutable}" "%1"'),
+    );
+  } catch (error, stackTrace) {
+    Log.w(
+      'WatchParty',
+      'Unable to register anibaka:// protocol',
+      error,
+      stackTrace,
+    );
+  } finally {
+    command?.close();
+    scheme?.close();
+    root?.close();
   }
 }

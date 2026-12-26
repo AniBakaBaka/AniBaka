@@ -4,14 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:baka/app/navigation.dart';
-import 'package:baka/playback/presentation/desktop_player_colors.dart';
-import 'package:baka/playback/application/playback_session.dart';
-import 'package:baka/playback/domain/playback_request.dart';
-import 'package:baka/playback/presentation/panels/player_settings_page.dart';
-import 'package:baka/playback/presentation/player_view.dart';
+import 'package:baka/features/enhancement/enhancement_player_buttons.dart';
+import 'package:baka/models/playback_request.dart';
+import 'package:baka/playback/session/playback_session.dart';
+import 'package:baka/playback/ui/panels/player_settings_page.dart';
+import 'package:baka/playback/ui/player_view.dart';
 import 'package:baka/services/torrent/torrent_engine.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_placeholder.dart';
+import 'package:baka/widgets/common/desktop_player_colors.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/common/retained_tab.dart';
 import 'package:baka/widgets/platform/windows/windows_episode_list.dart';
@@ -25,6 +26,7 @@ class WindowsPlayerLayout extends StatefulWidget {
   final VoidCallback onWatchPartyPressed;
   final void Function({bool downloadMode, bool fullscreen}) onPickEpisode;
   final VoidCallback onFollowPressed;
+  final VoidCallback? onSearchSource;
   final Widget? playbackStatus;
 
   /// 番剧详情面板关掉以后调用；面板里可能改过追番状态。
@@ -38,6 +40,7 @@ class WindowsPlayerLayout extends StatefulWidget {
     required this.onWatchPartyPressed,
     required this.onPickEpisode,
     required this.onFollowPressed,
+    this.onSearchSource,
     this.playbackStatus,
     this.onDetailClosed,
     super.key,
@@ -118,7 +121,24 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
           if (widget.session.hasOpenedMedia)
             BakaPlayer(
               controller: widget.session.controller,
-              canSearchSource: true,
+              overlay: widget.session.overlay,
+              danmaku: widget.session.danmaku,
+              skips: widget.session.skips,
+              onSearchSource: widget.onSearchSource,
+              bottomActionsBuilder:
+                  (
+                    context, {
+                    required isWide,
+                    required isFullscreen,
+                    required captureFrame,
+                  }) => buildEnhancementPlayerButtons(
+                    context,
+                    controller: widget.session.controller,
+                    animeJaNai: widget.session.animeJaNai,
+                    isWide: isWide,
+                    isFullscreen: isFullscreen,
+                    captureFrame: captureFrame,
+                  ),
               headerControl: _buildHeaderControls(context),
               headerTopInset: _buttonsOverVideo ? WindowsTitleBar.height : 0,
               full: false,
@@ -220,8 +240,12 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
         _buildHeaderIconButton(
           icon: Icons.settings_outlined,
           tooltip: '播放设置',
-          onTap: () =>
-              PlayerSettingsPage.show(context, widget.session.controller),
+          onTap: () => PlayerSettingsPage.show(
+            context,
+            widget.session.controller,
+            overlay: widget.session.overlay,
+            skips: widget.session.skips,
+          ),
         ),
       ],
     );
@@ -380,7 +404,7 @@ class _WindowsPlayerLayoutState extends State<WindowsPlayerLayout> {
                         onFollowPressed: widget.onFollowPressed,
                         onSourceTap: widget.onSourceTap,
                         isSearching: widget.session.isMatching,
-                        danmakuController: widget.session.controller.danmaku,
+                        danmakuController: widget.session.danmaku,
                       ),
                     ),
                   ),

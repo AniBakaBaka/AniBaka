@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:baka/app/app_scope.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
-import 'package:baka/playback/domain/watch_party.dart';
+import 'package:baka/features/watch_party/watch_party_models.dart';
 import 'package:baka/services/account/qr_login_server.dart';
 import 'package:baka/utils/local_network_permission.dart';
 import 'package:baka/utils/toast_utils.dart';

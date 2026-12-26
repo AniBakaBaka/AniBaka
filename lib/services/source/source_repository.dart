@@ -1,7 +1,7 @@
 import 'dart:collection';
 
 import 'package:baka/api/post.dart';
-import 'package:baka/playback/domain/playback_request.dart';
+import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/source/source_catalog.dart';
 import 'package:baka/source/models/source_search_result.dart';
 import 'package:baka/source/models/source_rule.dart';

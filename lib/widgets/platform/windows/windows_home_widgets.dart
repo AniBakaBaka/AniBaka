@@ -3,6 +3,7 @@ import 'package:baka/theme.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:baka/widgets/common/platform_tooltip.dart';
 import 'package:baka/widgets/home/swiper_banner.dart';
+import 'package:baka/widgets/platform/windows/windows_post_card.dart';
 import 'package:flutter/material.dart';
 
 const double windowsPosterRadius = 10;

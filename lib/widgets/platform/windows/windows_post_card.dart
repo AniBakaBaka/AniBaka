@@ -1,5 +1,42 @@
-import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
+
+class PosterBadge extends StatelessWidget {
+  final Widget child;
+  final Color? backgroundColor;
+  final double borderRadius;
+  final EdgeInsetsGeometry padding;
+  final double fontSize;
+
+  const PosterBadge({
+    required this.child,
+    this.backgroundColor,
+    this.borderRadius = 6,
+    this.padding = const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+    this.fontSize = 11,
+    super.key,
+  });
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: backgroundColor ?? Colors.black.withValues(alpha: 0.6),
+      borderRadius: BorderRadius.circular(borderRadius),
+    ),
+    child: Padding(
+      padding: padding,
+      child: DefaultTextStyle.merge(
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: fontSize,
+          height: 1.2,
+          fontWeight: FontWeight.w600,
+        ),
+        child: child,
+      ),
+    ),
+  );
+}
 
 class WindowsCard extends StatelessWidget {
   final String title, subtitle;
@@ -77,37 +114,28 @@ class WindowsCard extends StatelessWidget {
               Positioned(
                 right: 6,
                 top: 6,
-                child: PosterBadge(
-                  backgroundColor: Theme.of(
-                    context,
-                  ).colorScheme.primary.withValues(alpha: 0.9),
-                  borderRadius: 4,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 2.5,
-                  ),
-                  fontSize: 10.5,
-                  child: Text(scoreText!),
+                child: _badge(
+                  scoreText!,
+                  Theme.of(context).colorScheme.primary.withValues(alpha: 0.9),
                 ),
               ),
             if (tagText.isNotEmpty)
               Positioned(
                 left: 6,
                 top: 6,
-                child: PosterBadge(
-                  backgroundColor: Colors.black54,
-                  borderRadius: 4,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 2.5,
-                  ),
-                  fontSize: 10.5,
-                  child: Text(tagText),
-                ),
+                child: _badge(tagText, Colors.black54),
               ),
           ],
         ),
       ),
     );
   }
+
+  Widget _badge(String label, Color color) => PosterBadge(
+    backgroundColor: color,
+    borderRadius: 4,
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2.5),
+    fontSize: 10.5,
+    child: Text(label),
+  );
 }

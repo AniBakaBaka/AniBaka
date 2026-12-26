@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'package:baka/instance.dart';
-import 'package:baka/pages/mine/mine_profile.dart';
+import 'package:baka/services/account/user_profile.dart';
 import 'package:baka/services/account/qr_login_server.dart';
 import 'package:baka/models/anime_history_group.dart';
 import 'package:baka/app/navigation.dart';
@@ -101,7 +101,7 @@ class TvMyPage extends StatelessWidget {
     );
   }
 
-  Widget _buildProfileArea(BuildContext context, MineProfile profile) {
+  Widget _buildProfileArea(BuildContext context, UserProfile profile) {
     final account = profile.account;
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
