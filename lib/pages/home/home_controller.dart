@@ -15,6 +15,7 @@ typedef HomeItems = List<HomeItem>;
 /// 首页的数据与请求状态。各板块独立通知 UI，网络结果缓存 24 小时。
 class HomeController {
   static const List<int> rankDays = [1000, 90, 30, 2];
+  static const _recommendedKey = 'home_feed_bgm_v4_推荐';
 
   static final _requests = RequestCache<String, HomeItems>(limit: 0);
 
@@ -39,10 +40,10 @@ class HomeController {
   bool _disposed = false;
 
   HomeController({DateTime Function()? now}) : _now = now ?? DateTime.now {
-    final cachedFeed = _cachedItems('home_feed_bgm_v4_推荐', allowExpired: true);
+    final cachedFeed = _cachedItems(_recommendedKey, allowExpired: true);
     if (cachedFeed != null) {
       feed.addPage(cachedFeed, reset: true);
-      _nextPage = 2;
+      _nextPage = cachedFeed.isEmpty ? null : 2;
     }
     _swipersKey = _swiperCacheKey(_seasonStart(_now()));
     if (!Instances.isTV) {
@@ -53,6 +54,25 @@ class HomeController {
       final cached = peekBgmCalendar(allowExpired: true);
       if (cached != null) schedule.value = cached;
     }
+  }
+
+  /// The constructor has already published the cached first page. Only
+  /// refresh expired or missing sections, otherwise the first frame is
+  /// immediately followed by an identical rebuild of the lists.
+  Future<void> refresh({bool force = true}) async {
+    await Future.wait([
+      if (force || _cachedItems(_recommendedKey) == null)
+        loadFeed(force: force),
+      if (!Instances.isTV) ...[
+        if (force ||
+            _cachedItems('home_rank_bgm_v2_${rankIndex.value}') == null)
+          loadRank(force: force),
+        if (force || _cachedItems(_swipersKey) == null)
+          loadSwipers(force: force),
+      ],
+      if (Instances.isDesktopPlatform && (force || peekBgmCalendar() == null))
+        loadSchedule(force: force),
+    ]);
   }
 
   static List<HomeItems> _emptyGroups(int count) =>
@@ -177,7 +197,7 @@ class HomeController {
 
     if (page > 1 || selected.feed == AnimeFeed.pure) return fetch();
     final cacheKey = selected.feed == AnimeFeed.recommended
-        ? 'home_feed_bgm_v4_推荐'
+        ? _recommendedKey
         : 'home_feed_filter_v4_${selected.feed == AnimeFeed.latest ? _now().year : ''}_${selected.cacheKey}';
     return _cached(cacheKey, fetch, force: force);
   }

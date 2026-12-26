@@ -351,6 +351,7 @@ Future<BgmInfo?> resolveBgmSubject({required String title}) async {
   final cacheKey = querySeason == null
       ? 'bgm_score_$normalized'
       : 'bgm_score_$normalized#season:$querySeason';
+  await AppStorage.open(AppStorage.bgmCacheBoxName);
   if (AppStorage.bgmCache.read(cacheKey) case final Map cached
       when cached['nsfw'] is bool) {
     return BgmInfo.fromCache(cached);

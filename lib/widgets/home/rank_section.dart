@@ -8,6 +8,8 @@ class RankSection extends StatelessWidget {
   static const double _cardWidth = 136;
   static const double _cardAspectRatio = 2 / 3;
   static const double _cardHeight = _cardWidth / _cardAspectRatio;
+  static const double _titleSize = 12;
+  static const int _titleLines = 2;
   static const _rankNames = ['总榜', '季榜', '月榜', '日榜'];
 
   final List<Map>? items;
@@ -24,8 +26,9 @@ class RankSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = this.items;
-    final titleHeight = (MediaQuery.textScalerOf(context).scale(12) * 1.2 * 2)
-        .ceilToDouble();
+    // Round each line separately and leave room for CJK fallback fonts.
+    final fontSize = MediaQuery.textScalerOf(context).scale(_titleSize);
+    final titleHeight = (fontSize * 1.35).ceilToDouble() * _titleLines;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -134,15 +137,17 @@ class RankSection extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 8),
-            Text(
-              item['title'] as String,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                height: 1.2,
-                color: Theme.of(context).textTheme.bodyMedium?.color,
+            Flexible(
+              child: Text(
+                item['title'] as String,
+                maxLines: _titleLines,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: _titleSize,
+                  fontWeight: FontWeight.w600,
+                  height: 1.2,
+                  color: Theme.of(context).textTheme.bodyMedium?.color,
+                ),
               ),
             ),
           ],

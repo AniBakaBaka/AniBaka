@@ -43,28 +43,33 @@ class BakaApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final appState = AppScope.of(context).appState;
-    return DynamicColorBuilder(
-      builder: (lightDynamic, darkDynamic) => ListenableBuilder(
-        listenable: appState.themeListenable,
-        builder: (context, _) {
-          final useDynamicColor = appState.dynamicColor && !Instances.isTV;
-          final themes = AppTheme.resolve(
-            fontFamily: appState.fontFamily,
-            fontWeight: appState.fontWeight,
-            lightColorScheme: useDynamicColor ? lightDynamic : null,
-            darkColorScheme: useDynamicColor ? darkDynamic : null,
-          );
+    return ListenableBuilder(
+      listenable: appState.themeListenable,
+      builder: (context, _) {
+        final mode = Instances.isTV
+            ? ThemeMode.dark
+            : appState.currentThemeMode;
+        final brightness = switch (mode) {
+          ThemeMode.system => MediaQuery.platformBrightnessOf(context),
+          ThemeMode.light => Brightness.light,
+          ThemeMode.dark => Brightness.dark,
+        };
+        Widget buildApp(ColorScheme? light, ColorScheme? dark) {
           return MaterialApp(
+            // Preserve the active navigator when switching dynamic color on/off.
+            key: GlobalObjectKey(appState),
             debugShowCheckedModeBanner: false,
             scrollBehavior: const AppScrollBehavior(),
             navigatorKey: Instances.navigatorKey,
             onGenerateRoute: buildAppRoute,
             scaffoldMessengerKey: scaffoldMessengerKey,
-            themeMode: Instances.isTV
-                ? ThemeMode.dark
-                : appState.currentThemeMode,
-            theme: themes.light,
-            darkTheme: themes.dark,
+            themeMode: mode,
+            theme: AppTheme.resolve(
+              fontFamily: appState.fontFamily,
+              fontWeight: appState.fontWeight,
+              brightness: brightness,
+              dynamicColorScheme: brightness == Brightness.dark ? dark : light,
+            ),
             home: const MyHomePage(),
             title: 'Baka',
             builder: (context, child) => ListenableBuilder(
@@ -83,8 +88,12 @@ class BakaApp extends StatelessWidget {
               },
             ),
           );
-        },
-      ),
+        }
+
+        return appState.dynamicColor && !Instances.isTV
+            ? DynamicColorBuilder(builder: buildApp)
+            : buildApp(null, null);
+      },
     );
   }
 }

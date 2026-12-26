@@ -102,10 +102,36 @@ class AppRuntime {
     }
   }
 
+  Future<void> _openStorage() async {
+    Directory? directory;
+    if (Instances.isDesktopPlatform) {
+      directory = await Instances.desktopHiveDirectory(const [
+        ...AppStorage.boxNames,
+        'storage_configs',
+      ]);
+      Hive.init(directory.path);
+    } else {
+      await Hive.initFlutter();
+    }
+    _cleanup.add(Hive.close);
+    await AppStorage.init(
+      hiveDirectory: directory,
+      boxes: AppStorage.startupBoxes,
+    );
+  }
+
   Future<void> _initialize() async {
     WidgetsFlutterBinding.ensureInitialized();
-    await Instances.init();
-    await Log.init();
+    // Only desktop storage migration needs preferences before opening Hive.
+    await Future.wait([
+      Instances.init(),
+      Log.init(),
+      if (!Instances.isDesktopPlatform) ...[
+        configurePlatform(),
+        _openStorage(),
+      ],
+      _restoreFont(),
+    ]);
     Log.i(
       'App',
       'Baka ${Instances.appVersion} on ${Platform.operatingSystem} '
@@ -177,21 +203,7 @@ class AppRuntime {
     _cleanup.add(party.dispose);
     _links = WatchPartyLinks(party);
 
-    Directory? directory;
-    if (Instances.isDesktopPlatform) {
-      directory = await Instances.desktopHiveDirectory(const [
-        ...AppStorage.boxNames,
-        'storage_configs',
-      ]);
-      Hive.init(directory.path);
-    } else {
-      await Hive.initFlutter();
-    }
-    _cleanup.add(Hive.close);
-    await AppStorage.init(
-      hiveDirectory: directory,
-      boxes: AppStorage.startupBoxes,
-    );
+    if (Instances.isDesktopPlatform) await _openStorage();
     history = HistoryRepository(account, bangumi);
     collections = CollectionRepository(account, bangumi);
     sourceCatalog = SourceCatalog(Instances.sp);
@@ -205,13 +217,10 @@ class AppRuntime {
     danmaku = DanmakuRepository(api: api);
     downloads = DownloadService(danmaku: danmaku);
     _cleanup.addAll([danmaku.clearCache, downloads.dispose]);
-    await configurePlatform();
-    _cleanup.add(AnimeJaNaiService.instance.close);
-    await AnimeJaNaiService.instance.initialize();
-    try {
-      await AppFonts.restoreImportedFont();
-    } catch (error, stack) {
-      Log.w('Fonts', '无法加载自定义字体', error, stack);
+    if (Instances.isDesktopPlatform) await configurePlatform();
+    if (Platform.isWindows) {
+      _cleanup.add(AnimeJaNaiService.instance.close);
+      await AnimeJaNaiService.instance.initialize();
     }
     appState = AppState(Instances.sp);
     _cleanup.add(appState.dispose);
@@ -227,6 +236,14 @@ class AppRuntime {
         },
       ),
     );
+  }
+
+  static Future<void> _restoreFont() async {
+    try {
+      await AppFonts.restoreImportedFont();
+    } catch (error, stack) {
+      Log.w('Fonts', '无法加载自定义字体', error, stack);
+    }
   }
 
   PlaybackSession createPlayback({

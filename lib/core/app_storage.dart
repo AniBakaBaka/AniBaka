@@ -34,7 +34,6 @@ abstract final class AppStorage {
   /// Opened before the first frame; feature boxes open on first use.
   static const startupBoxes = {
     homeCacheBoxName,
-    bgmCacheBoxName,
     playHistoryBoxName,
     videoProgressBoxName,
   };

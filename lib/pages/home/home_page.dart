@@ -55,7 +55,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _refresh(force: false);
+    _svc.refresh(force: false);
   }
 
   @override
@@ -64,22 +64,13 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-  Future<void> _refresh({bool force = true}) async {
-    await Future.wait([
-      _svc.loadFeed(force: force),
-      if (!Instances.isTV) _svc.loadRank(force: force),
-      if (!Instances.isTV) _svc.loadSwipers(force: force),
-      if (Instances.isDesktopPlatform) _svc.loadSchedule(force: force),
-    ]);
-  }
-
   @override
   Widget build(BuildContext context) {
     if (Instances.isTV) {
       return TvHomePage(svc: _svc);
     }
     if (Instances.isDesktopPlatform) {
-      return WindowsHomePage(svc: _svc, onRefresh: _refresh);
+      return WindowsHomePage(svc: _svc, onRefresh: _svc.refresh);
     }
 
     return DefaultTabController(
@@ -89,7 +80,7 @@ class _HomePageState extends State<HomePage> {
         extendBodyBehindAppBar: true,
         body: RefreshWrapper(
           onLoadMore: _svc.loadMore,
-          onRefresh: _refresh,
+          onRefresh: _svc.refresh,
           loadMoreResetListenable: _svc.filter,
           showInitialIndicator: false,
           child: CustomScrollView(

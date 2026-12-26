@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:ui' show loadFontFromList;
 
 import 'package:baka/app/page_routes.dart';
@@ -19,24 +20,27 @@ class AppFonts {
   static const String defaultFont = 'Noto Serif SC';
   static const String spKey = 'app_font_family';
 
-  static const _builtInFonts = {
-    systemFont: '系统默认',
-    'Noto Sans SC': '思源黑体',
-    'M PLUS Rounded 1c': 'M PLUS 圆体',
-    'Zen Maru Gothic': '禅丸圆体',
-    'Sawarabi Gothic': '早蕨黑体',
-    'Noto Serif SC': '思源宋体',
-    'Sawarabi Mincho': '早蕨明朝体',
-    'ZCOOL KuaiLe': '站酷快乐体',
-    'ZCOOL XiaoWei': '站酷小薇体',
-    'ZCOOL QingKe HuangYou': '站酷庆科黄油体',
-  };
+  // Direct references let the compiler omit the rest of the font catalog.
+  static const _fonts =
+      <String, (String, TextStyle Function({TextStyle? textStyle}))>{
+        'Noto Sans SC': ('思源黑体', GoogleFonts.notoSansSc),
+        'M PLUS Rounded 1c': ('M PLUS 圆体', GoogleFonts.mPlusRounded1c),
+        'Zen Maru Gothic': ('禅丸圆体', GoogleFonts.zenMaruGothic),
+        'Sawarabi Gothic': ('早蕨黑体', GoogleFonts.sawarabiGothic),
+        'Noto Serif SC': ('思源宋体', GoogleFonts.notoSerifSc),
+        'Sawarabi Mincho': ('早蕨明朝体', GoogleFonts.sawarabiMincho),
+        'ZCOOL KuaiLe': ('站酷快乐体', GoogleFonts.zcoolKuaiLe),
+        'ZCOOL XiaoWei': ('站酷小薇体', GoogleFonts.zcoolXiaoWei),
+        'ZCOOL QingKe HuangYou': ('站酷庆科黄油体', GoogleFonts.zcoolQingKeHuangYou),
+      };
 
   static String? _importedFont;
 
-  static Map<String, String> get fontOptions => _importedFont == null
-      ? _builtInFonts
-      : {..._builtInFonts, _importedFont!: '自定义字体'};
+  static Map<String, String> get fontOptions => {
+    systemFont: '系统默认',
+    for (final entry in _fonts.entries) entry.key: entry.value.$1,
+    ?_importedFont: '自定义字体',
+  };
 
   static const String fontScaleKey = 'app_font_scale';
   static const String fontWeightKey = 'app_font_weight';
@@ -52,12 +56,16 @@ class AppFonts {
     '极粗 W900',
   ];
 
-  static bool usesGoogleFont(String family) =>
-      family != systemFont && _builtInFonts.containsKey(family);
+  static TextStyle apply(String family, TextStyle style) => family == systemFont
+      ? style
+      : _fonts[family]?.$2(textStyle: style) ??
+            style.copyWith(fontFamily: family);
 
   static String normalizeFont(String? fontName) =>
       fontName != null &&
-          (_builtInFonts.containsKey(fontName) || fontName == _importedFont)
+          (fontName == systemFont ||
+              _fonts.containsKey(fontName) ||
+              fontName == _importedFont)
       ? fontName
       : defaultFont;
 
@@ -78,7 +86,12 @@ class AppFonts {
     if (await source.length() > 64 * 1024 * 1024) {
       throw const FormatException('字体文件不能超过 64 MB');
     }
-    final bytes = await source.readAsBytes();
+    // An imported CJK font can be tens of megabytes. Read and hash it on
+    // the same worker so the byte buffer is only transferred back once.
+    final (bytes, family) = await Isolate.run(() async {
+      final bytes = await source.readAsBytes();
+      return (bytes, 'baka-custom-${sha256.convert(bytes)}');
+    });
     final data = ByteData.sublistView(bytes);
     const signatures = {0x00010000, 0x4f54544f, 0x74727565};
     if (bytes.length < 12 ||
@@ -87,7 +100,6 @@ class AppFonts {
         12 + 16 * data.getUint16(4) > bytes.length) {
       throw const FormatException('字体文件无效或已损坏');
     }
-    final family = 'baka-custom-${sha256.convert(bytes)}';
     if (family != _importedFont) {
       await loadFontFromList(bytes, fontFamily: family);
     }
@@ -110,28 +122,24 @@ const _pageTransitionsTheme = PageTransitionsTheme(
 );
 
 class AppTheme {
-  static (String, FontWeight, ColorScheme?, ColorScheme?)? _themeKey;
-  static ({ThemeData light, ThemeData dark})? _cachedThemes;
+  static (String, FontWeight, Brightness, ColorScheme?)? _themeKey;
+  static ThemeData? _cachedTheme;
 
-  static ({ThemeData light, ThemeData dark}) resolve({
+  static ThemeData resolve({
     required String fontFamily,
     required FontWeight fontWeight,
-    ColorScheme? lightColorScheme,
-    ColorScheme? darkColorScheme,
+    required Brightness brightness,
+    ColorScheme? dynamicColorScheme,
   }) {
-    final key = (fontFamily, fontWeight, lightColorScheme, darkColorScheme);
-    if (key == _themeKey) return _cachedThemes!;
-    ThemeData build(Brightness brightness, ColorScheme? scheme) => _withFont(
-      _baseTheme(brightness, dynamicColorScheme: scheme),
+    final key = (fontFamily, fontWeight, brightness, dynamicColorScheme);
+    if (key == _themeKey) return _cachedTheme!;
+    final theme = _withFont(
+      _baseTheme(brightness, dynamicColorScheme: dynamicColorScheme),
       fontFamily,
       fontWeight,
     );
-    final themes = (
-      light: build(Brightness.light, lightColorScheme),
-      dark: build(Brightness.dark, darkColorScheme),
-    );
     _themeKey = key;
-    return _cachedThemes = themes;
+    return _cachedTheme = theme;
   }
 
   static ThemeData _withFont(
@@ -140,9 +148,18 @@ class AppTheme {
     FontWeight fontWeight,
   ) {
     var textTheme = base.textTheme;
-    if (fontWeight != FontWeight.w400) {
-      TextStyle? apply(TextStyle? style) =>
-          style?.copyWith(fontWeight: fontWeight);
+    if (fontWeight != FontWeight.w400 ||
+        AppFonts._fonts.containsKey(fontFamily)) {
+      TextStyle? apply(TextStyle? style) {
+        if (style == null) return null;
+        return AppFonts.apply(
+          fontFamily,
+          fontWeight == FontWeight.w400
+              ? style
+              : style.copyWith(fontWeight: fontWeight),
+        );
+      }
+
       textTheme = TextTheme(
         displayLarge: apply(textTheme.displayLarge),
         displayMedium: apply(textTheme.displayMedium),
@@ -160,9 +177,6 @@ class AppTheme {
         labelMedium: apply(textTheme.labelMedium),
         labelSmall: apply(textTheme.labelSmall),
       );
-    }
-    if (AppFonts.usesGoogleFont(fontFamily)) {
-      textTheme = GoogleFonts.getTextTheme(fontFamily, textTheme);
     } else if (fontFamily != AppFonts.systemFont) {
       textTheme = textTheme.apply(fontFamily: fontFamily);
     }
