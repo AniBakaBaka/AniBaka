@@ -7,7 +7,7 @@ import 'package:baka/features/skip/skip_segment_track.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/engine/playback_state.dart';
 import 'package:baka/utils/format_utils.dart';
-import 'package:baka/utils/json_values.dart';
+import 'package:baka/models/playback_episode.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/settings/player_panel.dart';
 
@@ -26,7 +26,7 @@ class _SkipBindingDialogState extends State<_SkipBindingDialog> {
   late final _episode = TextEditingController(
     text: widget.original.episodeId?.toString(),
   );
-  List<Map<String, dynamic>> _episodes = const [];
+  List<BgmEpisode> _episodes = const [];
   bool _busy = false;
   String? _error;
 
@@ -52,7 +52,7 @@ class _SkipBindingDialogState extends State<_SkipBindingDialog> {
         if (episode == null || episode <= 0) {
           throw const FormatException('请输入剧集 ID');
         }
-        if (!_episodes.any((item) => item['id'] == episode)) {
+        if (!_episodes.any((item) => item.id == episode)) {
           final info = await getBgmEpisode(episode);
           if (info['subject_id'] != subject) {
             throw const FormatException('该剧集不属于所选番剧');
@@ -103,9 +103,9 @@ class _SkipBindingDialogState extends State<_SkipBindingDialog> {
                 items: [
                   for (final item in _episodes)
                     DropdownMenuItem(
-                      value: item['id'] as int,
+                      value: item.id,
                       child: Text(
-                        '${item['sort']} · ${trimmed(item['name_cn']) ?? trimmed(item['name']) ?? '未命名分集'}',
+                        '${item.sort} · ${item.name ?? '未命名分集'}',
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),

@@ -220,6 +220,8 @@ class AnimeTitleLogo extends StatelessWidget {
   final int maxLines;
   final double? logoHeight;
   final BoxConstraints? logoConstraints;
+  final Alignment logoAlignment;
+  final TextAlign textAlign;
   final int? memCacheHeight;
 
   const AnimeTitleLogo({
@@ -229,6 +231,8 @@ class AnimeTitleLogo extends StatelessWidget {
     this.maxLines = 2,
     this.logoHeight,
     this.logoConstraints,
+    this.logoAlignment = Alignment.centerLeft,
+    this.textAlign = TextAlign.start,
     this.memCacheHeight,
     super.key,
   });
@@ -240,6 +244,10 @@ class AnimeTitleLogo extends StatelessWidget {
       style: textStyle,
       maxLines: maxLines,
       overflow: TextOverflow.ellipsis,
+      textAlign: textAlign,
+      textHeightBehavior: logoAlignment.y < 0
+          ? const TextHeightBehavior(applyHeightToFirstAscent: false)
+          : null,
     );
     if (logoUrl.isEmpty) return fallback;
     final cacheHeight =
@@ -250,13 +258,13 @@ class AnimeTitleLogo extends StatelessWidget {
     return Container(
       height: logoHeight,
       constraints: logoConstraints,
-      alignment: Alignment.centerLeft,
+      alignment: logoAlignment,
       child: AppNetworkImage(
         key: ValueKey(logoUrl),
         imageUrl: logoUrl,
         memCacheHeight: cacheHeight,
         fit: BoxFit.contain,
-        alignment: Alignment.centerLeft,
+        alignment: logoAlignment,
         placeholder: const SizedBox.shrink(),
         errorWidget: fallback,
       ),

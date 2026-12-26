@@ -11,7 +11,6 @@ import 'package:baka/pages/player/player_page.dart';
 import 'package:baka/pages/search/search_page.dart';
 import 'package:baka/pages/source/source_management_page.dart';
 import 'package:baka/widgets/anime_detail/anime_detail_placeholder.dart';
-import 'package:baka/widgets/platform/tv/tv_anime_detail.dart';
 import 'package:baka/widgets/platform/tv/tv_search_page.dart';
 import 'package:flutter/material.dart';
 
@@ -54,21 +53,12 @@ Route<void>? buildAppRoute(RouteSettings settings) {
 final _desktopFade = CurveTween(curve: Curves.easeInOutCubic);
 
 Route<void> _detailRoute(RouteSettings settings, DetailRouteArgs args) {
-  if (Instances.isTV) {
-    return MaterialPageRoute<void>(
-      settings: settings,
-      builder: (_) => TvAnimeDetailPlaceholder(
-        data: args.data,
-        episodeIndex: args.posIndex,
-      ),
-    );
-  }
   final detail = AnimeDetailPlaceholder(
     data: args.data,
     heroTag: args.heroTag,
     episodeIndex: args.posIndex,
   );
-  if (!Instances.isDesktopPlatform) {
+  if (!Instances.isTV && !Instances.isDesktopPlatform) {
     return AppPageRoute<void>(
       settings: settings,
       origin: args.origin,

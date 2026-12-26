@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:baka/utils/json_values.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 
@@ -39,6 +40,55 @@ class PlaybackEpisode {
     return index >= 0 && index < lines.length && lines[index].isNotEmpty
         ? lines[index]
         : null;
+  }
+}
+
+/// Bangumi 正篇目录本身可供详情页展示，不带播放线路。
+final class BgmEpisode extends PlaybackEpisode {
+  const BgmEpisode({
+    required this.id,
+    required this.sort,
+    this.name,
+    this.airDate,
+    this.overview,
+  }) : super(
+         title: name == null ? '第$sort集' : '第$sort集 $name',
+         lines: const [],
+       );
+
+  factory BgmEpisode.fromJson(Map json) {
+    final sort = json['sort'] as num;
+    return BgmEpisode(
+      id: toInt(json['id']) ?? 0,
+      sort: sort == sort.truncate() ? sort.truncate() : sort,
+      name: trimmed(json['name_cn']) ?? trimmed(json['name']),
+      airDate: trimmed(json['airdate']),
+      overview: trimmed(json['desc']),
+    );
+  }
+
+  final int id;
+  final num sort;
+  final String? name, airDate, overview;
+  int? get number => sort is int && sort > 0 ? sort as int : null;
+}
+
+extension BgmEpisodes on List<BgmEpisode> {
+  /// 按 sort 查找首个匹配。自动绑定跳过区间时，重复集号不能确定唯一剧集。
+  BgmEpisode? byNumber(num? number, {bool unique = false}) {
+    if (number == null) return null;
+    var lo = 0, hi = length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (this[mid].sort < number) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo == length || this[lo].sort != number) return null;
+    if (unique && lo + 1 < length && this[lo + 1].sort == number) return null;
+    return this[lo];
   }
 }
 
@@ -153,10 +203,10 @@ class EpisodeNumbering {
   // 播放请求共享只读剧集目录；目录释放时，对应的索引也可回收。
   static final _catalogs = Expando<EpisodeNumbering>();
   factory EpisodeNumbering.forEpisodes(List<PlaybackEpisode> episodes) =>
-      _catalogs[episodes] ??= EpisodeNumbering(episodes.map((e) => e.title));
+      _catalogs[episodes] ??= EpisodeNumbering._(episodes);
 
-  EpisodeNumbering(Iterable<String> titles)
-    : _numbers = titles.map(parseEpisodeNumber).toList(growable: false) {
+  EpisodeNumbering._(List<PlaybackEpisode> episodes)
+    : _numbers = episodes.map((e) => e is BgmEpisode ? e.number : parseEpisodeNumber(e.title)).toList(growable: false) {
     for (final (index, number) in _numbers.indexed) {
       if (number == null) continue;
       if (_indexByNumber.containsKey(number)) {
@@ -211,18 +261,6 @@ class EpisodeNumbering {
     if (position < 0 || position >= _numbers.length) return null;
     return indexAt(position);
   }
-}
-
-/// Bangumi 分集按数值 `sort` 升序排列。取第一个匹配，保留半集和缺集。
-Map<String, dynamic>? findBgmEpisode(
-  List<Map<String, dynamic>> episodes,
-  int? number,
-) {
-  if (number == null) return null;
-  final i = episodes.lowerBoundBy({'sort': number}, (ep) => ep['sort'] as num);
-  return i < episodes.length && episodes[i]['sort'] == number
-      ? episodes[i]
-      : null;
 }
 
 const _implausibleNumbers = <int>{360, 480, 540, 576, 720, 1080, 1440, 2160};

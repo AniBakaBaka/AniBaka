@@ -1,9 +1,9 @@
 import 'package:baka/models/bgm.dart';
+import 'package:baka/models/playback_episode.dart';
 import 'package:flutter/foundation.dart';
 import 'package:baka/core/app_storage.dart';
 import 'package:baka/utils/title_matcher.dart';
 import 'package:baka/utils/bgm_utils.dart';
-import 'package:baka/utils/json_values.dart';
 import 'package:baka/core/api_transport.dart';
 
 const String _bgmApiBase = 'https://bgm.anibaka.com';
@@ -19,7 +19,7 @@ final _subjectCache = RequestCache<int, Map<String, dynamic>>(
   limit: 32,
   ttl: _bgmCacheTtl,
 );
-final _episodeCache = RequestCache<int, List<Map<String, dynamic>>>(
+final _episodeCache = RequestCache<int, List<BgmEpisode>>(
   limit: 8,
   ttl: _bgmCacheTtl,
 );
@@ -50,7 +50,7 @@ final _searchCache = RequestCache<String, List<BgmInfo>>(
 final _characterRequests = RequestCache<int, List<Map<String, dynamic>>>(
   limit: 0,
 );
-final _personRequests = RequestCache<int, List<Map<String, dynamic>>>(limit: 0);
+final _staffRequests = RequestCache<int, List<BgmStaffMember>>(limit: 0);
 
 /// v0 条目原始响应（含 infobox / tags / rating.count / collection）。
 Map<String, dynamic>? peekBgmSubject(int subjectId) =>
@@ -70,28 +70,26 @@ Future<Map<String, dynamic>> getBgmSubject(
 Future<Map<String, dynamic>> getBgmEpisode(int episodeId) => apiTransport
     .getJson<Map<String, dynamic>>('$_bgmApiBase/v0/episodes/$episodeId');
 
-Future<List<Map<String, dynamic>>> getBgmEpisodes(
-  int subjectId, {
-  bool refresh = false,
-}) {
-  return _episodeCache.get(subjectId, () async {
-    final episodes = <Map<String, dynamic>>[];
-    while (true) {
-      final response = await apiTransport.getJson<Map<String, dynamic>>(
-        '$_bgmApiBase/v0/episodes?subject_id=$subjectId&type=0&limit=200&offset=${episodes.length}',
-        notifyOnError: false,
-      );
-      final page = (response['data'] as List<dynamic>)
-          .cast<Map<String, dynamic>>();
-      episodes.addAll(page);
-      if (page.isEmpty || episodes.length >= (response['total'] as num)) break;
-    }
-    episodes.sort(
-      (left, right) => (left['sort'] as num).compareTo(right['sort'] as num),
-    );
-    return episodes;
-  }, refresh: refresh);
-}
+Future<List<BgmEpisode>> getBgmEpisodes(int subjectId, {bool refresh = false}) =>
+    _episodeCache.get(subjectId, () async {
+      final episodes = <BgmEpisode>[];
+      var ordered = true;
+      while (true) {
+        final response = await apiTransport.getJson<Map<String, dynamic>>(
+          '$_bgmApiBase/v0/episodes?subject_id=$subjectId&type=0&limit=200&offset=${episodes.length}',
+          notifyOnError: false,
+        );
+        final page = response['data'] as List;
+        for (final row in page) {
+          final episode = BgmEpisode.fromJson(row as Map);
+          if (episodes.isNotEmpty && episodes.last.sort > episode.sort) ordered = false;
+          episodes.add(episode);
+        }
+        if (page.isEmpty || episodes.length >= (response['total'] as int)) break;
+      }
+      if (!ordered) episodes.sort((a, b) => a.sort.compareTo(b.sort));
+      return episodes;
+    }, refresh: refresh);
 
 /// 角色响应通常远大于条目本身，只由角色页按需读取，不驻留全局缓存。
 Future<List<Map<String, dynamic>>> getBgmCharacters(int subjectId) =>
@@ -102,45 +100,14 @@ Future<List<Map<String, dynamic>>> getBgmCharacters(int subjectId) =>
       )).cast<Map<String, dynamic>>(),
     );
 
-/// 制作人员按需读取，不驻留全局缓存。
-Future<List<Map<String, dynamic>>> getBgmPersons(
-  int subjectId,
-) => _personRequests.get(subjectId, () async {
-  final json = await apiTransport.getJson<Map<String, dynamic>>(
-    '$_bgmNextBase/p1/subjects/$subjectId/staffs/positions?limit=60&offset=0',
-    notifyOnError: false,
-  );
-  final groups = json['data'] as List<dynamic>? ?? const [];
-  return [
-    for (final group in groups.whereType<Map>()) ..._flattenStaffGroup(group),
-  ];
-});
-
-Iterable<Map<String, dynamic>> _flattenStaffGroup(Map group) sync* {
-  final position = group['position'] as Map?;
-  final positionId = toInt(position?['id']);
-  final relation =
-      trimmed(position?['cn']) ??
-      trimmed(position?['en']) ??
-      trimmed(position?['jp']) ??
-      '';
-  for (final entry in (group['staffs'] as List? ?? const []).whereType<Map>()) {
-    final person = entry['person'] as Map?;
-    if (person == null) continue;
-    yield {
-      'id': person['id'],
-      'name': person['name'],
-      'nameCN': person['nameCN'],
-      'type': person['type'],
-      'info': person['info'],
-      'career': person['career'],
-      'images': person['images'],
-      'relation': relation,
-      'positionId': ?positionId,
-      'eps': entry['appearEps'] ?? '',
-    };
-  }
-}
+Future<List<BgmStaffMember>> getBgmStaff(int subjectId) =>
+    _staffRequests.get(subjectId, () async {
+      final json = await apiTransport.getJson<Map<String, dynamic>>(
+        '$_bgmNextBase/p1/subjects/$subjectId/staffs/positions?limit=60&offset=0',
+        notifyOnError: false,
+      );
+      return parseBgmStaffPositions(json['data'] as List?);
+    });
 
 Future<List<Map<String, dynamic>>> getRelatedAnimeCards(int subjectId) =>
     _relatedCache.get(subjectId, () async {

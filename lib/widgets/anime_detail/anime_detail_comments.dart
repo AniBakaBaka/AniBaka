@@ -6,87 +6,94 @@ import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:baka/widgets/common/refresh.dart';
 import 'package:flutter/material.dart';
 
-/// 评论 Tab — 独立管理评论加载状态
-class AnimeCommentsTab extends StatefulWidget {
-  final int subjectId;
-
-  const AnimeCommentsTab({required this.subjectId, super.key});
-
-  @override
-  State<AnimeCommentsTab> createState() => _AnimeCommentsTabState();
-}
-
 enum _PageState { more, loading, done, failed }
 
-class _AnimeCommentsTabState extends State<AnimeCommentsTab> {
-  List<Map<String, dynamic>> _comments = [];
+/// Each subject has its own list, including when returning to an earlier
+/// subject while its first request is still pending.
+class SubjectCommentsBuilder extends StatefulWidget {
+  SubjectCommentsBuilder({required this.subjectId, required this.builder})
+    : super(key: ValueKey(subjectId));
+
+  final int subjectId;
+  final Widget Function(BuildContext, SubjectCommentsState) builder;
+
+  @override
+  State<SubjectCommentsBuilder> createState() => SubjectCommentsState();
+}
+
+class SubjectCommentsState extends State<SubjectCommentsBuilder> {
+  final items = <Map<String, dynamic>>[];
+  int _total = 0;
+  int get total => _total;
+  bool get loading => _pageState == _PageState.loading;
+  bool get failed => _pageState == _PageState.failed;
+  bool get done => _pageState == _PageState.done;
+  bool get canLoadMore => _pageState == _PageState.more;
   var _pageState = _PageState.more;
 
   @override
   void initState() {
     super.initState();
-    _fetchComments();
+    loadNext();
   }
 
-  @override
-  void didUpdateWidget(covariant AnimeCommentsTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.subjectId != widget.subjectId) {
-      _comments = [];
-      _pageState = _PageState.more;
-      _fetchComments();
-    }
-  }
-
-  Future<void> _fetchComments() async {
-    if (_pageState == _PageState.loading || _pageState == _PageState.done) {
-      return;
-    }
-    final subjectId = widget.subjectId;
-    // Each subject owns its growable list; cached pages remain read-only.
-    final comments = _comments;
+  Future<void> loadNext() async {
+    if (loading || done) return;
     setState(() => _pageState = _PageState.loading);
 
     try {
       final page = await getBgmSubjectComments(
-        subjectId,
-        offset: comments.length,
+        widget.subjectId,
+        offset: items.length,
       );
-      if (!mounted || !identical(comments, _comments)) return;
+      if (!mounted) return;
       setState(() {
-        comments.addAll(page.comments);
-        _pageState = page.comments.isEmpty || comments.length >= page.total
+        items.addAll(page.comments);
+        _total = page.total;
+        _pageState = page.comments.isEmpty || items.length >= page.total
             ? _PageState.done
             : _PageState.more;
       });
     } catch (e) {
-      if (!mounted || !identical(comments, _comments)) return;
+      if (!mounted) return;
       Log.w('Comment', '获取番剧评论失败: $e');
       setState(() => _pageState = _PageState.failed);
     }
   }
 
   @override
+  Widget build(BuildContext context) => widget.builder(context, this);
+}
+
+class AnimeCommentsTab extends StatelessWidget {
+  const AnimeCommentsTab({required this.subjectId, super.key});
+  final int subjectId;
+
+  @override
   Widget build(BuildContext context) {
+    return SubjectCommentsBuilder(subjectId: subjectId, builder: _buildList);
+  }
+
+  Widget _buildList(BuildContext context, SubjectCommentsState page) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (approachesListEnd(notification) && _pageState == _PageState.more) {
-          _fetchComments();
+        if (approachesListEnd(notification) && page.canLoadMore) {
+          page.loadNext();
         }
         return false;
       },
       child: CustomScrollView(
-        key: PageStorageKey(widget.subjectId),
+        key: PageStorageKey(subjectId),
         slivers: [
-          if (_pageState == _PageState.loading && _comments.isEmpty)
+          if (page.loading && page.items.isEmpty)
             const SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.symmetric(vertical: 40),
                 child: Center(child: CircularProgressIndicator()),
               ),
             )
-          else if (_comments.isEmpty && _pageState == _PageState.done)
+          else if (page.items.isEmpty && page.done)
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(4, 24, 4, 0),
               sliver: SliverToBoxAdapter(
@@ -104,11 +111,10 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab> {
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
               sliver: SliverList.builder(
-                itemCount:
-                    _comments.length + (_pageState == _PageState.done ? 0 : 1),
+                itemCount: page.items.length + (page.done ? 0 : 1),
                 itemBuilder: (context, index) {
-                  if (index >= _comments.length) {
-                    return _pageState == _PageState.loading
+                  if (index >= page.items.length) {
+                    return page.loading
                         ? const Padding(
                             padding: EdgeInsets.symmetric(vertical: 16),
                             child: Center(
@@ -123,18 +129,18 @@ class _AnimeCommentsTabState extends State<AnimeCommentsTab> {
                           )
                         : Center(
                             child: TextButton(
-                              onPressed: _fetchComments,
-                              child: Text(
-                                _pageState == _PageState.failed
-                                    ? '加载失败，点击重试'
-                                    : '加载更多',
-                              ),
+                              onPressed: page.loadNext,
+                              child: Text(page.failed ? '加载失败，点击重试' : '加载更多'),
                             ),
                           );
                   }
                   return SubjectCommentCard(
-                    comment: _comments[index],
+                    comment: page.items[index],
                     isDark: isDark,
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
                   );
                 },
               ),

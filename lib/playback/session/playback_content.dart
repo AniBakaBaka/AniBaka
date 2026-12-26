@@ -105,7 +105,7 @@ class PlaybackContent {
     final number = episodeNumbering.numberAt(index);
     if (number == null) return null;
     if (bgmEpisodes.isEmpty) return number;
-    return findBgmEpisode(bgmEpisodes, number) == null ? null : number;
+    return bgmEpisodes.byNumber(number) == null ? null : number;
   }
 
   bool isEpisodeWatched(int index) => history.isEpisodeWatched(
@@ -125,8 +125,8 @@ class PlaybackContent {
   }
 
   /// 源下标 → Bangumi 分集条目；集号对不上时返回 null。
-  Map<String, dynamic>? bgmEpisodeForSource(int index) =>
-      findBgmEpisode(bgmEpisodes, episodeNumbering.numberAt(index));
+  BgmEpisode? bgmEpisodeForSource(int index) =>
+      bgmEpisodes.byNumber(episodeNumbering.numberAt(index));
 
   bool get isLocalSource => request.source == '_local';
   bool get isAdapter {
@@ -149,7 +149,7 @@ class PlaybackContent {
 
   BgmInfo bgmInfo = const BgmInfo();
   Map<String, dynamic>? bgmDetailData;
-  List<Map<String, dynamic>> bgmEpisodes = const [];
+  List<BgmEpisode> bgmEpisodes = const [];
   Future<BgmInfo>? _bgmInfoFuture;
   final _collection = ValueNotifier<AnimeCollection?>(null);
   final _collectionWrites = Lock();
@@ -190,11 +190,8 @@ class PlaybackContent {
   ({int? bgmEpisodeId, String title}) get currentEpisodeInfo {
     final ep = bgmEpisodeForSource(currPlayIndex);
     return (
-      bgmEpisodeId: ep?['id'] as int?,
-      title:
-          trimmed(ep?['name_cn']) ??
-          trimmed(ep?['name']) ??
-          currentEpisodeTitle,
+      bgmEpisodeId: ep?.id,
+      title: ep?.name ?? currentEpisodeTitle,
     );
   }
 

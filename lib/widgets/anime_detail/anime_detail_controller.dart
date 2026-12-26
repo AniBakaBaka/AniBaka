@@ -6,6 +6,7 @@ import 'package:baka/core/app_logger.dart';
 import 'package:baka/models/anime_detail_view_data.dart';
 import 'package:baka/models/bgm.dart';
 import 'package:baka/models/collection.dart';
+import 'package:baka/models/playback_episode.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/services/collection/collection_repository.dart';
 import 'package:baka/utils/toast_utils.dart';
@@ -30,6 +31,10 @@ class AnimeDetailController extends ChangeNotifier {
   Object? _heroTag;
   int _generation = 0;
 
+  late PlaybackRequest _request;
+  Future<PlaybackRequest>? _catalog;
+  PlaybackRequest? _loadedCatalog;
+  List<BgmEpisode> _bgmEpisodes = const [];
   late BgmInfo _bgmInfo;
   Map<String, dynamic>? _bgmData;
   Map<String, dynamic>? _anibakaData;
@@ -39,16 +44,14 @@ class AnimeDetailController extends ChangeNotifier {
   AsyncSnapshot<AnimeCollection?> _collectionSnapshot =
       const AsyncSnapshot.waiting();
 
-  Map get data => _data;
-  BgmInfo get bgmInfo => _bgmInfo;
+  PlaybackRequest get request => _request;
+  PlaybackRequest? get catalog => _loadedCatalog;
+  List<BgmEpisode> get bgmEpisodes => _bgmEpisodes;
   int? get subjectId => _bgmInfo.subjectId;
   int? get validPostId => AnimeCollection.postIdFrom(_data);
-  Map<String, dynamic>? get bgmData => _bgmData;
-  Map<String, dynamic>? get anibakaData => _anibakaData;
   int get generation => _generation;
   bool get isBangumiCollectionMode => collections.isBangumiMode;
 
-  Future<BgmInfo> get subjectFuture => _subjectFuture;
   AsyncSnapshot<AnimeCollection?> get collectionSnapshot => _collectionSnapshot;
 
   AnimeDetailViewData get detail => _cachedDetail ??= AnimeDetailViewData.from(
@@ -74,6 +77,10 @@ class AnimeDetailController extends ChangeNotifier {
     _generation++;
     _data = data;
     _heroTag = heroTag;
+    _request = PlaybackRequest.fromMap(data);
+    _catalog = null;
+    _loadedCatalog = _request.episodes.isEmpty ? null : _request;
+    _bgmEpisodes = const [];
     _bgmInfo = BgmInfo.fromData(data);
     final id = _bgmInfo.subjectId;
     _anibakaData = id == null ? null : AniBakaApi.peekAnimeDetail(id);
@@ -138,7 +145,10 @@ class AnimeDetailController extends ChangeNotifier {
         postId: validPostId,
       );
       if (generation == _generation) {
-        _collectionSnapshot = AsyncSnapshot.withData(ConnectionState.done, item);
+        _collectionSnapshot = AsyncSnapshot.withData(
+          ConnectionState.done,
+          item,
+        );
         notifyListeners();
       }
     } catch (error) {
@@ -158,36 +168,58 @@ class AnimeDetailController extends ChangeNotifier {
     return _fetchCollection(_generation);
   }
 
-  /// 构建附加当前详情元数据（BGM ID、封面、Logo、NSFW）的播放请求。
+  /// 目录只供展示。Bangumi 分集没有播放线路，不能作为已匹配的源传给播放器。
+  Future<PlaybackRequest> loadEpisodes() {
+    final generation = _generation;
+    return _catalog ??= _loadEpisodes(generation, _request).then((result) {
+      if (generation == _generation && _loadedCatalog == null) {
+        _loadedCatalog = result;
+        notifyListeners();
+      }
+      return result;
+    });
+  }
+
+  void retryEpisodes() => _catalog = null;
+
+  Future<PlaybackRequest> _loadEpisodes(
+    int generation,
+    PlaybackRequest base,
+  ) async {
+    final id = (await _subjectFuture).subjectId;
+    if (id == null || generation != _generation) return base;
+    try {
+      final rows = await getBgmEpisodes(id);
+      if (generation != _generation) return base;
+      _bgmEpisodes = rows;
+      if (base.episodes.isNotEmpty) return base;
+      return base.copyWith(episodes: rows);
+    } catch (error) {
+      if (base.episodes.isEmpty) rethrow;
+      Log.w(logTag, '获取分集资料失败，保留原播放目录: $error');
+      return base;
+    }
+  }
+
   PlaybackRequest buildPlaybackRequest({
-    PlaybackRequest? base,
     int? episodeIndex,
     int? episodeNumber,
-    bool clearResumeNext = false,
-    bool includeBgmDetailData = false,
-  }) {
-    final updates = <String, dynamic>{
-      if (clearResumeNext) ...{
+    bool explicitSelection = false,
+  }) => _request.copyWith(
+    episodeIndex: episodeIndex,
+    metadataUpdates: {
+      if (explicitSelection) ...{
         'episodeNumber': episodeNumber,
         'resumeNextEpisode': false,
       },
       'nsfw': detail.nsfw,
-      if (subjectId != null) 'bgmId': subjectId,
-      if (_bgmInfo.score != null) 'score': _bgmInfo.score,
-      if (_bgmInfo.imageUrl != null) 'bgmImageUrl': _bgmInfo.imageUrl,
-      if (includeBgmDetailData && _bgmData != null) 'bgmDetailData': _bgmData,
+      'bgmId': ?subjectId,
+      'score': ?_bgmInfo.score,
+      'bgmImageUrl': ?_bgmInfo.imageUrl,
+      'bgmDetailData': ?_bgmData,
       if (detail.logoUrl.isNotEmpty) 'logoUrl': detail.logoUrl,
-    };
-    if (base != null) {
-      return base.copyWith(
-        episodeIndex: episodeIndex,
-        metadataUpdates: updates,
-      );
-    }
-    final request = PlaybackRequest.fromMap(_data, metadataUpdates: updates);
-    if (episodeIndex != null) request.episodeIndex = episodeIndex;
-    return request;
-  }
+    },
+  );
 
   /// 应用收藏状态变更（新增/更新/删除），并统一同步本地状态与提示。
   Future<void> applyCollectionStatus(CollectionStatus? target) async {
@@ -247,10 +279,10 @@ class AnimeDetailController extends ChangeNotifier {
     return getBgmCharacters(id);
   }
 
-  Future<List<Map<String, dynamic>>> loadStaff() async {
+  Future<List<BgmStaffMember>> loadStaff() async {
     final id = (await _subjectFuture).subjectId;
     if (id == null) return const [];
-    return getBgmPersons(id);
+    return getBgmStaff(id);
   }
 
   @override

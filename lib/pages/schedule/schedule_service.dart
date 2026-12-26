@@ -3,7 +3,6 @@ import 'package:baka/api/bgm.dart';
 import 'package:baka/core/api_transport.dart';
 import 'package:baka/core/app_logger.dart';
 import 'package:baka/models/anime_schedule.dart';
-import 'package:baka/utils/json_values.dart';
 
 class ScheduleService {
   const ScheduleService({this._api});
@@ -53,17 +52,12 @@ class ScheduleService {
     final episodes = await getBgmEpisodes(id, refresh: refresh);
     final labels = <String, StringBuffer>{};
     for (final episode in episodes) {
-      final date = episode['airdate'] as String;
-      if (date.compareTo(start) < 0 || date.compareTo(end) > 0) continue;
+      final date = episode.airDate;
+      if (date == null || date.compareTo(start) < 0 || date.compareTo(end) > 0) continue;
       final label = labels.putIfAbsent(date, StringBuffer.new);
       if (label.isNotEmpty) label.writeln();
-      final sort = episode['sort'] as num;
-      if (sort > 0) {
-        label.write('第 ${sort == sort.round() ? sort.toInt() : sort} 话 · ');
-      }
-      label.write(
-        trimmed(episode['name_cn']) ?? trimmed(episode['name']) ?? '本集标题待公布',
-      );
+      if (episode.sort > 0) label.write('第 ${episode.sort} 话 · ');
+      label.write(episode.name ?? '本集标题待公布');
     }
     return {
       for (final entry in labels.entries) entry.key: entry.value.toString(),

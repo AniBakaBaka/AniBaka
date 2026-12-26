@@ -9,14 +9,12 @@ class AnimeDetailRelatedSection extends StatefulWidget {
   const AnimeDetailRelatedSection({
     required this.subjectId,
     required this.onAnimeTap,
-    this.padding,
     this.tvFocusable = false,
     super.key,
   });
 
   final int subjectId;
   final ValueChanged<Map<String, dynamic>> onAnimeTap;
-  final EdgeInsetsGeometry? padding;
   final bool tvFocusable;
 
   @override
@@ -50,57 +48,63 @@ class _AnimeDetailRelatedSectionState extends State<AnimeDetailRelatedSection> {
               child: Center(child: CircularProgressIndicator()),
             );
           }
+          final tv = widget.tvFocusable;
           if (snapshot.hasError) {
-            if (widget.tvFocusable) {
-              return Padding(
-                padding: widget.padding ?? EdgeInsets.zero,
-                child: TvFocusableChip(
-                  label: '关联条目加载失败，点击重试',
-                  icon: Icons.refresh_rounded,
-                  fontSize: 14,
-                  onPressed: () => setState(
-                    () => _items = getRelatedAnimeCards(widget.subjectId),
-                  ),
-                ),
-              );
-            }
-            return const Center(child: Text('相关动画加载失败'));
+            void retry() =>
+                setState(() => _items = getRelatedAnimeCards(widget.subjectId));
+            return Center(
+              child: tv
+                  ? TvFocusableChip(
+                      label: '相关动画加载失败，重试',
+                      icon: Icons.refresh_rounded,
+                      onPressed: retry,
+                    )
+                  : TextButton(
+                      onPressed: retry,
+                      child: const Text('相关动画加载失败，重试'),
+                    ),
+            );
           }
           final items = contentFilter.visibleItems(snapshot.data!);
-          if (items.isEmpty) {
-            return Padding(
-              padding: widget.padding ?? EdgeInsets.zero,
-              child: widget.tvFocusable
-                  ? const Text('暂无相关动画')
-                  : const Center(child: Text('暂无相关动画')),
+          if (items.isEmpty) return const Center(child: Text('暂无相关动画'));
+          Widget item(BuildContext context, int i) {
+            void open() => widget.onAnimeTap(items[i]);
+            final card = IgnorePointer(
+              child: PostCard(items[i], useCoverHero: !tv, onTap: open),
+            );
+            return tv
+                ? TvFocusable(
+                    onPressed: open,
+                    child: SizedBox(width: 140, child: card),
+                  )
+                : InkWell(
+                    onTap: open,
+                    borderRadius: BorderRadius.circular(12),
+                    child: card,
+                  );
+          }
+
+          if (!tv) {
+            return GridView.builder(
+              padding: const EdgeInsets.all(16),
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 192,
+                childAspectRatio: .57,
+                crossAxisSpacing: 14,
+                mainAxisSpacing: 16,
+              ),
+              itemCount: items.length,
+              itemBuilder: item,
             );
           }
           return SizedBox(
-            height: 260,
+            height: 268,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              padding: widget.padding,
+              padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 10),
               itemCount: items.length,
               separatorBuilder: (_, _) => const SizedBox(width: 14),
-              itemBuilder: (context, index) {
-                final item = items[index];
-                final card = SizedBox(
-                  width: 140,
-                  child: PostCard(
-                    item,
-                    useCoverHero: !widget.tvFocusable,
-                    onTap: () => widget.onAnimeTap(item),
-                  ),
-                );
-                if (!widget.tvFocusable) return card;
-                return TvFocusable(
-                  onPressed: () => widget.onAnimeTap(item),
-                  borderRadius: BorderRadius.circular(12),
-                  focusScale: 1.06,
-                  focusBorderWidth: 2.5,
-                  child: IgnorePointer(child: card),
-                );
-              },
+              itemBuilder: item,
             ),
           );
         },

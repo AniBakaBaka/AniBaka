@@ -1,3 +1,5 @@
+import 'package:collection/collection.dart';
+
 import 'package:baka/utils/json_values.dart';
 import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/utils/reg_utils.dart';
@@ -156,4 +158,137 @@ Iterable<Map<String, dynamic>> convertBgmSubjectsToAppFormat(
       },
     };
   }
+}
+
+typedef BgmStaffMember = ({
+  String displayName,
+  String originalName,
+  int type,
+  String info,
+  List<String> relations,
+  String imageUrl,
+  String epsText,
+});
+
+/// 解析 Bangumi `/staffs/positions` 分组列表并按职位优先级合并同一人。
+List<BgmStaffMember> parseBgmStaffPositions(List<dynamic>? groups) =>
+    mergeBgmStaff([
+      for (final group in (groups ?? const []).whereType<Map>())
+        ..._flattenStaffGroup(group),
+    ]);
+
+Iterable<Map<String, dynamic>> _flattenStaffGroup(Map group) sync* {
+  final position = group['position'] as Map?;
+  final positionId = toInt(position?['id']);
+  final relation =
+      trimmed(position?['cn']) ??
+      trimmed(position?['en']) ??
+      trimmed(position?['jp']) ??
+      '';
+  for (final entry in (group['staffs'] as List? ?? const []).whereType<Map>()) {
+    final person = entry['person'] as Map?;
+    if (person == null) continue;
+    yield {
+      'id': person['id'],
+      'name': person['name'],
+      'nameCN': person['nameCN'],
+      'type': person['type'],
+      'info': person['info'],
+      'career': person['career'],
+      'images': person['images'],
+      'relation': relation,
+      'positionId': ?positionId,
+      'eps': entry['appearEps'] ?? '',
+    };
+  }
+}
+
+/// A person can have one row per role. Preserve credit order within each rank.
+List<BgmStaffMember> mergeBgmStaff(List<Map<String, dynamic>> rows) {
+  final groups = <Object, List<Map<String, dynamic>>>{};
+  for (final row in rows) {
+    final name = trimmed(row['name']) ?? trimmed(row['nameCN']);
+    if (name == null) continue;
+    final id = toInt(row['id']) ?? 0;
+    (groups[id > 0 ? id : name] ??= []).add(row);
+  }
+
+  BgmStaffMember member(List<Map<String, dynamic>> credits) {
+    String firstText(String key) =>
+        credits.map((row) => trimmed(row[key])).nonNulls.firstOrNull ?? '';
+    final name =
+        trimmed(credits.first['name']) ?? trimmed(credits.first['nameCN'])!;
+    final display = firstText('nameCN');
+    final relations = {for (final row in credits) ?trimmed(row['relation'])};
+    final images = credits.map((row) => row['images']).whereType<Map>();
+    final episodes = credits.map(
+      (row) => switch (row['eps']) {
+        final List values => values.map(trimmed).nonNulls.join(', '),
+        final String value => value.trim(),
+        _ => '',
+      },
+    );
+    return (
+      displayName: display.isEmpty ? name : display,
+      originalName: display.isEmpty || display == name ? '' : name,
+      type: toInt(credits.first['type']) ?? 1,
+      info: firstText('info'),
+      relations: relations.toList(growable: false),
+      imageUrl:
+          images
+              .map(
+                (image) =>
+                    trimmed(image['large']) ??
+                    trimmed(image['medium']) ??
+                    trimmed(image['grid']),
+              )
+              .nonNulls
+              .firstOrNull ??
+          '',
+      epsText: episodes.firstWhereOrNull((text) => text.isNotEmpty) ?? '',
+    );
+  }
+
+  final staff = groups.values.map(member).toList();
+  mergeSort(
+    staff,
+    compare: (a, b) =>
+        _staffPriority(a.relations).compareTo(_staffPriority(b.relations)),
+  );
+  return staff;
+}
+
+const _staffRolePriority = <String, int>{
+  '动画制作': 0,
+  '原作': 1,
+  '总导演': 2,
+  '导演': 3,
+  '系列构成': 4,
+  '脚本': 5,
+  '人物设定': 6,
+  '人物原案': 7,
+  '音乐': 8,
+  '音乐制作': 9,
+  '总作画监督': 10,
+  '作画监督': 11,
+  '美术监督': 12,
+  '色彩设计': 13,
+  '摄影监督': 14,
+  '音响监督': 15,
+  '剪辑': 16,
+  '总制片人': 17,
+  '执行制片人': 18,
+  '制片人': 19,
+  '企画': 20,
+  '分镜': 21,
+  '演出': 22,
+};
+
+int _staffPriority(List<String> relations) {
+  var best = 100;
+  for (final relation in relations) {
+    final rank = _staffRolePriority[relation];
+    if (rank != null && rank < best) best = rank;
+  }
+  return best;
 }

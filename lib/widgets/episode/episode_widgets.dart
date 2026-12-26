@@ -96,7 +96,7 @@ class EpisodeStillCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final detail = findBgmEpisode(content.bgmEpisodes, number);
+    final detail = content.bgmEpisodes.byNumber(number);
     final name = resolveEpisodeDisplayMeta(bgmEpisode: detail).name;
     final title = number != null && name != null
         ? '${number.toString().padLeft(2, '0')}  $name'
@@ -229,20 +229,15 @@ typedef EpisodeDisplayMeta = ({
 });
 
 EpisodeDisplayMeta resolveEpisodeDisplayMeta({
-  Map<String, dynamic>? bgmEpisode,
+  BgmEpisode? bgmEpisode,
   Map<String, dynamic>? still,
   bool preferStillName = false,
 }) => (
   name: preferStillName
-      ? (trimmed(still?['name']) ??
-            trimmed(bgmEpisode?['name_cn']) ??
-            trimmed(bgmEpisode?['name']))
-      : (trimmed(bgmEpisode?['name_cn']) ??
-            trimmed(bgmEpisode?['name']) ??
-            trimmed(still?['name'])),
-  airDate:
-      trimmed(bgmEpisode?['airdate']) ?? trimmed(still?['air_date']) ?? '',
-  overview: trimmed(still?['overview']) ?? trimmed(bgmEpisode?['desc']),
+      ? (trimmed(still?['name']) ?? bgmEpisode?.name)
+      : (bgmEpisode?.name ?? trimmed(still?['name'])),
+  airDate: bgmEpisode?.airDate ?? trimmed(still?['air_date']) ?? '',
+  overview: trimmed(still?['overview']) ?? bgmEpisode?.overview,
 );
 
 String? resolveEpisodeStillUrl(

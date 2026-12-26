@@ -72,7 +72,9 @@ class _TvFocusableState extends State<TvFocusable> {
       child: GestureDetector(
         onTap: widget.onPressed,
         child: AnimatedContainer(
-          duration: _focusAnimDuration,
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : _focusAnimDuration,
           curve: Curves.easeOutCubic,
           transform: widget.focusScale != 1
               ? Matrix4.diagonal3Values(scale, scale, 1)
@@ -128,7 +130,9 @@ class TvFocusableChip extends StatelessWidget {
       focusScale: 1.08,
       enableGlow: false,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 160),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
         decoration: BoxDecoration(
           color: isSelected

@@ -5,7 +5,6 @@ import 'package:baka/utils/bgm_utils.dart';
 import 'package:baka/utils/format_utils.dart';
 import 'package:baka/widgets/common/app_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 String _voiceActorNames(Map<String, dynamic> character) =>
     (character['actors'] as List? ?? const [])
@@ -78,7 +77,7 @@ class CharacterCard extends StatelessWidget {
     final role = character['relation'] as String;
     final voiceActor = _voiceActorNames(character);
     final images = character['images'] as Map<String, dynamic>?;
-    final imageUrl = images == null ? '' : images['large'] as String;
+    final imageUrl = images?['large'] as String? ?? '';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -146,141 +145,11 @@ class CharacterCard extends StatelessWidget {
   }
 }
 
-/// 角色 Tab 的网格布局
-class CharactersSection extends StatefulWidget {
-  final int subjectId;
-
-  const CharactersSection({required this.subjectId, super.key});
-
-  @override
-  State<CharactersSection> createState() => _CharactersSectionState();
-}
-
-class _CharactersSectionState extends State<CharactersSection> {
-  late Future<List<Map<String, dynamic>>> _characters = getBgmCharacters(
-    widget.subjectId,
-  );
-
-  @override
-  void didUpdateWidget(covariant CharactersSection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.subjectId != widget.subjectId) {
-      _characters = getBgmCharacters(widget.subjectId);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<List<Map<String, dynamic>>>(
-      future: _characters,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return Center(
-            child: TextButton(
-              onPressed: () => setState(() {
-                _characters = getBgmCharacters(widget.subjectId);
-              }),
-              child: const Text('角色加载失败，点击重试'),
-            ),
-          );
-        }
-        final characters = snapshot.data!;
-        if (characters.isEmpty) return const Center(child: Text('暂无角色信息'));
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final columns = math.max(
-              3,
-              ((constraints.maxWidth - 8) / 120).floor(),
-            );
-            final width =
-                (constraints.maxWidth - 8 - 12 * (columns - 1)) / columns;
-            final textScaler = MediaQuery.textScalerOf(context);
-            return GridView.builder(
-              key: PageStorageKey(widget.subjectId),
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 16),
-              physics: const BouncingScrollPhysics(),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: columns,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 24,
-                mainAxisExtent:
-                    width * 4 / 3 +
-                    18 +
-                    (textScaler.scale(13) * 1.2).ceilToDouble() +
-                    (textScaler.scale(11) * 1.2).ceilToDouble() +
-                    (textScaler.scale(10) * 1.2).ceilToDouble(),
-              ),
-              itemCount: characters.length,
-              itemBuilder: (context, index) {
-                final character = characters[index];
-                return GestureDetector(
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    showModalBottomSheet(
-                      context: context,
-                      isScrollControlled: true,
-                      backgroundColor: Colors.transparent,
-                      barrierColor: Colors.black.withValues(alpha: 0.8),
-                      builder: (_) =>
-                          _CharacterDetailSheet(character: character),
-                    );
-                  },
-                  behavior: HitTestBehavior.opaque,
-                  child: CharacterCard(character: character),
-                );
-              },
-            );
-          },
-        );
-      },
-    );
-  }
-}
-
-/// 角色详情 + 评论底部弹窗
-class _CharacterDetailSheet extends StatelessWidget {
-  final Map<String, dynamic> character;
-
-  const _CharacterDetailSheet({required this.character});
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return DraggableScrollableSheet(
-      initialChildSize: 0.85,
-      minChildSize: 0.5,
-      maxChildSize: 0.95,
-      snap: true,
-      builder: (context, scrollController) => Container(
-        decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF121212) : const Color(0xFFF9F9F9),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: CharacterDetailContent(
-          character: character,
-          scrollController: scrollController,
-          showDragHandle: true,
-        ),
-      ),
-    );
-  }
-}
-
 /// 角色详情 + 评论内容主体（供移动端底部弹窗与 TV 弹窗共用）。
 class CharacterDetailContent extends StatefulWidget {
   final Map<String, dynamic> character;
-  final ScrollController? scrollController;
-  final bool showDragHandle;
 
-  const CharacterDetailContent({
-    required this.character,
-    this.scrollController,
-    this.showDragHandle = false,
-    super.key,
-  });
+  const CharacterDetailContent({required this.character, super.key});
 
   @override
   State<CharacterDetailContent> createState() => _CharacterDetailContentState();
@@ -297,25 +166,8 @@ class _CharacterDetailContentState extends State<CharacterDetailContent> {
     final textColor = isDark ? Colors.white : Colors.black87;
 
     return CustomScrollView(
-      controller: widget.scrollController,
-      physics: const BouncingScrollPhysics(),
+      primary: true,
       slivers: [
-        if (widget.showDragHandle)
-          SliverToBoxAdapter(
-            child: Center(
-              child: Container(
-                margin: const EdgeInsets.only(top: 12, bottom: 24),
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: fgColor.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-          )
-        else
-          const SliverToBoxAdapter(child: SizedBox(height: 8)),
         FutureBuilder<Map<String, dynamic>>(
           future: _info,
           builder: (context, snapshot) {
@@ -428,7 +280,7 @@ class _CharacterDetailContentState extends State<CharacterDetailContent> {
     final commentCount = detail?['comment'] as int? ?? 0;
     final infoStr = (detail?['info'] as String? ?? '').trim();
     final images = (detail ?? character)['images'] as Map<String, dynamic>?;
-    final imageUrl = images == null ? '' : images['large'] as String;
+    final imageUrl = images?['large'] as String? ?? '';
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -448,8 +300,8 @@ class _CharacterDetailContentState extends State<CharacterDetailContent> {
             ),
             child: BgmNetImage(
               url: imageUrl,
-              width: 110,
-              height: 154,
+              width: MediaQuery.sizeOf(context).width < 420 ? 76 : 110,
+              height: MediaQuery.sizeOf(context).width < 420 ? 108 : 154,
               borderRadius: 16,
               proxyWidth: 240,
             ),

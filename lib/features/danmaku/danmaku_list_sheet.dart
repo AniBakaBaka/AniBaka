@@ -315,10 +315,7 @@ class _DanmakuListSheetState extends State<DanmakuListSheet> {
     if (subject != null) {
       _episodes ??= getBgmEpisodes(subject.subjectId!).then(
         (episodes) => [
-          for (final ep in episodes)
-            if (ep['sort'] case final num sort
-                when sort > 0 && sort == sort.truncate())
-              sort.toInt(),
+          for (final ep in episodes) ?ep.number,
         ],
       )..ignore();
     }

@@ -568,9 +568,9 @@ void main() {
       addTearDown(content.dispose);
       expect(await content.prepareCatalog(), isTrue);
       expect(paths, isEmpty);
-      content.bgmEpisodes = [
-        {'id': 107, 'sort': 7, 'name': 'Seven'},
-        {'id': 109, 'sort': 9, 'name_cn': '第九话'},
+      content.bgmEpisodes = const [
+        BgmEpisode(id: 107, sort: 7, name: 'Seven'),
+        BgmEpisode(id: 109, sort: 9, name: '第九话'),
       ];
       expect(content.currentEpisodeInfo, (bgmEpisodeId: 109, title: '第九话'));
       expect(content.currentMediaInfo.episodeNumber, 9);

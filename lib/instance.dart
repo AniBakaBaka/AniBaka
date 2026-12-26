@@ -18,7 +18,11 @@ class Instances {
 
   static bool isTV = false;
 
-  static bool get isDesktopPlatform => Platform.isWindows || Platform.isMacOS;
+  @visibleForTesting
+  static bool? desktopPlatformOverride;
+
+  static bool get isDesktopPlatform =>
+      desktopPlatformOverride ?? (Platform.isWindows || Platform.isMacOS);
 
   static Future<void> init() async {
     final preferences = SharedPreferences.getInstance();

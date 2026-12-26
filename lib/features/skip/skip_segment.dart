@@ -336,15 +336,3 @@ final _episodeNumber = RegExp(
   r'^(?:第\s*(\d+(?:\.\d+)?)\s*[集话話]|(?:EP?\.?|Episode)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?))$',
   caseSensitive: false,
 );
-
-int? matchSkipEpisode(String title, List<Map<String, dynamic>> episodes) {
-  final value = skipEpisodeNumber(title);
-  if (value == null) return null;
-  int? match;
-  for (final episode in episodes) {
-    if (episode['type'] != 0 || episode['sort'] != value) continue;
-    if (match != null) return null;
-    match = episode['id'] as int;
-  }
-  return match;
-}

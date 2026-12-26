@@ -14,6 +14,7 @@ import 'package:baka/features/enhancement/animejanai_playback.dart';
 import 'package:baka/features/skip/skip_coordinator.dart';
 import 'package:baka/features/skip/skip_segment.dart';
 import 'package:baka/features/watch_party/watch_party_service.dart';
+import 'package:baka/models/playback_episode.dart';
 import 'package:baka/models/playback_request.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/engine/playback_state.dart';
@@ -533,14 +534,13 @@ class PlaybackSession extends ChangeNotifier {
   ) async {
     final subjectId = skip.subjectId;
     if (subjectId == null || skips.context?.bound == true) return;
-    if (skipEpisodeNumber(content.currentEpisodeTitle) == null) return;
+    final number = skipEpisodeNumber(content.currentEpisodeTitle);
+    if (number == null) return;
     try {
-      final episodeId = matchSkipEpisode(
-        content.currentEpisodeTitle,
-        content.bgmInfo.subjectId == subjectId && content.bgmEpisodes.isNotEmpty
-            ? content.bgmEpisodes
-            : await getBgmEpisodes(subjectId),
-      );
+      final episodes = content.bgmInfo.subjectId == subjectId && content.bgmEpisodes.isNotEmpty
+          ? content.bgmEpisodes
+          : await getBgmEpisodes(subjectId);
+      final episodeId = episodes.byNumber(number, unique: true)?.id;
       if (episodeId != null &&
           !operation.isCancelled &&
           identical(skip, skips.context)) {
