@@ -13,12 +13,13 @@ enum PlayerLevel {
   double valueIn(PlaybackController controller, PlayerOverlayState overlay) =>
       this == volume ? controller.volume.value : overlay.brightness;
 
-  double get maxValue => 1.0;
+  double get maxValue => this == volume ? maxPlayerVolume : 1.0;
 }
 
 const _animation = Duration(milliseconds: 200);
 const _toastWidth = 112.0;
 const _toastGap = 8.0;
+const _boostColor = Color(0xFFFFB74D);
 const _indicatorShadow = [Shadow(color: Colors.black54, blurRadius: 4)];
 const _textStyle = TextStyle(
   color: Colors.white,
@@ -186,7 +187,8 @@ class PlayerGestureFeedback extends StatelessWidget {
         .clamp(0.0, level.maxValue)
         .toDouble();
     final isVolume = level == PlayerLevel.volume;
-    const accent = Colors.white;
+    final boosted = isVolume && value > 1.0;
+    final accent = boosted ? _boostColor : Colors.white;
     final icon = isVolume
         ? switch (value) {
             <= 0 => Icons.volume_off_rounded,
@@ -226,7 +228,19 @@ class PlayerGestureFeedback extends StatelessWidget {
                         ),
                       ),
                     ),
-
+                    if (boosted)
+                      FractionallySizedBox(
+                        alignment: Alignment.bottomCenter,
+                        heightFactor: (value - 1.0).clamp(0.0, 1.0),
+                        child: const DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: _boostColor,
+                            borderRadius: BorderRadius.vertical(
+                              top: Radius.circular(3),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),

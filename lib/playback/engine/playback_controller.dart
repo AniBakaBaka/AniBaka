@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart' show VideoController;
@@ -25,6 +26,7 @@ class PlaybackController {
 
   final NativePlayerHook? nativeHook;
   static const _timelineIntervalMs = 250;
+  static const _systemVolumeEchoWindow = Duration(milliseconds: 300);
 
   Player? _player;
   final _playerLock = Lock();
@@ -64,6 +66,10 @@ class PlaybackController {
   final videoOutput = ValueNotifier<VideoController?>(null);
 
   StreamSubscription<double>? _systemVolume;
+  double? _lastSystemVolume;
+  double _lastMpvVolume = 100.0;
+  int _systemVolumeWritesInFlight = 0;
+  Timer? _systemVolumeEchoTimer;
 
   VoidCallback? onCompleted;
 
@@ -114,9 +120,7 @@ class PlaybackController {
       preferences.value = loaded;
     }
     if (_usesSystemVolume) {
-      _systemVolume ??= FlutterVolumeController.addListener((value) {
-        if (!_disposed) volume.value = value.clamp(0.0, 1.0);
-      });
+      _systemVolume ??= FlutterVolumeController.addListener(_onSystemVolume);
     }
     if (!_disposed) await _createPlayer(preferences.value.videoRenderer);
   }
@@ -196,7 +200,14 @@ class PlaybackController {
         ]);
       }
       await _syncProperties(buildPlayerProperties(videoRenderer: renderer));
-
+      _lastMpvVolume = 100.0;
+      final initialMpvVolume = resolvePlayerVolume(
+        volume.value,
+        usesSystemVolume: _usesSystemVolume,
+      ).mpvVolume;
+      if (initialMpvVolume != 100.0) {
+        await _applyMpvVolume(initialMpvVolume, player: player);
+      }
     } catch (_) {
       await _releasePlayer();
       rethrow;
@@ -431,19 +442,72 @@ class PlaybackController {
     }
   }
 
+  void _onSystemVolume(double systemLevel) {
+    if (_disposed) return;
+    final system = systemLevel.clamp(0.0, 1.0).toDouble();
+    if (_systemVolumeWritesInFlight > 0 || _systemVolumeEchoTimer != null) {
+      return;
+    }
+    _lastSystemVolume = system;
+    final current = volume.value;
+    if (current > 1.0) {
+      // 系统音量仍处于满格时保留软件增益；用户按实体音量减键时退出增益。
+      if (system >= 1.0 - 1e-6) return;
+      volume.value = system;
+      unawaited(_applyMpvVolume(100.0));
+      return;
+    }
+    if (current != system) {
+      volume.value = system;
+    }
+  }
+
   Future<void> setVolume(double value) async {
-    final next = value.clamp(0.0, 1.0);
+    final next = value.clamp(0.0, maxPlayerVolume).toDouble();
     if (_disposed || volume.value == next) return;
     volume.value = next;
-    if (_usesSystemVolume) {
+    final resolved = resolvePlayerVolume(
+      next,
+      usesSystemVolume: _usesSystemVolume,
+    );
+    await Future.wait([
+      if (resolved.systemVolume case final system?
+          when _lastSystemVolume != system)
+        _applySystemVolume(system),
+      _applyMpvVolume(resolved.mpvVolume),
+    ]);
+  }
+
+  Future<void> _applySystemVolume(double system) async {
+    _lastSystemVolume = system;
+    _systemVolumeWritesInFlight++;
+    _systemVolumeEchoTimer?.cancel();
+    _systemVolumeEchoTimer = null;
+    try {
       await Future.wait([
         if (FlutterVolumeController.showSystemUI)
           FlutterVolumeController.updateShowSystemUI(false),
-        FlutterVolumeController.setVolume(next),
+        FlutterVolumeController.setVolume(system),
       ]);
-    } else {
-      await _player?.setVolume(next * 100);
+    } on PlatformException catch (error) {
+      _lastSystemVolume = null;
+      Log.w('Player', '调整系统音量失败: ${error.message ?? error}');
+    } finally {
+      _systemVolumeWritesInFlight--;
+      if (!_disposed && _systemVolumeWritesInFlight == 0) {
+        _systemVolumeEchoTimer = Timer(_systemVolumeEchoWindow, () {
+          _systemVolumeEchoTimer = null;
+        });
+      }
     }
+  }
+
+  Future<void> _applyMpvVolume(double mpvLevel, {Player? player}) async {
+    final target = player ?? _player;
+    if (_disposed || target == null) return;
+    if (player == null && _lastMpvVolume == mpvLevel) return;
+    _lastMpvVolume = mpvLevel;
+    await target.setVolume(mpvLevel);
   }
 
   Future<void> updatePreferences(
@@ -668,7 +732,8 @@ class PlaybackController {
   }
 
   Future<void> _dispose() async {
-
+    _systemVolumeEchoTimer?.cancel();
+    _systemVolumeEchoTimer = null;
     try {
       await Future.wait<void>([
         ?_systemVolume?.cancel(),

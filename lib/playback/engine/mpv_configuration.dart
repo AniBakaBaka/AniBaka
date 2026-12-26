@@ -12,7 +12,7 @@ Map<String, String> buildPlayerProperties({
   String videoRenderer = 'gpu',
   bool? android,
 }) => {
-  'volume-max': '100',
+  'volume-max': '${(maxPlayerVolume * 100).round()}',
   'hwdec-codecs': 'all',
   'cache': 'auto',
   'network-timeout': '30',
@@ -26,6 +26,105 @@ Map<String, String> buildPlayerProperties({
   } else
     ...buildRendererSwitchProperties(renderer: videoRenderer, android: false),
 };
+
+({double? systemVolume, double mpvVolume}) resolvePlayerVolume(
+  double value, {
+  required bool usesSystemVolume,
+}) {
+  final clamped = value.clamp(0.0, maxPlayerVolume).toDouble();
+  if (usesSystemVolume) {
+    return (
+      systemVolume: clamped.clamp(0.0, 1.0).toDouble(),
+      mpvVolume: clamped > 1.0 ? clamped * 100.0 : 100.0,
+    );
+  }
+  return (systemVolume: null, mpvVolume: clamped * 100.0);
+}
+
+/// 按固定步长增减音量，跨过 `100%` 时优先停在 `100%` 边界。
+double stepPlayerVolume(
+  double current, {
+  required bool increase,
+  double step = 0.05,
+}) {
+  final clamped = current.clamp(0.0, maxPlayerVolume).toDouble();
+  final raw = (clamped + (increase ? step : -step))
+      .clamp(0.0, maxPlayerVolume)
+      .toDouble();
+  final rounded = (raw * 100).round() / 100;
+  if (increase && clamped < 1.0 && rounded > 1.0) return 1.0;
+  if (!increase && clamped > 1.0 && rounded < 1.0) return 1.0;
+  return rounded;
+}
+
+({double level, double detent, bool crossedBoost}) advanceVolumeDrag({
+  required double level,
+  required double detent,
+  required double delta,
+  double upDetent = 0.12,
+  double downDetent = 0.08,
+}) {
+  if (delta == 0) {
+    return (level: level, detent: detent, crossedBoost: false);
+  }
+  if (delta > 0) {
+    var remaining = delta;
+    var current = level;
+    var nextDetent = detent > 0 ? detent : 0.0;
+    var crossedBoost = false;
+
+    if (current < 1.0 && current + remaining >= 1.0) {
+      remaining -= 1.0 - current;
+      current = 1.0;
+      nextDetent = upDetent;
+    }
+    if (current == 1.0 && nextDetent > 0) {
+      if (remaining <= nextDetent) {
+        return (
+          level: 1.0,
+          detent: nextDetent - remaining,
+          crossedBoost: false,
+        );
+      }
+      remaining -= nextDetent;
+      nextDetent = 0.0;
+      crossedBoost = true;
+    }
+    final next = (current + remaining).clamp(0.0, maxPlayerVolume).toDouble();
+    return (
+      level: next,
+      detent: nextDetent,
+      crossedBoost: crossedBoost || (level <= 1.0 && next > 1.0),
+    );
+  }
+
+  var remaining = -delta;
+  var current = level;
+  var nextDetent = detent < 0 ? -detent : 0.0;
+
+  if (current > 1.0 && current - remaining <= 1.0) {
+    remaining -= current - 1.0;
+    current = 1.0;
+    nextDetent = downDetent;
+  }
+  if (current == 1.0 && nextDetent > 0) {
+    if (remaining <= nextDetent) {
+      return (
+        level: 1.0,
+        detent: -(nextDetent - remaining),
+        crossedBoost: false,
+      );
+    }
+    remaining -= nextDetent;
+    nextDetent = 0.0;
+  }
+  final next = (current - remaining).clamp(0.0, maxPlayerVolume).toDouble();
+  return (
+    level: next,
+    detent: nextDetent == 0 ? 0.0 : -nextDetent,
+    crossedBoost: false,
+  );
+}
 
 const localDemuxerLavfOptions =
     'seg_max_retry=5,strict=experimental,allowed_extensions=ALL,'

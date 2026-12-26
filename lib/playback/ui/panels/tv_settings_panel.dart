@@ -218,7 +218,25 @@ class _TvSettingsPanelState extends State<TvSettingsPanel> {
                     step: 0.25,
                     onChanged: (_, next) => _ctrl.setRate(next),
                   ),
-
+                  _number(
+                    Icons.volume_up_rounded,
+                    '音量',
+                    _ctrl.volume,
+                    (v) => v,
+                    label: formatPercent,
+                    min: 0,
+                    max: maxPlayerVolume,
+                    step: 0.1,
+                    onChanged: (current, next) => _ctrl.setVolume(
+                      next == 0 && current >= maxPlayerVolume
+                          ? 0.0
+                          : stepPlayerVolume(
+                              current,
+                              increase: next > current,
+                              step: 0.1,
+                            ),
+                    ),
+                  ),
                   _toggle(
                     Icons.pause_circle_outline,
                     '切到后台时暂停播放',

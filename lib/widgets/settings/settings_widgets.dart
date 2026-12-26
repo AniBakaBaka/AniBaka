@@ -265,6 +265,7 @@ class SettingsSliderTile extends StatefulWidget {
     this.min = 0,
     this.max = 1,
     this.divisions,
+    this.live = false,
     super.key,
   });
 
@@ -276,6 +277,7 @@ class SettingsSliderTile extends StatefulWidget {
   final double min;
   final double max;
   final int? divisions;
+  final bool live;
 
   @override
   State<SettingsSliderTile> createState() => _SettingsSliderTileState();
@@ -348,10 +350,15 @@ class _SettingsSliderTileState extends State<SettingsSliderTile> {
                 label: label,
                 onChanged: widget.onChanged == null
                     ? null
-                    : (v) => setState(() => _dragValue = v),
+                    : (v) {
+                        setState(() => _dragValue = v);
+                        if (widget.live) widget.onChanged?.call(v);
+                      },
                 onChangeEnd: (v) {
                   setState(() => _dragValue = null);
-                  if (v != widget.value) widget.onChanged?.call(v);
+                  if (!widget.live && v != widget.value) {
+                    widget.onChanged?.call(v);
+                  }
                 },
               ),
             ),

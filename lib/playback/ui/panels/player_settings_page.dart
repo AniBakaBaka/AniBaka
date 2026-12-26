@@ -9,6 +9,7 @@ import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/engine/playback_settings.dart';
 import 'package:baka/playback/engine/playback_state.dart';
 import 'package:baka/playback/ui/player_overlay_controller.dart';
+import 'package:baka/utils/format_utils.dart';
 import 'package:baka/utils/toast_utils.dart';
 import 'package:baka/widgets/common/value_selector.dart';
 import 'package:baka/widgets/settings/player_panel.dart';
@@ -163,7 +164,20 @@ class PlayerSettingsPage extends StatelessWidget {
           PanelSettingsGroup(
             separated: true,
             children: [
-
+              ValueListenableBuilder<double>(
+                valueListenable: controller.volume,
+                builder: (_, volume, _) => SettingsSliderTile(
+                  title: '音量',
+                  value: volume,
+                  formatLabel: formatPercent,
+                  min: 0,
+                  max: maxPlayerVolume,
+                  divisions: 40,
+                  live: true,
+                  onChanged: (v) =>
+                      controller.setVolume((v * 100).round() / 100),
+                ),
+              ),
               toggle(
                 '记住播放位置',
                 p.rememberLastPosition,

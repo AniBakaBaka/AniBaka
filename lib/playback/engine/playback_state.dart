@@ -62,6 +62,8 @@ extension PlaybackTimelineUpdates on PlaybackTimelineState {
   );
 }
 
+const double maxPlayerVolume = 2.0;
+
 typedef PlaybackControlPolicy = ({bool canControl, bool rateLocked});
 
 const PlaybackControlPolicy defaultPlaybackControlPolicy = (

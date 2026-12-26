@@ -16,6 +16,7 @@ import 'package:baka/features/skip/skip_coordinator.dart';
 import 'package:baka/features/skip/skip_segment.dart';
 import 'package:baka/features/skip/skip_selection_controls.dart';
 import 'package:baka/instance.dart';
+import 'package:baka/playback/engine/mpv_configuration.dart';
 import 'package:baka/playback/engine/playback_controller.dart';
 import 'package:baka/playback/engine/playback_state.dart';
 import 'package:baka/playback/ui/controls/bottom_control.dart';
@@ -120,6 +121,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
   double _horizontalSeekScale = 0;
   double _verticalLevel = 0;
   double _verticalScale = 0;
+  double _volumeDetent = 0;
   PlayerLevel? _verticalControl;
   bool _autoFullscreenTriggered = false;
   bool _showPlayerInfoHud = false;
@@ -220,6 +222,7 @@ class _BakaPlayerState extends State<BakaPlayer> {
         oldWidget.overlay.previewSeek(null);
       }
       _verticalControl = null;
+      _volumeDetent = 0;
       _feedbackTimer?.cancel();
       _feedback.value = (control: null, seekSeconds: 0);
       widget.controller.core.addListener(_maybeAutoEnterFullscreen);
@@ -464,9 +467,11 @@ class _BakaPlayerState extends State<BakaPlayer> {
                   onVerticalDragUpdate: _handleVerticalDragUpdate,
                   onVerticalDragEnd: (_) {
                     _verticalControl = null;
+                    _volumeDetent = 0;
                   },
                   onVerticalDragCancel: () {
                     _verticalControl = null;
+                    _volumeDetent = 0;
                   },
                 ),
               ),
@@ -497,7 +502,11 @@ class _BakaPlayerState extends State<BakaPlayer> {
 
   void _stepVolume(bool increase) => _setVerticalLevel(
     PlayerLevel.volume,
-    widget.controller.volume.value + (increase ? _volumeStep : -_volumeStep),
+    stepPlayerVolume(
+      widget.controller.volume.value,
+      increase: increase,
+      step: _volumeStep,
+    ),
   );
 
   void _handleDoubleTap(double x, double width) {
@@ -623,13 +632,25 @@ class _BakaPlayerState extends State<BakaPlayer> {
       widget.overlay.value,
     );
     _verticalScale = _verticalGestureSensitivity / size.height;
+    _volumeDetent = 0;
   }
 
   void _handleVerticalDragUpdate(DragUpdateDetails details) {
     final control = _verticalControl;
     if (control == null) return;
     final delta = -details.delta.dy * _verticalScale;
-    _verticalLevel = (_verticalLevel + delta).clamp(0.0, 1.0);
+    if (control == PlayerLevel.volume) {
+      final next = advanceVolumeDrag(
+        level: _verticalLevel,
+        detent: _volumeDetent,
+        delta: delta,
+      );
+      _verticalLevel = next.level;
+      _volumeDetent = next.detent;
+      if (next.crossedBoost) HapticFeedback.selectionClick();
+    } else {
+      _verticalLevel = (_verticalLevel + delta).clamp(0.0, 1.0);
+    }
     unawaited(_setVerticalLevel(control, _verticalLevel));
   }
 
