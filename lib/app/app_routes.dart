@@ -1,4 +1,5 @@
 import 'package:baka/app/navigation.dart';
+import 'package:baka/app/page_routes.dart';
 import 'package:baka/instance.dart';
 import 'package:baka/pages/login/login_page.dart';
 import 'package:baka/pages/download/download_page.dart';
@@ -12,7 +13,7 @@ import 'package:flutter/material.dart';
 
 Route<void>? buildAppRoute(RouteSettings settings) {
   MaterialPageRoute<void> page(WidgetBuilder builder) =>
-      MaterialPageRoute<void>(settings: settings, builder: builder);
+      AppPageRoute<void>(settings: settings, builder: builder);
 
   return switch ((settings.name, settings.arguments)) {
     (AppRoute.detail, final DetailRouteArgs args) => _detailRoute(
@@ -64,11 +65,15 @@ Route<void> _detailRoute(RouteSettings settings, DetailRouteArgs args) {
     episodeIndex: args.posIndex,
   );
   if (!Instances.isDesktopPlatform) {
-    return MaterialPageRoute<void>(settings: settings, builder: (_) => detail);
+    return AppPageRoute<void>(
+      settings: settings,
+      origin: args.origin,
+      builder: (_) => detail,
+    );
   }
   final duration = args.disableAnimations
       ? Duration.zero
-      : const Duration(milliseconds: 300);
+      : const Duration(milliseconds: 220);
   return PageRouteBuilder<void>(
     settings: settings,
     transitionDuration: duration,

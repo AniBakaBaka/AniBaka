@@ -156,10 +156,7 @@ class RankSection extends StatelessWidget {
     );
     return Builder(
       builder: (context) => GestureDetector(
-        onTap: () {
-          MobileRouteBinding.useClip(context);
-          NavigationService.toDetail(context, item);
-        },
+        onTap: () => NavigationService.toDetail(context, item, fromCard: true),
         child: card,
       ),
     );

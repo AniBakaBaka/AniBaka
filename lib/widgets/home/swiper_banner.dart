@@ -5,7 +5,6 @@ import 'package:baka/models/anime_detail_view_data.dart';
 import 'package:baka/models/bgm.dart';
 
 import 'package:baka/app/navigation.dart';
-import 'package:baka/app/page_routes.dart';
 import 'package:baka/widgets/dialog/input_dialog.dart';
 import 'package:baka/widgets/anime/post_card.dart';
 import 'package:flutter/material.dart';
@@ -60,7 +59,11 @@ abstract final class BannerVisibility {
 /// 首页控制器提供的 Bangumi 条目，移动端与桌面端共用。
 void openBannerItem(BuildContext context, Map data) {
   HapticFeedback.lightImpact();
-  NavigationService.toDetail(context, data);
+  NavigationService.toDetail(
+    context,
+    data,
+    fromCard: !Instances.isDesktopPlatform,
+  );
 }
 
 class HomeBannerImage extends StatefulWidget {
@@ -305,10 +308,7 @@ class _SwiperBannerState extends State<SwiperBanner> with HomeBannerMixin {
               },
               itemBuilder: (_, index) => GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  MobileRouteBinding.useClip(context);
-                  openBannerItem(context, widget.swiperData[index]);
-                },
+                onTap: () => openBannerItem(context, widget.swiperData[index]),
                 child: HomeBannerImage(
                   item: widget.swiperData[index],
                   cacheWidth: 1080,

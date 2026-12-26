@@ -174,12 +174,11 @@ class PostCard extends StatelessWidget {
     return GestureDetector(
       onTap:
           onTap ??
-          () {
-            if (!desktop && !Instances.isTV) {
-              MobileRouteBinding.useClip(context);
-            }
-            NavigationService.toDetail(context, data);
-          },
+          () => NavigationService.toDetail(
+            context,
+            data,
+            fromCard: !desktop && !Instances.isTV,
+          ),
       child: desktop
           ? WindowsCard(
               title: data['title']?.toString() ?? '',

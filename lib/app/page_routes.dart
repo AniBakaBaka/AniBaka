@@ -1,12 +1,46 @@
-import 'dart:math' as math;
-
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
-const _forwardDuration = Duration(milliseconds: 320);
-const _reverseDuration = Duration(milliseconds: 280);
+/// Keep Material's navigation and back gestures, including when the app's
+/// reduced-effects setting changes while a page is open.
+class AppPageRoute<T> extends MaterialPageRoute<T> {
+  AppPageRoute({required super.builder, super.settings, this.origin});
+
+  final WeakReference<RenderBox>? origin;
+
+  bool get _usesContainerTransition {
+    final theme = Theme.of(navigator!.context);
+    return theme.pageTransitionsTheme.builders[theme.platform]
+        is ContainerPageTransitionsBuilder;
+  }
+
+  bool get _skipMotion =>
+      _usesContainerTransition &&
+      MediaQuery.disableAnimationsOf(navigator!.context);
+
+  // The underlying page stays still. Don't drive its secondary animation
+  // (and rebuild its transition widgets) on each tick of the new route.
+  @override
+  bool canTransitionFrom(TransitionRoute<dynamic> previousRoute) =>
+      !_usesContainerTransition && super.canTransitionFrom(previousRoute);
+
+  // HeroController searches inside the page, below the transition widgets.
+  @override
+  Widget buildContent(BuildContext context) => HeroMode(
+    enabled: !_usesContainerTransition,
+    child: super.buildContent(context),
+  );
+
+  @override
+  Duration get transitionDuration =>
+      _skipMotion ? Duration.zero : super.transitionDuration;
+
+  @override
+  Duration get reverseTransitionDuration =>
+      _skipMotion ? Duration.zero : super.reverseTransitionDuration;
+}
 
 /// The visible rounded surface within a tile that opens a page.
 class TransitionOriginClip extends ClipRRect {
@@ -14,6 +48,21 @@ class TransitionOriginClip extends ClipRRect {
     required super.borderRadius,
     required super.child,
   });
+
+  /// Called only by the tapped card. A caption can sit outside its cover.
+  static WeakReference<RenderBox>? capture(BuildContext context) {
+    final clip =
+        context.findAncestorRenderObjectOfType<_RenderTransitionOriginClip>() ??
+        _findClip(context.findRenderObject());
+    return clip == null ? null : WeakReference(clip);
+  }
+
+  static _RenderTransitionOriginClip? _findClip(RenderObject? node) {
+    if (node is _RenderTransitionOriginClip) return node;
+    _RenderTransitionOriginClip? clip;
+    node?.visitChildren((child) => clip ??= _findClip(child));
+    return clip;
+  }
 
   @override
   RenderClipRRect createRenderObject(BuildContext context) =>
@@ -30,49 +79,9 @@ class _RenderTransitionOriginClip extends RenderClipRRect {
   });
 }
 
-/// Uses the existing pointer hit test to find the surface opening a mobile route.
-class MobileRouteBinding extends WidgetsFlutterBinding {
-  static WeakReference<RenderBox>? _pressed;
-
-  @override
-  void dispatchEvent(PointerEvent event, HitTestResult? hitTestResult) {
-    if (event is PointerDownEvent && hitTestResult != null) {
-      _pressed = null;
-      for (final entry in hitTestResult.path) {
-        if (entry.target case final RenderPointerListener box) {
-          _pressed = WeakReference(box);
-          break;
-        }
-      }
-    }
-    super.dispatchEvent(event, hitTestResult);
-  }
-
-  @override
-  void handleAppLifecycleStateChanged(AppLifecycleState state) {
-    if (state == AppLifecycleState.hidden) _pressed = null;
-    super.handleAppLifecycleStateChanged(state);
-  }
-
-  /// Uses the marked surface even when the user taps the tile's caption.
-  static void useClip(BuildContext context) {
-    final clip =
-        context.findAncestorRenderObjectOfType<_RenderTransitionOriginClip>() ??
-        _findClip(context.findRenderObject());
-    if (clip != null) _pressed = WeakReference(clip);
-  }
-
-  static _RenderTransitionOriginClip? _findClip(RenderObject? node) {
-    if (node is _RenderTransitionOriginClip) return node;
-    _RenderTransitionOriginClip? clip;
-    node?.visitChildren((child) => clip ??= _findClip(child));
-    return clip;
-  }
-}
-
 /// [box]'s rect in [navigator]'s overlay; null once it is detached, outside
 /// the overlay or off screen.
-Rect? _rectIn(NavigatorState navigator, RenderBox box) {
+Rect? _rectIn(NavigatorState navigator, _RenderTransitionOriginClip box) {
   final overlay = navigator.overlay?.context.findRenderObject();
   if (!box.attached ||
       !box.hasSize ||
@@ -91,12 +100,10 @@ Rect? _rectIn(NavigatorState navigator, RenderBox box) {
   Rect? visible;
   RenderObject parent = overlay;
   for (final child in path.reversed) {
-    if (box is _RenderTransitionOriginClip) {
-      final clip = parent.describeApproximatePaintClip(child);
-      if (clip != null) {
-        final bounds = MatrixUtils.transformRect(transform, clip);
-        visible = visible?.intersect(bounds) ?? bounds;
-      }
+    final clip = parent.describeApproximatePaintClip(child);
+    if (clip != null) {
+      final bounds = MatrixUtils.transformRect(transform, clip);
+      visible = visible?.intersect(bounds) ?? bounds;
     }
     parent.applyPaintTransform(child, transform);
     parent = child;
@@ -114,17 +121,25 @@ Rect? _rectIn(NavigatorState navigator, RenderBox box) {
 /// animation value then, and whether the route pops. Null while dragging.
 typedef _Release = ({double value, bool commit});
 
-/// Mobile pages grow out of the component that opened them and collapse back
-/// into it: on pop, along an Android predictive back gesture and along the
-/// iOS edge swipe.
+/// Reveal details from a marked card. Other pages slide in without scaling
+/// their contents or capturing a full-resolution screenshot.
 class ContainerPageTransitionsBuilder extends PageTransitionsBuilder {
   const ContainerPageTransitionsBuilder();
 
-  @override
-  Duration get transitionDuration => _forwardDuration;
+  /// Lets expensive page updates wait for the entrance without subscribing
+  /// the page to every animation tick.
+  static bool isEntering(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_PageEntrance>()?.entering ??
+      false;
+
+  static bool wrapsPage(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<_PageEntrance>() != null;
 
   @override
-  Duration get reverseTransitionDuration => _reverseDuration;
+  Duration get transitionDuration => const Duration(milliseconds: 250);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 210);
 
   @override
   Widget buildTransitions<T>(
@@ -148,8 +163,17 @@ class ContainerPageTransitionsBuilder extends PageTransitionsBuilder {
   }
 }
 
-/// Morphs the page between the component it was opened from and the full
-/// screen. The page stays laid out at its final size throughout the motion.
+class _PageEntrance extends InheritedWidget {
+  const _PageEntrance({required this.entering, required super.child});
+
+  final bool entering;
+
+  @override
+  bool updateShouldNotify(_PageEntrance oldWidget) =>
+      entering != oldWidget.entering;
+}
+
+/// The page stays laid out at its final size throughout the motion.
 class _ContainerTransition extends StatefulWidget {
   const _ContainerTransition({
     required this.route,
@@ -165,21 +189,15 @@ class _ContainerTransition extends StatefulWidget {
   State<_ContainerTransition> createState() => _ContainerTransitionState();
 }
 
-typedef _OriginGeometry = ({Rect rect, BorderRadius? clipRadius});
+typedef _OriginGeometry = ({Rect rect, BorderRadius clipRadius});
 
 class _ContainerTransitionState extends State<_ContainerTransition>
     with WidgetsBindingObserver {
   static const _curve = Curves.easeOut;
-  static const _originRadius = BorderRadius.all(Radius.circular(12));
-  static final _identity = Matrix4.identity();
-
-  final _snapshot = SnapshotController();
   late final CurvedAnimation _motion;
   _Release? _release;
-  WeakReference<RenderBox>? _origin;
-
-  /// The component's geometry; null grows the page from the screen center.
   _OriginGeometry? _geometry;
+  bool _entered = false;
 
   PageRoute<dynamic> get _route => widget.route;
   Animation<double> get _animation => _route.animation!;
@@ -189,8 +207,6 @@ class _ContainerTransitionState extends State<_ContainerTransition>
     super.initState();
     // Built in the frame of the push, while the pressed component is still
     // laid out on the previous page.
-    _origin = MobileRouteBinding._pressed;
-    MobileRouteBinding._pressed = null;
     _geometry = _locate();
     _motion = CurvedAnimation(
       parent: _animation,
@@ -205,27 +221,26 @@ class _ContainerTransitionState extends State<_ContainerTransition>
   void dispose() {
     _animation.removeStatusListener(_onStatus);
     _motion.dispose();
-    _snapshot.dispose();
     if (!widget.ios) WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   _OriginGeometry? _locate() {
-    final box = _origin?.target;
+    final route = _route;
+    if (route is! AppPageRoute) return null;
+    final box = route.origin?.target;
     final navigator = _route.navigator;
-    if (box == null || navigator == null) return null;
+    if (box is! _RenderTransitionOriginClip || navigator == null) return null;
     final rect = _rectIn(navigator, box);
     if (rect == null) return null;
     return (
       rect: rect,
-      clipRadius: box is _RenderTransitionOriginClip
-          ? box.borderRadius.resolve(box.textDirection)
-          : null,
+      clipRadius: box.borderRadius.resolve(box.textDirection),
     );
   }
 
   void _onStatus(AnimationStatus status) {
-    if (!status.isAnimating) return;
+    if (_geometry == null || !status.isAnimating) return;
     // Pops and gestures leave the completed state: aim at where the component
     // is now, since the list behind the page may have scrolled.
     _geometry = _locate() ?? _geometry;
@@ -284,72 +299,60 @@ class _ContainerTransitionState extends State<_ContainerTransition>
   @override
   Widget build(BuildContext context) {
     if (!_route.popGestureInProgress) _release = null;
-    final progress = MediaQuery.disableAnimationsOf(context) ? 1.0 : _progress;
-    final fullRadius =
-        MediaQuery.displayCornerRadiiOf(context) ?? BorderRadius.zero;
-    // A back gesture belongs to the navigator. Only snapshot the moving route.
-    _snapshot.allowSnapshotting = progress < 1 && _route.allowSnapshotting;
-    final content = SnapshotWidget(
-      controller: _snapshot,
-      mode: SnapshotMode.permissive,
-      autoresize: true,
-      child: HeroMode(enabled: false, child: widget.child),
-    );
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    final progress = reduce ? 1.0 : _progress;
+    // Hero measurement temporarily reports a completed animation offstage.
+    // Once visible, keep the page live through pops and cancelled gestures.
+    if (reduce || (!_route.offstage && _animation.isCompleted)) _entered = true;
+    final content = _PageEntrance(entering: !_entered, child: widget.child);
+    final origin = _geometry;
+    if (origin == null) {
+      final rtl = Directionality.of(context) == TextDirection.rtl;
+      return FractionalTranslation(
+        translation: Offset(rtl ? progress - 1 : 1 - progress, 0),
+        child: content,
+      );
+    }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final window = Offset.zero & constraints.biggest;
-        var transform = _identity;
-        _ContainerClipper? clipper;
-        if (progress < 1 && !window.isEmpty) {
-          final origin = _geometry?.rect.intersect(window);
-          final start = origin != null && !origin.isEmpty
-              ? origin
-              : Rect.fromCenter(
-                  center: window.center,
-                  width: window.width * 0.85,
-                  height: window.height * 0.85,
-                );
-          final rect = Rect.lerp(start, window, progress)!;
-          final scale = math.max(
-            rect.width / window.width,
-            rect.height / window.height,
-          );
-          transform = Matrix4.diagonal3Values(scale, scale, 1)
-            ..setTranslationRaw(
-              rect.center.dx - window.center.dx * scale,
-              rect.top,
-              0,
-            );
-          final radius = BorderRadius.lerp(
-            _geometry?.clipRadius ?? _originRadius,
-            fullRadius,
-            progress,
-          )!;
-          clipper = _ContainerClipper(radius.toRRect(rect));
-        }
-        return ClipRRect(
-          clipBehavior: clipper == null ? Clip.none : Clip.antiAlias,
-          clipper: clipper,
-          child: Transform(transform: transform, child: content),
-        );
-      },
+    // Only the mask moves. Flutter retains the page's repaint boundary at
+    // native scale, including when the gesture reverses or is cancelled.
+    return ClipRRect(
+      clipBehavior: progress < 1 ? Clip.antiAlias : Clip.none,
+      clipper: progress < 1
+          ? _ContainerClipper(
+              origin,
+              MediaQuery.displayCornerRadiiOf(context) ?? BorderRadius.zero,
+              progress,
+            )
+          : null,
+      child: content,
     );
   }
 }
 
 class _ContainerClipper extends CustomClipper<RRect> {
-  const _ContainerClipper(this.bounds);
+  const _ContainerClipper(this.origin, this.fullRadius, this.progress);
 
-  final RRect bounds;
+  final _OriginGeometry origin;
+  final BorderRadius fullRadius;
+  final double progress;
 
   @override
-  RRect getClip(Size size) => bounds;
+  Rect getApproximateClipRect(Size size) {
+    final window = Offset.zero & size;
+    final start = origin.rect.intersect(window);
+    return start.isEmpty ? window : Rect.lerp(start, window, progress)!;
+  }
 
   @override
-  Rect getApproximateClipRect(Size size) => bounds.outerRect;
+  RRect getClip(Size size) {
+    final radius = BorderRadius.lerp(origin.clipRadius, fullRadius, progress)!;
+    return radius.toRRect(getApproximateClipRect(size));
+  }
 
   @override
   bool shouldReclip(_ContainerClipper oldClipper) =>
-      bounds != oldClipper.bounds;
+      progress != oldClipper.progress ||
+      origin != oldClipper.origin ||
+      fullRadius != oldClipper.fullRadius;
 }

@@ -1,3 +1,4 @@
+import 'package:baka/app/page_routes.dart';
 import 'package:baka/playback/domain/playback_request.dart';
 import 'package:baka/services/matching/video_source_search_controller.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ typedef DetailRouteArgs = ({
   Map data,
   int? posIndex,
   Object? heroTag,
+  WeakReference<RenderBox>? origin,
   bool disableAnimations,
 });
 typedef PlaybackRouteArgs = ({
@@ -31,19 +33,24 @@ abstract final class NavigationService {
       Navigator.of(context, rootNavigator: true);
 
   static Future<T?> push<T>(BuildContext context, Widget page) =>
-      Navigator.of(context).push<T>(MaterialPageRoute<T>(builder: (_) => page));
+      Navigator.of(context).push<T>(AppPageRoute<T>(builder: (_) => page));
 
   static void toDetail(
     BuildContext context,
     Map data, {
     int? posIndex,
     Object? heroTag,
+    bool fromCard = false,
   }) {
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final DetailRouteArgs args = (
       data: data,
       posIndex: posIndex,
       heroTag: heroTag,
-      disableAnimations: MediaQuery.maybeDisableAnimationsOf(context) ?? false,
+      origin: fromCard && !reduce
+          ? TransitionOriginClip.capture(context)
+          : null,
+      disableAnimations: reduce,
     );
     _root(context).pushNamed<void>(AppRoute.detail, arguments: args);
   }
